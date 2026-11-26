@@ -53,6 +53,16 @@ const void* map_file(const std::filesystem::path& p, size_t& size) {
 }
 }  // namespace
 
+// 辞書の索引の置き場所 (%LOCALAPPDATA%\shunti IME\cache)。辞書を開くたびに作る表を前もって作っておく所
+std::filesystem::path index_path(const std::string& lexf) {
+    PWSTR p = nullptr;
+    std::filesystem::path out;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &p)))
+        out = std::filesystem::path(p) / L"shunti IME" / L"cache" / (std::filesystem::path(lexf).wstring() + L".idx");
+    CoTaskMemFree(p);
+    return out;
+}
+
 Core::Core()
     : learning(user_dir() / L"learned.json"), dict(user_dir() / L"userdict.json"), settings(user_dir() / L"settings.json"),
       style(user_dir() / L"style.json") {
@@ -87,15 +97,29 @@ void Core::use_model(const std::string& name, const std::string& dict) {
         if (lex != lex_) UnmapViewOfFile(lex);
         return;
     }
+    // 辞書の索引 (辞書が同じなら今のを使い回す)。合わない・無いときはエンジンが辞書から作り、下で書いておく
+    const std::filesystem::path ip = index_path(lexf);
+    size_t is = idx_size_;
+    const void* idx = lexf == lex_file_ ? idx_ : (ip.empty() ? nullptr : map_file(ip, is));
+    if (!idx) is = 0;
     // M5・PureXS・S9 (標準、0.8.1 から)・XS6 (軽量) は網 mid2 で学んでいる
     conv.set_latin_mid2(file == "kkc_model.bin" || file == "kkc_model_m5.bin" || file == "kkc_model_pure.bin" || file == "kkc_model_light.bin");
-    if (!conv.open(lex, ls, model, ms, 2)) {
+    if (!conv.open(lex, ls, model, ms, 2, idx, is)) {
         UnmapViewOfFile(model);
         if (lex != lex_) UnmapViewOfFile(lex);
+        if (idx && idx != idx_) UnmapViewOfFile(idx);
         return;
     }
     if (model_) UnmapViewOfFile(model_);   // 前のモデル (エンジンは開き直したので、もう使っていない)
     if (lex_ && lex != lex_) UnmapViewOfFile(lex_);   // 前の辞書も同じ
+    if (idx_ && idx != idx_) UnmapViewOfFile(idx_);
+    if (idx && conv.index_used() == 0) {   // 合わなかった索引 (辞書を入れ替えた): 外してから書き直す
+        conv.forget_index();   // エンジンは索引を指していないので外してよい
+        if (idx != idx_) UnmapViewOfFile(idx);
+        idx = nullptr; is = 0;
+    }
+    if (!idx && !ip.empty()) conv.save_index(ip);   // 次に開くアプリから使う
+    idx_ = idx; idx_size_ = is;
     model_ = model;
     model_file_ = file;
     lex_ = lex; lex_size_ = ls; lex_file_ = lexf;

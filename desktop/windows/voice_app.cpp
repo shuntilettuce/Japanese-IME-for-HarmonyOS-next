@@ -22,6 +22,7 @@
 
 #include "strings.h"
 #include "voice_core.h"
+#include "voice_ph_core.h"
 
 using namespace shunti;
 
@@ -54,6 +55,11 @@ std::vector<std::wstring> g_cands;
 
 std::string g_lex, g_model;   // エンジンが写さずに読むので、窓を閉じるまで持つ
 voice::Recognizer g_rec;
+// 音声入力 (β、11/23): 部品 (voice_e2ph.bin・voice_lex_ph.bin・voice_xs2l.bin・voice_hear_ops.tsv) がそろっていれば
+// E2plus2 + 迷いごと上位 5 列 + XS2L で認識する。無ければ前の E1 の作り
+voice::PhRecognizer g_ph;
+bool g_use_ph = false;
+std::string g_ph_lex, g_ph_model;
 
 HWAVEIN g_wi = nullptr;
 WAVEHDR g_hdr[NBUF];
@@ -110,7 +116,16 @@ void load_async() {
     HWND wnd = g_wnd;
     std::thread([wnd] {
         const auto d = exe_dir();
-        std::string trie, e1;
+        std::string trie, e1, e2, var;
+        if (slurp(d / L"voice_lex_ph.bin", g_ph_lex) && slurp(d / L"voice_xs2l.bin", g_ph_model) && slurp(d / L"voice_e2ph.bin", e2)) {
+            slurp(d / L"voice_variants.tsv", var);
+            const int nv = MultiByteToWideChar(CP_UTF8, 0, var.data(), int(var.size()), nullptr, 0);
+            std::u16string v16(size_t(nv), 0);
+            MultiByteToWideChar(CP_UTF8, 0, var.data(), int(var.size()), (wchar_t*)v16.data(), nv);
+            g_use_ph = g_ph.open((const uint8_t*)g_ph_lex.data(), g_ph_lex.size(), (const uint8_t*)g_ph_model.data(), g_ph_model.size(),
+                                 (const uint8_t*)e2.data(), e2.size(), (d / L"voice_hear_ops.tsv").string().c_str(), v16);
+            if (g_use_ph) { PostMessageW(wnd, WM_LOADED, 1, 0); return; }
+        }
         bool ok = slurp(d / L"kkc_lex.bin", g_lex) && slurp(d / L"kkc_model.bin", g_model) && slurp(d / L"voice_trie.bin", trie) &&
                   slurp(d / L"voice_e1.bin", e1);
         if (ok)
@@ -165,7 +180,7 @@ void recognize_async() {
     set_status(State::Busy, T(239));
     HWND wnd = g_wnd;
     std::thread([wnd, pcm = std::move(pcm)]() mutable {
-        auto* d = new Done{g_rec.recognize(pcm.data(), int(pcm.size())), {}};
+        auto* d = new Done{g_use_ph ? g_ph.recognize(pcm.data(), int(pcm.size())) : g_rec.recognize(pcm.data(), int(pcm.size())), {}};
         if (VOICE_LOG) d->pcm = std::move(pcm);
         PostMessageW(wnd, WM_RESULT, 0, LPARAM(d));
     }).detach();
@@ -463,6 +478,7 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             for (auto& c : r->cands) if (!c.empty()) g_cands.emplace_back(c.begin(), c.end());
             wchar_t t[160];
             if (g_cands.empty()) wcscpy_s(t, T(242));
+            else if (r->conf >= 0) swprintf_s(t, T(283), (r->ac_ms + r->conv_ms) / 1000.0, 100.0 * r->conf);
             else swprintf_s(t, T(243), (r->ac_ms + r->conv_ms) / 1000.0, std::wstring(r->base.begin(), r->base.end()).c_str());
             set_status(State::Ready, t);
             if (VOICE_LOG) {

@@ -194,3 +194,4 @@ desktop/windows の画面に出る日本語の文言。番号は strings.json �
 | 277 | 登録先: | settings_app.cpp (辞書の管理の新規登録) |
 | 278 | 登録 | settings_app.cpp (辞書の管理の新規登録のボタン) |
 | 279 | 動詞・形容詞は終止形で入れてください (例: ぐぐる / ググる) | settings_app.cpp (辞書の管理の新規登録の案内) |
+| 283 | %.1f 秒・確信度 %.0f%% | voice_app.cpp (音声入力 β の結果。E2plus2 + XS2L のとき) |

@@ -38,6 +38,12 @@ if exist "%ROOT%\models\kkc_variants_clean.tsv" xcopy /D /Y /Q "%ROOT%\models\kk
 rem voice input parts (optional, not in git): models\voice_trie.bin (辞書の読みの発音の木) and models\voice_e1.bin (音響モデル)
 if exist "%ROOT%\models\voice_trie.bin" xcopy /D /Y /Q "%ROOT%\models\voice_trie.bin" "%DIST%\" >nul
 if exist "%ROOT%\models\voice_e1.bin" xcopy /D /Y /Q "%ROOT%\models\voice_e1.bin" "%DIST%\" >nul
+rem 音声入力 (β、11/23): E2plus2 の音素 (voice_e2ph.bin)・音素の辞書 (voice_lex_ph.bin)・XS2L (voice_xs2l.bin)・聞き間違いの表・表記ゆれの表
+if exist "%ROOT%\models\voice_e2ph.bin" xcopy /D /Y /Q "%ROOT%\models\voice_e2ph.bin" "%DIST%\" >nul
+if exist "%ROOT%\models\voice_lex_ph.bin" xcopy /D /Y /Q "%ROOT%\models\voice_lex_ph.bin" "%DIST%\" >nul
+if exist "%ROOT%\models\voice_xs2l.bin" xcopy /D /Y /Q "%ROOT%\models\voice_xs2l.bin" "%DIST%\" >nul
+if exist "%ROOT%\models\voice_hear_ops.tsv" xcopy /D /Y /Q "%ROOT%\models\voice_hear_ops.tsv" "%DIST%\" >nul
+if exist "%ROOT%\models\voice_variants.tsv" xcopy /D /Y /Q "%ROOT%\models\voice_variants.tsv" "%DIST%\" >nul
 copy /Y "%HERE%install.ps1" "%DIST%\" >nul
 copy /Y "%HERE%install.bat" "%DIST%\" >nul
 copy /Y "%HERE%uninstall.bat" "%DIST%\" >nul

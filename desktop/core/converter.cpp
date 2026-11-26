@@ -53,12 +53,15 @@ Converter::~Converter() {
     if (e_) kkc_close(e_);
 }
 
-bool Converter::open(const void* lex, size_t lex_size, const void* model, size_t model_size, int threads) {
-    kkc_engine* next = kkc_open(lex, lex_size, model, model_size);
+bool Converter::open(const void* lex, size_t lex_size, const void* model, size_t model_size, int threads,
+                     const void* idx, size_t idx_size) {
+    kkc_engine* next = kkc_open_index(lex, lex_size, model, model_size, idx, idx_size);
     if (!next) return false;   // 開けなければ今のエンジンのまま
     ai_stop_bulk();   // 裏で学んでいるのは前のモデル (呼び出し側はこの後に外す)
     lex_ = lex;
     lex_size_ = lex_size;
+    idx_ = idx;
+    idx_size_ = idx_size;
     model_ = model;
     model_size_ = model_size;
     if (e_) kkc_close(e_);
@@ -73,6 +76,29 @@ bool Converter::open(const void* lex, size_t lex_size, const void* model, size_t
     ai_ready_ = false;
     if (e_ && !ai_base_.empty()) set_ai_learn(std::filesystem::path(ai_base_));   // 新しいモデルの保存先に替わる
     return e_ != nullptr;
+}
+
+int Converter::index_used() const { return e_ ? kkc_index_used(e_) : 0; }
+
+bool Converter::save_index(const std::filesystem::path& path) const {
+    if (!e_) return false;
+    std::vector<uint8_t> buf(kkc_index_save(e_, nullptr, 0));
+    if (buf.empty() || kkc_index_save(e_, buf.data(), buf.size()) != buf.size()) return false;
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    // ほかのアプリの IME も同時に書くことがあるので、自分だけの名前に書いてから置き換える
+    std::filesystem::path tmp = path;
+    tmp += "." + std::to_string(std::hash<std::thread::id>()(std::this_thread::get_id())) + "." +
+           std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary);
+        if (!f) return false;
+        f.write(reinterpret_cast<const char*>(buf.data()), std::streamsize(buf.size()));
+        if (!f) { f.close(); std::filesystem::remove(tmp, ec); return false; }
+    }
+    std::filesystem::rename(tmp, path, ec);
+    if (ec) { std::filesystem::remove(tmp, ec); return false; }
+    return true;
 }
 
 // ---------------------------------------------------------------- AI学習
@@ -275,7 +301,7 @@ void Converter::ai_start_bulk() {
     ai_stop_ = false;
     ai_busy_ = true;
     ai_bulk_ = std::thread([this, path = ai_path_, dir, lock, init, until = ai_until_] {
-        kkc_engine* b = kkc_open(lex_, lex_size_, model_, model_size_);
+        kkc_engine* b = kkc_open_index(lex_, lex_size_, model_, model_size_, idx_, idx_size_);
         if (b) {
             kkc_set_threads(b, 1);   // 打つ側の邪魔をしない
             kkc_romance_enable(b, 1);

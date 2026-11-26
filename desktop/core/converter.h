@@ -52,9 +52,16 @@ public:
     Converter(const Converter&) = delete;
     Converter& operator=(const Converter&) = delete;
 
-    // 辞書とモデル (呼び出し側がメモリに写したもの。閉じるまで持っておく)
-    bool open(const void* lex, size_t lex_size, const void* model, size_t model_size, int threads);
+    // 辞書とモデル (呼び出し側がメモリに写したもの。閉じるまで持っておく)。idx = 辞書の索引 (kkc_index_save の形、無ければ nullptr)。
+    // 索引があれば、辞書を全部なめて作る表を作らずに済む (開くのが 0.7 秒 -> 0.03 秒、アプリごとのメモリが 13MB 減る)
+    bool open(const void* lex, size_t lex_size, const void* model, size_t model_size, int threads,
+              const void* idx = nullptr, size_t idx_size = 0);
     bool ok() const { return e_ != nullptr; }
+    // 今のエンジンが索引から指した中身 (0 なら索引を使わず作った)。save_index = 索引をファイルに書く (別の名前に書いてから置き換える)
+    int index_used() const;
+    bool save_index(const std::filesystem::path& path) const;
+    // 索引を外す前に呼ぶ (裏で学ぶエンジンを開くときに使わないように)
+    void forget_index() { idx_ = nullptr; idx_size_ = 0; }
 
     // ctx = 左の文脈 (確定済みの文)、kana = 読み
     Conversion convert(const u16& ctx, const u16& kana, int max);
@@ -135,6 +142,8 @@ private:
     size_t lex_size_ = 0;
     const void* model_ = nullptr;
     size_t model_size_ = 0;
+    const void* idx_ = nullptr;     // 辞書の索引 (無ければ nullptr)
+    size_t idx_size_ = 0;
 };
 
 // 語をつないで差別語になった候補か (HarmonyOS 版 AiConverter.SLURS と同じ)

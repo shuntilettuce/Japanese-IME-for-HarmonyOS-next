@@ -59,6 +59,8 @@ private:
     const void* lex_ = nullptr;
     size_t lex_size_ = 0;
     const void* model_ = nullptr;
+    const void* idx_ = nullptr;   // 辞書の索引 (%LOCALAPPDATA%\shunti IME\cache\<辞書>.idx。初めて開いたアプリが書く)
+    size_t idx_size_ = 0;
     std::string model_file_;
     std::string lex_file_;   // 今の辞書のファイル名 (クリーン版は別の辞書)
 };

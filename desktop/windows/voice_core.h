@@ -168,6 +168,7 @@ struct Result {
     struct Alt { std::u16string read; double ac, score; int32_t cost; };
     std::vector<Alt> alts;              // 語の網の上位の読み (音の log p・探索の点・言い換えのコスト。0 番が土台)
     double ac_ms = 0, conv_ms = 0;
+    double conf = -1;                   // 確信度 0〜1 (音声入力 β の PhRecognizer だけ。-1 = 出さない)
 };
 
 class Recognizer {

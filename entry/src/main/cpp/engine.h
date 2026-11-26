@@ -15,6 +15,12 @@ struct kkc_engine;
 
 // 辞書 (shuntorge, kkc_lex.bin) とモデル (shuntelligence, kkc_model.bin) の中身。呼び出し側が mmap したものをそのまま渡す (エンジンは複製しない)。
 KKC_API kkc_engine* kkc_open(const void* lex, size_t lex_size, const void* model, size_t model_size);
+// 辞書の索引 (kkc_index_save で書いたもの) を使って開く。索引が辞書と合わなければ kkc_open と同じく辞書をなめて作る。
+// idx は 8 バイト境界で、エンジンを閉じるまで置いておく (ファイルを写したまま渡す)
+KKC_API kkc_engine* kkc_open_index(const void* lex, size_t lex_size, const void* model, size_t model_size, const void* idx, size_t idx_size);
+// 辞書の索引を out に書く。返り値は要るバイト数 (cap が足りなければ書かない)。kkc_index_used は索引から指した中身 (0 なら作った)
+KKC_API size_t kkc_index_save(kkc_engine* e, void* out, size_t cap);
+KKC_API int kkc_index_used(kkc_engine* e);
 // PC 用: ファイルを読み込んで開く
 KKC_API kkc_engine* kkc_open_files(const char* lex_path, const char* model_path);
 KKC_API void kkc_close(kkc_engine* e);
@@ -43,6 +49,12 @@ KKC_API int kkc_convert(kkc_engine* e, const uint16_t* ctx, int nctx, const uint
 // keys = 打ったキー (英字・記号そのまま)。span_end[i] = 読みの i 文字目がキーの何文字目までで決まったか (単調増加)。
 // 直後の 1 回の kkc_convert にだけ効く (その変換の読みの長さが nk と合わなければ使わない)
 KKC_API void kkc_set_keys(kkc_engine* e, const uint16_t* keys, int nkeys, const int32_t* span_end, int nk);
+
+// 音声入力 (β): 聞き間違いの操作の表 (hear_ops.tsv) を読む (全部の engine で共通)。返り値は操作の数、読めなければ -1
+KKC_API int kkc_voice_hear(const char* path);
+// 音声入力 (β): 音響モデルが聞いた音素 (番号 1〜42) を、音素の辞書 (lex_ph.bin) と音素を入口にしたモデルで開いた engine で変換する。
+// 上位 maxout 個を 0 区切りで out に、返り値は個数。cost = 1 位のパスの合計コスト (小さいほど良い。1000 = スコア 1)
+KKC_API int kkc_convert_phones(kkc_engine* e, const uint8_t* ids, int nids, int maxout, uint16_t* out, int cap, double* cost);
 // 読みの打ち直し (PC のキー配列の打ち間違い)。buf に count 個の読みを続けて、lens[i] = i 個目の字数、nk = 打ったとおりの読みの字数。
 // 直後の 1 回の kkc_convert にだけ効き、打ち間違いのエッジをローマ字の打ち直しの代わりにこれで作る (count = 0 でもローマ字の打ち直しを止める)
 KKC_API void kkc_set_alt_readings(kkc_engine* e, const uint16_t* buf, const int32_t* lens, int count, int nk);

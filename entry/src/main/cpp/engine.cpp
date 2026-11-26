@@ -23,6 +23,8 @@
 #include <condition_variable>
 #include <functional>
 #include <map>
+#include <set>
+#include <tuple>
 #include <mutex>
 #include <cmath>
 #include <cstdio>
@@ -89,6 +91,89 @@ struct Edge { int s, e; ustr surf; int32_t lid, rid, cost; Kind kind; int mark =
 
 // 英単語の一覧の項目 (Lex::latin_words)。小文字の綴り -> 表記・品詞・コスト
 struct LatinWord { ustr surf; int32_t lid, rid, cost; };
+
+// 英単語の一覧 (Lex::latin_words)。小文字の綴りの順に並べた詰めた形で、二分探索で引く。
+// kkc_open が辞書をなめて作るか、前もって作った辞書の索引 (kkc_index_save) をそのまま指す。
+// 前は unordered_map で、PC で 1 プロセスに 14MB 要り、文字を打つアプリごとに持っていた (2026-11-25)
+struct LatinTable {
+    struct Rec { uint32_t koff, soff; uint16_t klen, slen; int32_t lid, rid, cost; };
+    static_assert(sizeof(Rec) == 24, "LatinTable::Rec");
+    std::vector<uint8_t> own;          // 自分で作ったときの中身 (索引から指すときは空)
+    const Rec* rec = nullptr;
+    uint32_t n = 0;
+    const char* kb = nullptr;          // 綴り
+    const char32_t* sb = nullptr;      // 表記
+    // 形: u32 n・綴りのバイト数 (4 の倍数に揃える)・表記の字数・0、Rec[n]、綴り、表記 (char32_t)
+    bool attach(const uint8_t* p, size_t size) {
+        rec = nullptr; n = 0;
+        if (size < 16 || (reinterpret_cast<uintptr_t>(p) & 3)) return false;
+        uint32_t h[4];
+        memcpy(h, p, 16);
+        const size_t need = 16 + size_t(h[0]) * sizeof(Rec) + h[1] + size_t(h[2]) * 4;
+        if (need > size || (h[1] & 3)) return false;
+        rec = reinterpret_cast<const Rec*>(p + 16);
+        kb = reinterpret_cast<const char*>(p + 16 + size_t(h[0]) * sizeof(Rec));
+        sb = reinterpret_cast<const char32_t*>(p + 16 + size_t(h[0]) * sizeof(Rec) + h[1]);
+        n = h[0];
+        return true;
+    }
+    static std::vector<uint8_t> pack(const std::unordered_map<std::string, LatinWord>& m) {
+        std::vector<const std::pair<const std::string, LatinWord>*> v;
+        v.reserve(m.size());
+        for (auto& kv : m) v.push_back(&kv);
+        std::sort(v.begin(), v.end(), [](auto* a, auto* b) { return a->first < b->first; });
+        std::string keys;
+        std::u32string surf;
+        std::vector<Rec> rs;
+        for (auto* kv : v) {
+            Rec r{uint32_t(keys.size()), uint32_t(surf.size()), uint16_t(kv->first.size()), uint16_t(kv->second.surf.size()),
+                  kv->second.lid, kv->second.rid, kv->second.cost};
+            keys += kv->first;
+            surf += kv->second.surf;
+            rs.push_back(r);
+        }
+        while (keys.size() & 3) keys.push_back('\0');
+        const uint32_t h[4] = {uint32_t(rs.size()), uint32_t(keys.size()), uint32_t(surf.size()), 0};
+        std::vector<uint8_t> out(16 + rs.size() * sizeof(Rec) + keys.size() + surf.size() * 4);
+        uint8_t* p = out.data();
+        memcpy(p, h, 16); p += 16;
+        if (!rs.empty()) { memcpy(p, rs.data(), rs.size() * sizeof(Rec)); p += rs.size() * sizeof(Rec); }
+        memcpy(p, keys.data(), keys.size()); p += keys.size();
+        if (!surf.empty()) memcpy(p, surf.data(), surf.size() * 4);
+        return out;
+    }
+    void set_own(std::vector<uint8_t> v) { own = std::move(v); attach(own.data(), own.size()); }
+    size_t size() const { return n; }
+    int lookup(const std::string& k) const {
+        uint32_t lo = 0, hi = n;
+        while (lo < hi) {
+            const uint32_t mid = (lo + hi) / 2;
+            const int c = std::string_view(kb + rec[mid].koff, rec[mid].klen).compare(k);
+            if (c == 0) return int(mid);
+            if (c < 0) lo = mid + 1; else hi = mid;
+        }
+        return -1;
+    }
+    size_t count(const std::string& k) const { return lookup(k) >= 0 ? 1 : 0; }
+    bool get(const std::string& k, LatinWord& w) const {
+        const int i = lookup(k);
+        if (i < 0) return false;
+        const Rec& r = rec[i];
+        w.surf.assign(sb + r.soff, sb + r.soff + r.slen);
+        w.lid = r.lid; w.rid = r.rid; w.cost = r.cost;
+        return true;
+    }
+    // 全部を綴りの順に f(綴り, 項目)
+    template <class F> void each(F f) const {
+        LatinWord w;
+        for (uint32_t i = 0; i < n; i++) {
+            const Rec& r = rec[i];
+            w.surf.assign(sb + r.soff, sb + r.soff + r.slen);
+            w.lid = r.lid; w.rid = r.rid; w.cost = r.cost;
+            f(std::string(kb + r.koff, r.klen), w);
+        }
+    }
+};
 
 // 1 位の候補の語: 読みの終わりの位置・表記の長さ (UTF-16)・品詞の左右 ID
 struct SegInfo { int e, l16, lid, rid; };
@@ -158,7 +243,7 @@ struct Lex {
     bool typo = false;   // 打ち間違いのエッジを作るか (モデルがエッジの種類 K_TYPO を知っているとき。kkc_open が決める)
     bool latin = false;  // 英字のエッジ (K_LATIN) を作るか (モデルがエッジの種類 K_LATIN を知っているとき。kkc_open が決める)
     // 英字だけの語 (a-z A-Z と数字、2 字以上) の表: 小文字の綴り -> 表記・品詞・コスト (kkc_open が作って使い回す)
-    std::unordered_map<std::string, LatinWord> latin_words;
+    LatinTable latin_words;
     // 表記の先頭の字 -> (語の番号, 読みの番号)。漢字を含む 2 字以上の語だけ。確定済みの漢字の語の続き (直滑 + こう → 降) を探すのに使う。
     // 初めて要るときに作る (kanji_continuation_edges)
     mutable std::unordered_map<char32_t, std::vector<std::pair<uint32_t, uint32_t>>> head_idx;
@@ -228,7 +313,10 @@ struct Lex {
 
     // 読み (UTF-16 の並び) の語の範囲。無ければ false
     // 読みの集合のブルームフィルタ (打ち間違いのエッジを作るときだけ作る。辞書に無い区間の二分探索をほぼ省ける)
-    std::vector<uint64_t> bloom;
+    // bloom・pbloom は自分で作った中身 (bloom_own) か、前もって作った辞書の索引 (kkc_index_save) を指す
+    std::vector<uint64_t> bloom_own;
+    const uint64_t* bloom = nullptr;
+    size_t bloom_n = 0;
     static uint64_t hash16(const uint16_t* k, int n) {
         uint64_t h = 1469598103934665603ULL;
         for (int i = 0; i < n; i++) { h ^= k[i]; h *= 1099511628211ULL; }
@@ -244,39 +332,43 @@ struct Lex {
         }
     }
     void build_bloom() {
-        if (!bloom.empty() || nread <= 0) return;
+        if (bloom_n || nread <= 0) return;
         const size_t bits = size_t(nread) * 12;
-        bloom.assign((bits + 63) / 64, 0);
+        bloom_own.assign((bits + 63) / 64, 0);
         each_reading([&](const uint16_t* r, int rn) {
             const uint64_t h = hash16(r, rn), h2 = (h >> 32) | 1;
-            for (int j = 0; j < 4; j++) { const size_t b = size_t((h + j * h2) % bits); bloom[b >> 6] |= 1ULL << (b & 63); }
+            for (int j = 0; j < 4; j++) { const size_t b = size_t((h + j * h2) % bits); bloom_own[b >> 6] |= 1ULL << (b & 63); }
         });
+        bloom = bloom_own.data(); bloom_n = bloom_own.size();
         build_pbloom();
     }
     // 読みの先頭 (どこかの読みがこれで始まる) のブルームフィルタ。打ち間違いのエッジの生成で、区間を後ろへ延ばしても語が無いと
     // 分かったら延ばすのをやめる (結果は同じ。先頭の無い区間の引きを省く)。
     // 大きさは先頭の延べ数 (読みの字数の合計) から決める (前は同じ先頭を 1 つにする集合を作っていて、辞書を開くのに 2 秒かかった。
     // ブルームフィルタは「無い」の判定だけに使うので、大きさを変えても結果は同じ)
-    std::vector<uint64_t> pbloom;
+    std::vector<uint64_t> pbloom_own;
+    const uint64_t* pbloom = nullptr;
+    size_t pbloom_n = 0;
     size_t pbits = 0;
     void build_pbloom() {
-        if (!pbloom.empty() || nread <= 0) return;
+        if (pbloom_n || nread <= 0) return;
         size_t total = 0;
         each_reading([&](const uint16_t*, int rn) { total += size_t(rn); });
         pbits = std::max<size_t>(64, total * 6);
-        pbloom.assign((pbits + 63) / 64, 0);
+        pbloom_own.assign((pbits + 63) / 64, 0);
         each_reading([&](const uint16_t* r, int rn) {
             uint64_t h = 1469598103934665603ULL;
             for (int j = 0; j < rn; j++) {
                 h ^= r[j]; h *= 1099511628211ULL;
                 const uint64_t x = h ^ (h >> 29), x2 = (x >> 32) | 1;
-                for (int t = 0; t < 3; t++) { const size_t b = size_t((x + t * x2) % pbits); pbloom[b >> 6] |= 1ULL << (b & 63); }
+                for (int t = 0; t < 3; t++) { const size_t b = size_t((x + t * x2) % pbits); pbloom_own[b >> 6] |= 1ULL << (b & 63); }
             }
         });
+        pbloom = pbloom_own.data(); pbloom_n = pbloom_own.size();
     }
     // h = 読みの先頭の FNV (hash16 と同じ作り)。無ければ false (あるかもしれなければ true)
     bool maybe_head(uint64_t h) const {
-        if (pbloom.empty()) return true;
+        if (!pbloom_n) return true;
         const uint64_t h2 = (h >> 32) | 1;
         for (int j = 0; j < 3; j++) { const size_t b = size_t((h + j * h2) % pbits); if (!(pbloom[b >> 6] >> (b & 63) & 1)) return false; }
         return true;
@@ -284,8 +376,8 @@ struct Lex {
     bool maybe(const uint16_t* k, int n) const { return maybe_hash(hash16(k, n)); }
     // h = hash16 の値
     bool maybe_hash(uint64_t h) const {
-        if (bloom.empty()) return true;
-        const size_t bits = bloom.size() * 64 > size_t(nread) * 12 ? size_t(nread) * 12 : bloom.size() * 64;
+        if (!bloom_n) return true;
+        const size_t bits = bloom_n * 64 > size_t(nread) * 12 ? size_t(nread) * 12 : bloom_n * 64;
         const uint64_t h2 = (h >> 32) | 1;
         for (int j = 0; j < 4; j++) { const size_t b = size_t((h + j * h2) % bits); if (!(bloom[b >> 6] >> (b & 63) & 1)) return false; }
         return true;
@@ -1594,17 +1686,18 @@ void latin_edges(const Lex& L, const std::vector<uint16_t>& keys, const std::vec
             }
             return up && low;
         };
-        auto it = L.latin_words.find(lower);
+        LatinWord lw;
+        bool hit = L.latin_words.get(lower, lw);
         // Shift で大文字を打った区間は、打った書き方のつもり (辞書の書き方で止めず、打ったままのエッジに回す。（Luke）
         const bool upper = std::any_of(keys.begin() + ks, keys.begin() + ke, [](uint16_t c) { return c >= u'A' && c <= u'Z'; });
         // l・x を打った区間は英語のつもり (日本語では小さい字にしか使わない。lettuce -> ぇっつせ。ユーザー 2026-11-05)
         const bool lx = small_romaji(keys.data() + ks, ke - ks);
-        if (it != L.latin_words.end() && kana_span && !camel(it->second.surf) && !lx) {
+        if (hit && kana_span && !camel(lw.surf) && !lx) {
             if (!upper) return;
-            it = L.latin_words.end();
+            hit = false;
         }
-        if (it != L.latin_words.end()) {
-            ustr surf = it->second.surf;
+        if (hit) {
+            ustr surf = lw.surf;
             // 英語の文の中 (空白・英字と隣り合う) では、大文字小文字は打った通り (the・you・it。辞書の The・YOU・IT にしない)。
             // 2 字目以降に大文字があり小文字も混ざる書き方 (OpenAI・iPhone) だけは辞書の表記。日本語の文の中では辞書の表記 (OS・IT)。
             // ただし普通の英単語 (SCOWL の語、辞書の読み U+0002 + 綴り。will・call) は、辞書に変わった書き方 (WiLL) があっても打った通り
@@ -1618,13 +1711,13 @@ void latin_edges(const Lex& L, const std::vector<uint16_t>& keys, const std::vec
                 surf.clear();
                 for (int i = ks; i < ke; i++) surf.push_back(char32_t(keys[size_t(i)]));
             }
-            out.push_back({s, e, surf, it->second.lid, it->second.rid, it->second.cost + LATIN_BIAS, K_LATIN});
+            out.push_back({s, e, surf, lw.lid, lw.rid, lw.cost + LATIN_BIAS, K_LATIN});
             // mid2 (M5 から): 辞書の書き方と大文字小文字だけ違う、打ったとおりの書き方も少し高いコストで (drive -> Drive・ok -> OK・amazon -> Amazon
             // のとき、打った drive を 2 番目以降に出せるように。英字まじりベンチ v3 で正解がラティスに無かった。学習側のラティスと同じ)
             if (mid2 && !std::all_of(r.begin() + s, r.begin() + e, is_kana)) {   // 読みに英字が残ったとき (dりゔぇ・おk) だけ (あんどれ -> andore にしない)
                 ustr typed;
                 for (int i = ks; i < ke; i++) typed.push_back(char32_t(keys[size_t(i)]));
-                if (typed != surf) out.push_back({s, e, typed, it->second.lid, it->second.rid, it->second.cost + LATIN_BIAS + LATIN_CASE_ALT, K_LATIN});
+                if (typed != surf) out.push_back({s, e, typed, lw.lid, lw.rid, lw.cost + LATIN_BIAS + LATIN_CASE_ALT, K_LATIN});
             }
             return;
         }
@@ -2234,6 +2327,7 @@ void layernorm(const float* x, int T, int d, const float* w, const float* b, flo
     }
 }
 
+#include "voice_ph.inc"   // 音声入力 (β) の音素の入口 (kkc_convert_phones)
 }  // namespace
 
 // ユーザーごとに育つ小さいモデル (版 7 のモデル)。本体は固めたまま、確定した文から次の 3 つを動かす:
@@ -2306,6 +2400,9 @@ struct kkc_engine {
     Romance ro;
     std::vector<uint8_t> own_lex, own_model;   // kkc_open_files のときだけ中身を持つ
     uint32_t model_tag = 0;                     // モデルのタグ (kkc_model_tag)
+    size_t lex_size = 0;                        // 辞書の大きさとタグ (辞書の索引 kkc_index_save に書く)
+    uint32_t lex_tag = 0;
+    int index_used = 0;                         // 辞書の索引から指した中身 (1 = ブルームフィルタ、2 = 英単語)
     Pool pool;
     std::unordered_map<int, std::vector<float>> prow[3];   // 版 5 の Pa・Pb・Pc の行 (使った文字だけ計算して覚える)
     double times[5] = {0, 0, 0, 0, 0};
@@ -2747,10 +2844,92 @@ double ms_since(std::chrono::steady_clock::time_point t) {
 
 }  // namespace
 
+// 辞書の索引 (kkc_index_save の形): 辞書を開くたびに全部なめて作っていた打ち間違い用のブルームフィルタ 2 つと英単語の一覧。
+// PC 版は文字を打つアプリごとにエンジンを開くので、毎回 0.4 秒・22MB・辞書 85MB の読み込みになっていた (2026-11-25)。
+// 形: "KKX1"、u32 中身 (1 = ブルームフィルタ、2 = 英単語)、u64 辞書の大きさ、u32 辞書のタグ、u32 読みの数、
+//     u64 bloom の語数・pbits・pbloom の語数・英単語の表のバイト数 (ここまで 64 バイト)、bloom・pbloom・英単語の表
+namespace {
+constexpr size_t KKX_HEAD = 64;
+// 辞書のタグ: 大きさ + 先頭 4KB + 1MB ごとに 1 バイト (全部は読まない。開くのを遅くしない)
+uint32_t lex_tag(const void* lex, size_t n) {
+    const auto* b = static_cast<const uint8_t*>(lex);
+    uint32_t h = 2166136261u;
+    auto mix = [&h](uint8_t c) { h ^= c; h *= 16777619u; };
+    for (int k = 0; k < 8; k++) mix(uint8_t(uint64_t(n) >> (8 * k)));
+    for (size_t k = 0; k < n && k < 4096; k++) mix(b[k]);
+    for (size_t k = 4096; k < n; k += 1u << 20) mix(b[k]);
+    if (n) mix(b[n - 1]);
+    return h;
+}
+struct KkxHead { char magic[4]; uint32_t flags; uint64_t lex_size; uint32_t tag, nread; uint64_t bloom_n, pbits, pbloom_n, latin_bytes; };
+static_assert(sizeof(KkxHead) <= KKX_HEAD, "KkxHead");
+// 索引が辞書と合っていれば、中身を指す (返り値は使った中身の印)
+int attach_index(Lex& L, const void* lex, size_t lex_size, const void* idx, size_t idx_size) {
+    if (!idx || idx_size < KKX_HEAD || (reinterpret_cast<uintptr_t>(idx) & 7)) return 0;
+    KkxHead h;
+    memcpy(&h, idx, sizeof(h));
+    if (memcmp(h.magic, "KKX1", 4) || h.lex_size != lex_size || h.nread != uint32_t(L.nread) || h.tag != lex_tag(lex, lex_size)) return 0;
+    const size_t need = KKX_HEAD + (h.bloom_n + h.pbloom_n) * 8 + h.latin_bytes;
+    if (need > idx_size) return 0;
+    const auto* p = static_cast<const uint8_t*>(idx) + KKX_HEAD;
+    int used = 0;
+    if ((h.flags & 1) && h.bloom_n && h.pbloom_n) {
+        L.bloom = reinterpret_cast<const uint64_t*>(p); L.bloom_n = size_t(h.bloom_n);
+        L.pbloom = reinterpret_cast<const uint64_t*>(p + h.bloom_n * 8); L.pbloom_n = size_t(h.pbloom_n); L.pbits = size_t(h.pbits);
+        used |= 1;
+    }
+    p += (h.bloom_n + h.pbloom_n) * 8;
+    if ((h.flags & 2) && L.latin_words.attach(p, size_t(h.latin_bytes))) used |= 2;
+    return used;
+}
+}  // namespace
+
 KKC_API kkc_engine* kkc_open(const void* lex, size_t lex_size, const void* model, size_t model_size) {
+    return kkc_open_index(lex, lex_size, model, model_size, nullptr, 0);
+}
+
+KKC_API int kkc_index_used(kkc_engine* e) { return e ? e->index_used : 0; }
+
+KKC_API size_t kkc_index_save(kkc_engine* e, void* out, size_t cap) {
+    if (!e) return 0;
+    const Lex& L = e->lex;
+    const LatinTable& T = L.latin_words;
+    // 英単語の表は詰めた形のまま写す (索引を指しているときは own が空なので詰め直す)
+    std::vector<uint8_t> lat = T.own;
+    if (T.n && lat.empty()) {
+        std::unordered_map<std::string, LatinWord> m;
+        T.each([&](const std::string& k, const LatinWord& w) { m[k] = w; });
+        lat = LatinTable::pack(m);
+    }
+    while (lat.size() & 7) lat.push_back(0);
+    const uint8_t* lp = lat.data();
+    const size_t ln = lat.size();
+    const size_t total = KKX_HEAD + (L.bloom_n + L.pbloom_n) * 8 + ln;
+    if (!out || cap < total) return total;
+    KkxHead h{};
+    memcpy(h.magic, "KKX1", 4);
+    h.flags = (L.bloom_n && L.pbloom_n ? 1u : 0u) | (T.n ? 2u : 0u);
+    h.lex_size = e->lex_size; h.tag = e->lex_tag; h.nread = uint32_t(L.nread);
+    h.bloom_n = L.bloom_n; h.pbits = L.pbits; h.pbloom_n = L.pbloom_n; h.latin_bytes = ln;
+    auto* p = static_cast<uint8_t*>(out);
+    memset(p, 0, KKX_HEAD);
+    memcpy(p, &h, sizeof(h));
+    p += KKX_HEAD;
+    if (L.bloom_n) memcpy(p, L.bloom, L.bloom_n * 8);
+    p += L.bloom_n * 8;
+    if (L.pbloom_n) memcpy(p, L.pbloom, L.pbloom_n * 8);
+    p += L.pbloom_n * 8;
+    if (ln) memcpy(p, lp, ln);
+    return total;
+}
+
+KKC_API kkc_engine* kkc_open_index(const void* lex, size_t lex_size, const void* model, size_t model_size, const void* idx, size_t idx_size) {
     init_numbers();
     auto* e = new kkc_engine();
     if (!load_lex(e->lex, lex, lex_size) || !load_model(e->m, model, model_size)) { delete e; return nullptr; }
+    e->lex_size = lex_size;
+    e->lex_tag = lex_tag(lex, lex_size);
+    e->index_used = attach_index(e->lex, lex, lex_size, idx, idx_size);
     {   // モデルのタグ: 大きさ + 先頭の 4KB + 全体から間をあけて拾ったバイトの FNV-1a (全部は読まない。開くのを遅くしない)
         const auto* b = static_cast<const uint8_t*>(model);
         uint32_t h = 2166136261u;
@@ -2761,9 +2940,10 @@ KKC_API kkc_engine* kkc_open(const void* lex, size_t lex_size, const void* model
         e->model_tag = h;
     }
     e->lex.typo = e->m.n_kind > K_TYPO;   // モデルが打ち間違いのエッジを知っていれば作る
-    if (e->lex.typo) e->lex.build_bloom();
+    if (e->lex.typo) e->lex.build_bloom();   // 索引から指していれば作らない
     e->lex.latin = e->m.n_kind > K_LATIN;   // モデルが英字のエッジを知っていれば作る
-    if (e->lex.latin) {
+    if (e->lex.latin && !(e->index_used & 2)) {
+        std::unordered_map<std::string, LatinWord> latin_map;
         // 英字だけの語を、小文字の綴り -> 表記 の表にする (英字のエッジの生成で引く)
         for (uint32_t j = 0; j < uint32_t(e->lex.nent); j++) {
             const Ent en = e->lex.ent(j);
@@ -2783,10 +2963,11 @@ KKC_API kkc_engine* kkc_open(const void* lex, size_t lex_size, const void* model
             // 英カタカナ辞書のマーカー (ENG_COST) の語 (カタカナの題名の英字の綴り: ぱり → Paris・ゆにくろ → UNIQLO) も、ローマ字で英字のまま
             // 打ったときは英単語として使う (ユーザー 2026-10-23)。コストは辞書に無い英字よりは安く。同じ綴りはコストの安い表記
             const int32_t cost = en.cost >= ENG_COST ? ENG_LATIN_COST : en.cost;
-            auto it = e->lex.latin_words.find(lower);
-            if (it == e->lex.latin_words.end() || cost < it->second.cost)
-                e->lex.latin_words[lower] = LatinWord{from16(s, en.slen), int32_t(en.lid), int32_t(en.rid), cost};
+            auto it = latin_map.find(lower);
+            if (it == latin_map.end() || cost < it->second.cost)
+                latin_map[lower] = LatinWord{from16(s, en.slen), int32_t(en.lid), int32_t(en.rid), cost};
         }
+        e->lex.latin_words.set_own(LatinTable::pack(latin_map));
     }
     {   // 略語の品詞は、辞書の「じーでぃーぴー → GDP」から写す (無ければ略語の候補は作らない)
         const std::u16string k = u"じーでぃーぴー";
@@ -4199,6 +4380,64 @@ KKC_API int kkc_convert(kkc_engine* e, const uint16_t* ctx, int nctx, const uint
 
 KKC_API double kkc_last_margin(kkc_engine* e) { return e ? e->last_cost[1] - e->last_cost[0] : 0; }
 
+// ---- 音声入力 (β、2026-11-23) ----
+// 聞き間違いの操作の表 (hear_ops.tsv) を読む。全部の engine で共通。返り値は操作の数 (読めなければ -1)
+KKC_API int kkc_voice_hear(const char* path) { return vph::load_hear(path); }
+
+// 音響モデルが聞いた音素の列 (番号 1〜42、vph::PH の順) を変換する。辞書は音素の辞書 (lex_ph.bin)、モデルは音素を入口にした XS2L で開いた engine。
+// 上位 maxout 個を 0 区切りで out に書き、返り値は個数。cost には 1 位のパスの合計コスト (小さいほど良い。単位はコスト 1000 = スコア 1)
+KKC_API int kkc_convert_phones(kkc_engine* e, const uint8_t* ids, int nids, int maxout, uint16_t* out, int cap, double* cost) {
+    if (!e) return -2;
+    const Model& M = e->m;
+    vph::build_mora();
+    const std::vector<uint8_t> P = vph::fill_vowels(ids, nids);
+    ustr K;
+    std::vector<int> st;
+    if (P.empty() || !vph::p2k(P, K, st)) return 0;
+    // キーボードの打ち間違いの直し (lex.typo) は作らない。声の聞き間違いは下の extra_edges が作る (学習も同じ。ブルームフィルタは開いた時に作ってある)
+    const bool typo0 = e->lex.typo;
+    e->lex.typo = false;
+    std::vector<Edge> E = edges(e->lex, K);
+    e->lex.typo = typo0;
+    if (!e->var.empty()) {   // 表記ゆれの候補 (kkc_set_variants の表。学習と同じく聞き間違いの直しより前に足す)
+        std::unordered_set<ustr> have;
+        auto key = [](const Edge& x) { ustr k = x.surf; k.push_back(char32_t(0x110000 + x.s)); k.push_back(char32_t(0x110000 + x.e)); return k; };
+        for (auto& x : E) have.insert(key(x));
+        const size_t n0 = E.size();
+        for (size_t i = 0; i < n0; i++) {
+            if (E[i].kind == K_TYPO || E[i].kind == K_LATIN) continue;
+            auto v = e->var.find(E[i].surf);
+            if (v == e->var.end()) continue;
+            Edge ne = E[i];
+            ne.surf = v->second.other; ne.kind = K_DICT; ne.cost = E[i].cost + VAR_PENALTY;
+            if (have.insert(key(ne)).second) E.push_back(std::move(ne));
+        }
+    }
+    vph::extra_edges(e->lex, K, E);
+    for (auto& ed : E) {   // スパンを拍のかなの位置から音素の位置に
+        ed.s = st[size_t(ed.s)]; ed.e = st[size_t(ed.e)];
+        if (ed.s < 0 || ed.e < 0) return 0;
+    }
+    const int n = int(P.size());
+    std::vector<int> tok, seg;
+    tok.push_back(SEP); seg.push_back(0);
+    const int rstart = int(tok.size());
+    for (uint8_t p : P) { tok.push_back(M.vid(char32_t(0xE000 + p))); seg.push_back(1); }
+    if (int(tok.size()) > M.max_len) return -3;
+    encode(e, tok, seg);
+    scores(e, rstart, n, E, e->last_u);
+    std::vector<ustr> res;
+    double c2[2] = {1e30, 1e30};
+    e->last_segs.clear();
+    nbest(e->lex, E, n, e->last_u.data(), M.beta, M.gamma, 10, maxout, res, &e->last_segs, c2);
+    if (cost) *cost = res.empty() ? 1e30 : c2[0];
+    std::vector<uint16_t> buf;
+    for (auto& s : res) { to16(s, buf); buf.push_back(0); }
+    if (int(buf.size()) > cap) return -1;
+    std::copy(buf.begin(), buf.end(), out);
+    return int(res.size());
+}
+
 // 直前の kkc_convert の提案 (kkc_set_suggest がオンのとき)。表記を 0 区切りで out に、種類を kinds に。返り値は数 (out が足りなければ -1)
 KKC_API void kkc_set_typo_promote(kkc_engine* e, double per_char) { if (e) e->typo_promote = per_char; }
 KKC_API void kkc_set_latin(kkc_engine* e, int on) { if (e) e->latin = on != 0; }
@@ -4213,10 +4452,10 @@ KKC_API int kkc_latin_word(kkc_engine* e, const uint16_t* key, int nk, uint16_t*
         if (key[i] >= 0x80) return 0;
         k.push_back(char(key[i] >= u'A' && key[i] <= u'Z' ? key[i] + 32 : key[i]));
     }
-    auto it = e->lex.latin_words.find(k);
-    if (it == e->lex.latin_words.end() || int(it->second.surf.size()) > cap) return 0;
-    for (size_t i = 0; i < it->second.surf.size(); i++) out[i] = uint16_t(it->second.surf[i]);
-    return int(it->second.surf.size());
+    LatinWord w;
+    if (!e->lex.latin_words.get(k, w) || int(w.surf.size()) > cap) return 0;
+    for (size_t i = 0; i < w.surf.size(); i++) out[i] = uint16_t(w.surf[i]);
+    return int(w.surf.size());
 }
 KKC_API double kkc_last_typo_margin(kkc_engine* e) { return e ? e->typo_margin : 0; }
 
