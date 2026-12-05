@@ -6,6 +6,7 @@
 #include <windows.h>
 
 #include <chrono>
+#include <cstdio>
 
 #include "../core/json.h"
 #include "globals.h"
@@ -27,7 +28,10 @@ std::string join(const std::vector<u16>& v, const char* sep, size_t max) {
 
 // 打っているアプリ (exe の名前)。IME はアプリの中に読み込まれて動くので、自分のプロセスの名前がそのアプリ。
 // チャットと文書で口調が違うのを後で分けられるように、全部の行に付ける ("a")
+static thread_local const std::string* t_app = nullptr;
+
 const std::string& app_name() {
+    if (t_app) return *t_app;   // 常駐のプロセス: 頼んできたアプリの名前
     static const std::string name = [] {
         wchar_t buf[MAX_PATH] = {};
         GetModuleFileNameW(nullptr, buf, MAX_PATH);
@@ -100,6 +104,8 @@ void watch_mistakes(const LogEvent& e) {
 }
 }  // namespace
 
+void set_log_app(const std::string* name) { t_app = name; }
+
 void input_log(const LogEvent& e) {
     std::string o = "{\"t\":" + std::to_string(now_ms()) + ",\"k\":" + json::quote(e.kind) +
                     ",\"r\":" + json::quote(to_utf8(e.reading)) + ",\"s\":" + json::quote(to_utf8(e.surface)) +
@@ -123,6 +129,12 @@ void input_log_simple(const char* kind, const std::string& extra) {
 void input_log_key(const std::string& key, const u16& shown) {
     append("{\"t\":" + std::to_string(now_ms()) + ",\"k\":\"key\",\"r\":" + json::quote(to_utf8(shown)) +
            ",\"s\":\"\",\"i\":-1,\"n\":0,\"x\":" + json::quote(key) + tail_fields());
+}
+
+void perf_log(const char* op, double ms) {
+    char b[160];
+    snprintf(b, sizeof b, "%lld\t%s\t%s\t%.1f\n", now_ms(), app_name().c_str(), op, ms);
+    append(b, L"debug_perf.log");
 }
 
 }  // namespace win

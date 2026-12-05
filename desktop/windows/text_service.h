@@ -13,6 +13,7 @@
 #include "../core/layout.h"
 #include <set>
 #include "cand_window.h"
+#include "composer_api.h"
 
 namespace shunti {
 namespace win {
@@ -96,7 +97,6 @@ private:
     // 配列で打った打鍵の単位 (Layout::Out::unit) の記録。打ち間違いの直しに使う (入力を始めたら空に、Backspace で 1 つ戻す)
     std::vector<std::string> layout_units_;
     bool layout_units_ok_ = false;
-    bool layout_typo(shunti::Composer::LayoutTypo& lt);
     void layout_arm_timer();
     static void CALLBACK layout_timer_proc(HWND, UINT, UINT_PTR, DWORD);
     Microsoft::WRL::ComPtr<ITfContext> live_ctx_;     // 手が止まったら変換する入力欄
@@ -139,7 +139,7 @@ private:
     ITfComposition* comp_ = nullptr;
     ITfContext* comp_ctx_ = nullptr;
     TfGuidAtom atom_input_ = TF_INVALID_GUIDATOM, atom_converted_ = TF_INVALID_GUIDATOM, atom_focused_ = TF_INVALID_GUIDATOM, atom_corrected_ = TF_INVALID_GUIDATOM;
-    std::unique_ptr<Composer> composer_;
+    std::unique_ptr<shunti::win::ComposerApi> composer_;   // 常駐のプロセスの組み立て (つながらなければこのプロセスの中)
     bool ensure_composer();
     void place_fallback(bool ok, RECT& rc, HWND hwnd);   // 候補の窓の位置が取れないとき
     RECT last_rc_ = {};

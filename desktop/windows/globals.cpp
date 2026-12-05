@@ -1,9 +1,13 @@
 #include "globals.h"
 
+#include <appmodel.h>
 #include <shellapi.h>
 #include <shlobj.h>
 
+#include <chrono>
 #include <mutex>
+
+#include "input_log.h"
 
 namespace shunti {
 namespace win {
@@ -19,6 +23,14 @@ std::filesystem::path module_dir() {
     wchar_t buf[MAX_PATH * 2];
     DWORD n = GetModuleFileNameW(g_inst, buf, DWORD(std::size(buf)));
     return std::filesystem::path(std::wstring(buf, n)).parent_path();
+}
+
+bool in_package() {
+    static const bool v = [] {
+        UINT32 n = 0;
+        return GetCurrentPackageFullName(&n, nullptr) != APPMODEL_ERROR_NO_PACKAGE;
+    }();
+    return v;
 }
 
 std::filesystem::path user_dir() {
@@ -63,6 +75,35 @@ std::filesystem::path index_path(const std::string& lexf) {
     return out;
 }
 
+static std::filesystem::path keep_path(const std::string& model_file) {
+    PWSTR p = nullptr;
+    std::filesystem::path out;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &p)))
+        out = std::filesystem::path(p) / L"shunti IME" / L"cache" / (std::filesystem::path(model_file).wstring() + L".keep");
+    CoTaskMemFree(p);
+    return out;
+}
+
+size_t Core::cached_keep() {
+    std::string t;
+    if (model_file_.empty() || !read_file(keep_path(model_file_), t)) return 0;
+    size_t n = 0;
+    for (char ch : t) { if (ch < '0' || ch > '9') break; n = n * 10 + size_t(ch - '0'); }
+    return n;
+}
+
+void Core::save_keep(size_t n) {
+    const std::filesystem::path p = keep_path(model_file_);
+    if (model_file_.empty() || p.empty()) return;
+    std::error_code ec;
+    std::filesystem::create_directories(p.parent_path(), ec);
+    const std::string t = std::to_string(n);
+    FILE* f = _wfopen(p.c_str(), L"wb");
+    if (!f) return;
+    fwrite(t.data(), 1, t.size(), f);
+    fclose(f);
+}
+
 Core::Core()
     : learning(user_dir() / L"learned.json"), dict(user_dir() / L"userdict.json"), settings(user_dir() / L"settings.json"),
       style(user_dir() / L"style.json") {
@@ -70,6 +111,11 @@ Core::Core()
     flow.load(user_dir() / L"flow.tsv");
     // 計測用: 別のフォルダの辞書とモデルを使う (同じ DLL のまま、モデルを替えて比べるため)
     if (const wchar_t* d = _wgetenv(L"SHUNTI_DATA_DIR"); d && *d) dir_ = d;
+    {   // 言い換えと校正の表 (辞書と同じフォルダ。無ければ使わない)
+        std::string t;
+        if (read_file(dir_ / L"kkc_synonyms.tsv", t)) synonyms.load(t);
+        if (read_file(dir_ / L"kkc_proof.tsv", t)) proof.load(t);
+    }
     settings.refresh();
     use_model(settings.get().model, settings.get().dict);
     // エンジンの作業用のスレッドを持つので、プロセスが終わるまで DLL を外さない
@@ -118,8 +164,12 @@ void Core::use_model(const std::string& name, const std::string& dict) {
         if (idx != idx_) UnmapViewOfFile(idx);
         idx = nullptr; is = 0;
     }
-    if (!idx && !ip.empty()) conv.save_index(ip);   // 次に開くアプリから使う
+    if (!idx && !ip.empty() && !in_package()) conv.save_index(ip);   // 次に開くアプリから使う (ストア形式のアプリの中で書くとアプリ専用の写しになる)
     idx_ = idx; idx_size_ = is;
+    {   // 最初の変換で、モデルと辞書のページを 1 つずつ読みに行って遅かった (12/06)。先に読み込みを頼んでおく (待たない)
+        WIN32_MEMORY_RANGE_ENTRY r[2] = {{const_cast<void*>(model), ms}, {const_cast<void*>(lex), ls}};
+        PrefetchVirtualMemory(GetCurrentProcess(), 2, r, 0);
+    }
     model_ = model;
     model_file_ = file;
     lex_ = lex; lex_size_ = ls; lex_file_ = lexf;
@@ -132,10 +182,28 @@ void Core::use_model(const std::string& name, const std::string& dict) {
     if (read_file(dir_ / L"kkc_register.bin", reg)) conv.set_register(reg);
 }
 
+void Core::apply(const Settings& s) {
+    use_model(s.model, s.dict);   // 変換モデル・辞書を替えた (同じなら何もしない)
+    conv.set_suggest(true);   // 提案は候補に混ぜて種類を添える (Composer)。分けて出す設定は廃止 (ユーザー 2026-10-23「統合の方がわかりやすい」)
+    conv.set_latin(s.latin_auto);
+    conv.set_typo(s.typo_fix, typo_bias_of(s.typo_level));
+    // AI学習 (変わらなければ何もしない)。ストア形式のアプリの中では書かない
+    conv.set_ai_learn(s.ai_learn && !in_package() ? user_dir() / L"ai_learn.bin" : std::filesystem::path());
+}
+
+SettingsFile& user_settings() {
+    static SettingsFile* f = new SettingsFile(user_dir() / L"settings.json");   // 閉じない
+    return *f;
+}
+
 Core& core() {
     static Core* c = nullptr;
     static std::once_flag once;
-    std::call_once(once, [] { c = new Core(); });   // 閉じない (プロセスが終わるまで使う)
+    std::call_once(once, [] {
+        const auto t0 = std::chrono::steady_clock::now();
+        c = new Core();   // 閉じない (プロセスが終わるまで使う)
+        perf_log("core_open", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    });
     return *c;
 }
 
@@ -162,6 +230,7 @@ void start_clip_listener() {
     static LONG tried = 0;   // プロセスに 1 回だけ
     if (InterlockedExchange(&tried, 1)) return;
     if (HANDLE m = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\shunti_clip")) { CloseHandle(m); return; }   // もう常駐している
+    if (in_package()) return;   // ストア形式のアプリの中から起動すると、起動したプロセスの書き込みもアプリ専用の写しにリダイレクトされる
     // 管理者として動くアプリ・サンドボックス (AppContainer) の中からは起動しない (記録するのは普通の権限の 1 つだけ)
     HANDLE tok = nullptr;
     if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) {

@@ -447,12 +447,13 @@ export struct SettingsBar {
       // Switches immediately (same process as the keyboard itself) — more
       // reliable than the main app's copy of this same toggle, which has to
       // round-trip through shared preferences for the extension to pick it up.
-      Row() {
+      // 名前と選ぶ部品が横に収まらないときは、選ぶ部品を次の行へ (幅の狭い画面・片手モードで名前が潰れた。ユーザー 2026-11-26)
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
         Text('かな入力レイアウト')
           .fontFamily(JP_FONT_FAMILY)
           .fontSize(14)
           .fontColor(kbTheme(this.isDark).textPrimary)
-          .layoutWeight(1)
+          .flexGrow(1)
 
         Row({ space: 2 }) {
           Text('QWERTY')
@@ -482,12 +483,12 @@ export struct SettingsBar {
       .width('100%')
       .padding({ top: 14, bottom: 14 })
 
-      Row() {
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
         Text('アルファベット入力レイアウト')
           .fontFamily(JP_FONT_FAMILY)
           .fontSize(14)
           .fontColor(kbTheme(this.isDark).textPrimary)
-          .layoutWeight(1)
+          .flexGrow(1)
 
         Row({ space: 2 }) {
           Text('QWERTY')
@@ -616,12 +617,12 @@ export struct SettingsBar {
       // 開き括弧を入れたあと、閉じ括弧をいつ出すか。どちらのモードでも
       // 「開きだけ先に出して閉じは保留する」仕組み自体は共通で、違うのは
       // 保留を解く引き金だけ (KeyboardController の BRACKET_PAIRS 参照)。
-      Row() {
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
         Text('括弧の閉じ方')
           .fontFamily(JP_FONT_FAMILY)
           .fontSize(14)
           .fontColor(kbTheme(this.isDark).textPrimary)
-          .layoutWeight(1)
+          .flexGrow(1)
 
         Row({ space: 2 }) {
           Text('組で')
@@ -798,12 +799,12 @@ export struct SettingsBar {
 
       Divider().color(kbTheme(this.isDark).divider)
 
-      Row() {
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
         Text('外観')
           .fontFamily(JP_FONT_FAMILY)
           .fontSize(14)
           .fontColor(kbTheme(this.isDark).textPrimary)
-          .layoutWeight(1)
+          .flexGrow(1)
 
         Row({ space: 2 }) {
           Text('自動')
@@ -927,7 +928,7 @@ export struct SettingsBar {
       if (this.isTabletClass) {
         Divider().color(kbTheme(this.isDark).divider)
 
-        Row() {
+        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
           Column({ space: 2 }) {
             Text('キーボード幅の上限')
               .fontFamily(JP_FONT_FAMILY)
@@ -939,7 +940,7 @@ export struct SettingsBar {
               .fontColor(kbTheme(this.isDark).textSecondary)
           }
           .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1)
+          .flexGrow(1)
 
           Row({ space: 10 }) {
             Text('−')
@@ -986,7 +987,7 @@ export struct SettingsBar {
         // 幅の上限で狭くなったぶんの余白を、左右どちらへ寄せるか。大画面では
         // 中央に置くと両手が届かないことがあるため (「左右に空白を入れれる
         // ように」)。幅が画面いっぱいのままなら寄せる余白が無く効かない。
-        Row() {
+        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
           Column({ space: 2 }) {
             Text('キーボードの左右位置')
               .fontFamily(JP_FONT_FAMILY)
@@ -998,7 +999,7 @@ export struct SettingsBar {
               .fontColor(kbTheme(this.isDark).textSecondary)
           }
           .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1)
+          .flexGrow(1)
 
           Row({ space: 10 }) {
             Text('◀')

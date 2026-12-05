@@ -45,7 +45,7 @@ struct License {
     '■ グライド入力 (QWERTY をなぞる入力)\n' +
     '・キーの確率のネットワーク (glide_nn.bin): FUTO Swipe の英語の軌跡のデータ (FUTO, MIT License) で shuntilettuce が学習したもの。FUTO の重みは使っていません\n' +
     '  https://swipe.futo.org/\n' +
-    '・英語の語の一覧 (glide_en.tsv): SCOWL/ESDB (Kevin Atkinson、MIT に近い許諾) と、FUTO Swipe の正解の語の頻度\n' +
+    '・英語の語の一覧 (glide_en.tsv): SCOWL/ESDB (Kevin Atkinson、MIT に近い許諾) と、FUTO Swipe の正解の語の頻度と、変換辞書 (kkc_lex.bin) の英単語\n' +
     '  http://wordlist.aspell.net/\n' +
     '・中国語の語の一覧 (glide_zh.tsv): jieba の dict.txt (Sun Junyi, MIT License)、phrase-pinyin-data・pinyin-data (mozillazg, MIT License、Unihan Database (Unicode License v3) 由来の拼音を含む)\n' +
     '  https://github.com/fxsjy/jieba https://github.com/mozillazg/phrase-pinyin-data https://github.com/mozillazg/pinyin-data\n\n' +

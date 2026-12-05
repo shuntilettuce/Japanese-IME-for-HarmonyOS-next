@@ -1,6 +1,7 @@
 #include "text_service.h"
 
 #include <inputscope.h>
+#include <chrono>
 #include <shellapi.h>
 #include <wrl/client.h>
 
@@ -327,7 +328,7 @@ void TextService::remember_app_open(bool open, bool keep_newer) {
         out += line + "\n";
     }
     out += me + "\t" + (open ? "1" : "0") + "\t" + title + "\t" + flags + "\n";
-    write_file_atomic(user_dir() / L"app_open.tsv", out);
+    save_user_file(L"app_open.tsv", out);
     saved_open_ = int(open);
     app_open_seen_ = app_open_time();
     if (lock) { ReleaseMutex(lock); CloseHandle(lock); }
@@ -457,6 +458,7 @@ void TextService::update_mode_ui() {
 }
 
 STDMETHODIMP TextService::OnChange(REFGUID guid) {
+    PerfScope perf("on_change");
     if (IsEqualGUID(guid, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)) {
         if (!is_open()) finish_composition();
         update_mode_ui();
@@ -475,9 +477,9 @@ STDMETHODIMP TextService::OnChange(REFGUID guid) {
 // ---------------------------------------------------------------- キー
 
 void TextService::apply_settings() {
-    Core& c = core();
-    c.settings.refresh();
-    const Settings& s = c.settings.get();
+    SettingsFile& sf = user_settings();
+    sf.refresh();
+    const Settings& s = sf.get();
     if (s.layout != layout_name_) { layout_load(s.layout); romaji_layout_dirty_ = true; }
     layout_.window_ms = uint64_t(s.layout_window);
     layout_.overlap_ratio = s.layout_overlap / 100.0;
@@ -485,17 +487,18 @@ void TextService::apply_settings() {
     layout_.continuous = s.layout_continuous;
     layout_.thumb_tap = s.layout_thumb_tap;
     layout_.repeat = s.layout_repeat;
-    c.use_model(s.model, s.dict);   // 変換モデル・辞書を替えた (同じなら何もしない)
-    c.conv.set_suggest(true);   // 提案は候補に混ぜて種類を添える (Composer)。分けて出す設定は廃止 (ユーザー 2026-10-23「統合の方がわかりやすい」)
-    c.conv.set_latin(s.latin_auto);
-    c.conv.set_typo(s.typo_fix, typo_bias_of(s.typo_level));
-    c.conv.set_ai_learn(s.ai_learn ? user_dir() / L"ai_learn.bin" : std::filesystem::path());   // AI学習 (変わらなければ何もしない)
+    Composer::PAGE = s.page_size;   // 候補の窓の 1 ページの数 (常駐のプロセスも同じ設定から読む)
+    // 変換エンジンの設定は、変換をこのプロセスでするときだけ (常駐のプロセスは自分で設定を読む)
+    if (composer_ && !composer_->remote()) core().apply(s);
     if (composer_) {
+        composer_->layout_name = layout_name_;
         composer_->options.live = s.live;
         composer_->options.live_commit = s.live_commit;
         composer_->options.live_display = s.live_display;
         composer_->options.live_wait = s.live_wait;
         composer_->options.cand_tree = s.cand_tree;
+        composer_->options.rephrase = s.rephrase;
+        composer_->options.proofread = s.proofread;
         composer_->options.space_literal = s.space_literal;
         composer_->options.punct_commit = s.punct_commit;
         composer_->options.learn_log = s.learn_log;
@@ -508,7 +511,6 @@ void TextService::apply_settings() {
         composer_->options.private_mode = s.private_mode;
         composer_->options.ctx_max = size_t(std::clamp(s.ctx_left, 0, CTX_LIMIT));
         composer_->options.rctx_max = size_t(std::clamp(s.ctx_right, 0, CTX_LIMIT));
-        Composer::PAGE = s.page_size;
         // ローマ字の表に足す綴り (shunti IME の設定のフォルダの romaji.tsv: 綴り<TAB>かな、# で始まる行は説明)
         std::string rt;
         std::error_code tec;
@@ -524,15 +526,12 @@ void TextService::apply_settings() {
             if (have_rt) { romaji_stamp_ = rstamp; rebuild = true; }   // 読めたときだけ (保存の途中で読めなかったら次の打鍵でもう一度)
             else romaji_stamp_ = {};
         }
+        // 元の表 → 配列の綴り (AZIK など) → 自分で足した綴り の順に重ねる (後のものが上書き)
+        std::vector<std::pair<u16, u16>> pairs;
+        const bool ext = layout_.kind() == shunti::Layout::Kind::Romaji;
         if (rebuild) {
-            // 元の表 → 配列の綴り (AZIK など) → 自分で足した綴り の順に重ねる (後のものが上書き)
             romaji_layout_dirty_ = false;
-            composer_->reset_romaji();
-            if (layout_.kind() == shunti::Layout::Kind::Romaji) {
-                composer_->set_romaji_extended(true);
-                if (layout_.romaji_base_empty()) composer_->clear_romaji_table();
-                for (const auto& [k, v] : layout_.romaji_pairs()) composer_->add_romaji(k, v);
-            }
+            if (ext) for (const auto& [k, v] : layout_.romaji_pairs()) pairs.emplace_back(k, v);
         }
         if (rebuild && have_rt) {
             size_t i = 0;
@@ -544,9 +543,10 @@ void TextService::apply_settings() {
                 if (!line.empty() && line.back() == '\r') line.pop_back();
                 size_t tab = line.find('\t');
                 if (line.empty() || line[0] == '#' || tab == std::string::npos) continue;
-                composer_->add_romaji(from_utf8(line.substr(0, tab)), from_utf8(line.substr(tab + 1)));
+                pairs.emplace_back(from_utf8(line.substr(0, tab)), from_utf8(line.substr(tab + 1)));
             }
         }
+        if (rebuild) composer_->set_romaji(ext, ext && layout_.romaji_base_empty(), pairs);
     }
     cand_.theme = s.theme;
     strip_.theme = s.theme;
@@ -566,7 +566,7 @@ bool TextService::to_key_event(WPARAM vk, LPARAM lp, KeyEvent& ev) {
         case VK_LEFT: case VK_RIGHT:
             ev.key = vk == VK_LEFT ? Key::Left : Key::Right;
             // ATOK の型: 変換中は ←→ だけで文節を伸び縮み、Shift+←→ で文節を移る (Shift の意味を入れ替える)
-            if (composer_ && composer_->converting() && !ev.ctrl && !ev.alt && core().settings.get().keymap == "atok") ev.shift = !ev.shift;
+            if (composer_ && composer_->converting() && !ev.ctrl && !ev.alt && user_settings().get().keymap == "atok") ev.shift = !ev.shift;
             return true;
         case VK_UP: ev.key = Key::Up; return true;
         case VK_DOWN: ev.key = Key::Down; return true;
@@ -606,15 +606,6 @@ bool TextService::to_key_event(WPARAM vk, LPARAM lp, KeyEvent& ev) {
     return true;
 }
 
-namespace {
-// 入力の記録用のキーの名前: 字はそのまま、それ以外は {bs} {sp} のように (Shift つきは {S-left})
-std::string key_name(const KeyEvent& ev) {
-    if (ev.key == Key::Char) return to_utf8(u16(1, ev.ch));
-    static const char* names[] = {"", "sp", "enter", "bs", "del", "esc", "left", "right", "up", "down", "home", "end", "tab",
-                                  "pgup", "pgdn", "f6", "f7", "f8", "f9", "f10", "henkan", "muhenkan"};
-    return std::string("{") + (ev.shift ? "S-" : "") + names[int(ev.key)] + "}";
-}
-}  // namespace
 
 // 選んでいる文字の読み (再変換できるときだけ。できなければ空)
 u16 TextService::reconvert_reading(ITfContext* ctx, bool romaji, u16* selected) {
@@ -649,19 +640,14 @@ static bool read_only_context(ITfContext* ctx) {
 bool TextService::ensure_composer() {
     if (composer_) return true;
     if (!tm_) return false;
-    Core& c = core();
-    composer_ = std::make_unique<Composer>(c.conv.ok() ? &c.conv : nullptr, &c.learning, &c.dict);
-    composer_->set_style_log(&c.style);
-    composer_->set_app(to_utf8(u16(reinterpret_cast<const char16_t*>(app_name().c_str()))));
-    composer_->flow = &c.flow;
-    composer_->set_context_provider([this] { return left_ctx_; });
-    composer_->layout_typo = [this](Composer::LayoutTypo& lt) { return layout_typo(lt); };
-    if (INPUT_LOG_ENABLED) {   // デバッグ用のビルドだけ (リリース用では INPUT_LOG_ENABLED が false で、書き出す関数も空)
-        composer_->on_log = [this](const LogEvent& e) {
-            if (!secure_) input_log(e);
-        };
-        input_log_simple("diag", "activate");
-    }
+    composer_ = make_composer(to_utf8(u16(reinterpret_cast<const char16_t*>(app_name().c_str()))));
+    composer_->left_ctx = [this] { return left_ctx_; };
+    composer_->layout = &layout_;
+    composer_->layout_name = layout_name_;
+    composer_->layout_units = &layout_units_;
+    composer_->layout_units_ok = &layout_units_ok_;
+    romaji_layout_dirty_ = true;   // ローマ字の表は組み立てごと (常駐のプロセスに作り直した組み立てにも送る)
+    composer_->log_simple("diag", composer_->remote() ? "activate host" : "activate");
     apply_settings();
     return true;
 }
@@ -699,7 +685,7 @@ TextService::Action TextService::classify(WPARAM vk, LPARAM lp, KeyEvent& ev, IT
     const bool open = is_open();
     // ショートカットキー (既定も自分で追加も同じ一覧)。ほかの判定より先に、押したキーと修飾が合うかを見る。
     // 使えない状態 (入力中だけの機能を打っていないとき など) なら一致しなかったことにして、今までどおりに進む
-    for (const auto& sc : core().settings.get().shortcuts) {
+    for (const auto& sc : user_settings().get().shortcuts) {
         // このソフトではショートカットを使わない (ゲーム): 入力中の機能 (文節の伸び縮みなど) だけ残す
         if (no_shortcuts_ && !composing) break;
         const ShortcutKey k = parse_shortcut_key(sc.first);
@@ -753,6 +739,7 @@ TextService::Action TextService::classify(WPARAM vk, LPARAM lp, KeyEvent& ev, IT
 }
 
 STDMETHODIMP TextService::OnTestKeyDown(ITfContext* ctx, WPARAM wp, LPARAM lp, BOOL* eaten) {
+    PerfScope perf("test_keydown");
     KeyEvent ev;
     *eaten = classify(wp, lp, ev, ctx) != Action::None;
     return S_OK;
@@ -760,11 +747,15 @@ STDMETHODIMP TextService::OnTestKeyDown(ITfContext* ctx, WPARAM wp, LPARAM lp, B
 
 STDMETHODIMP TextService::OnKeyDown(ITfContext* ctx, WPARAM wp, LPARAM lp, BOOL* eaten) {
     KeyEvent ev;
+    const auto perf_t0 = std::chrono::steady_clock::now();   // 遅さの計測 (デバッグ用のビルドだけ書き出す。12/06)
+    auto perf_ms = [](std::chrono::steady_clock::time_point a) {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
+    };
     if (wp == VK_PACKET && composer_ && composer_->composing()) finish_composition(TF_ES_SYNC);   // 送られた字を、入力中の文の後ろに置く
     Action a = classify(wp, lp, ev, ctx);
     // 確定したあとの Backspace (直したしるし。消した中身は記録しない)
-    if (INPUT_LOG_ENABLED && a == Action::None && wp == VK_BACK && composer_ && !composer_->composing() && !secure_ && is_open())
-        input_log_simple("delchar", "IDLE");
+    if (INPUT_LOG_ENABLED && a == Action::None && wp == VK_BACK && composer_ && !composer_->composing() && !secure_ && !composer_->options.private_mode && is_open())
+        composer_->log_simple("delchar", "IDLE");
     *eaten = a != Action::None;
     // 何も打っていないときにアプリへ渡したキー (Backspace・Enter・矢印): 文の流れに知らせ、続きの窓を消す
     if (a == Action::None && composer_ && !composer_->composing() && is_open() && to_key_event(wp, lp, ev) && ev.key != Key::Char) {
@@ -777,24 +768,30 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* ctx, WPARAM wp, LPARAM lp, BOOL*
         case Action::Toggle: set_open(!is_open()); remember_app_open(is_open()); break;
         case Action::Compose: {
             ComPtr<ITfContext> keep(ctx);
-            edit(ctx, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, [this, keep, ev](TfEditCookie ec) {
+            perf_log("classify", perf_ms(perf_t0));
+            edit(ctx, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, [this, keep, ev, perf_t0, perf_ms](TfEditCookie ec) {
                 if (!composer_) return;
+                perf_log("key_wait", perf_ms(perf_t0));   // キーを受けてから編集が始まるまで
+                const auto perf_t1 = std::chrono::steady_clock::now();
                 if (!composer_->composing()) { begin_input(ec, keep.Get()); layout_units_.clear(); layout_units_ok_ = false; }
                 // 配列で受け持たないキー: Backspace は配列の記録も 1 つ戻す。字は記録に無い字が混ざるので記録を使わない
                 if (ev.key == Key::Backspace && !layout_units_.empty()) layout_units_.pop_back();
                 else if (ev.key == Key::Char) layout_units_ok_ = false;
+                const auto perf_t2 = std::chrono::steady_clock::now();
                 composer_->press(ev);
+                perf_log("press", perf_ms(perf_t2));   // 変換 (Composer)
+                const auto perf_t3 = std::chrono::steady_clock::now();
                 apply(ec, keep.Get());
-                // 入力中の 1 打鍵 (デバッグ用のビルドだけ): 押したキーと、押した後の入力中の文字列
-                if (INPUT_LOG_ENABLED && !secure_) input_log_key(key_name(ev), composer_->view().text);
+                perf_log("apply", perf_ms(perf_t3));   // 入力欄と候補の窓に出す
+                perf_log("key", perf_ms(perf_t1));
             });
             break;
         }
         case Action::Private: {
-            core().settings.refresh();   // 設定の画面で変えた分を古い値で書き戻さない
-            Settings s = core().settings.get();
+            user_settings().refresh();   // 設定の画面で変えた分を古い値で書き戻さない
+            Settings s = user_settings().get();
             s.private_mode = !s.private_mode;
-            save_settings(user_dir() / L"settings.json", s);
+            save_user_file(L"settings.json", settings_json(s));
             apply_settings();
             if (s.private_mode && composer_) composer_->clear_recent();
             MessageBeep(s.private_mode ? MB_ICONASTERISK : MB_OK);
@@ -907,10 +904,10 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* ctx, WPARAM wp, LPARAM lp, BOOL*
         }
         case Action::ModelToggle: {
             // 変換モデルを XS3 ⇔ S7 で入れ替えて保存・反映 (切り替えたら音で知らせる)
-            core().settings.refresh();   // 設定の画面で変えた分を古い値で書き戻さない
-            Settings s = core().settings.get();
+            user_settings().refresh();   // 設定の画面で変えた分を古い値で書き戻さない
+            Settings s = user_settings().get();
             s.model = s.model == "light" ? "standard" : "light";
-            save_settings(user_dir() / L"settings.json", s);
+            save_user_file(L"settings.json", settings_json(s));
             apply_settings();
             MessageBeep(MB_OK);
             break;
@@ -999,6 +996,7 @@ void TextService::live_stop() {
 }
 
 void CALLBACK TextService::live_timer_proc(HWND, UINT, UINT_PTR id, DWORD) {
+    PerfScope perf("live_timer");
     KillTimer(nullptr, id);
     TextService* self = g_live_owner;
     if (!self) return;
@@ -1063,32 +1061,6 @@ void TextService::layout_apply(ITfContext* ctx, const std::vector<shunti::Layout
     });
 }
 
-// 打ち間違いの直しの材料 (Composer::layout_typo)。配列を使っていなければ false (ローマ字の打ち直しのまま)。
-// ローマ字の配列でキーを読み替えないもの (AZIK・gACT10) は、打ったキーの並びがそのまま打鍵の単位
-bool TextService::layout_typo(Composer::LayoutTypo& lt) {
-    if (!composer_) return false;
-    if (!layout_.loaded()) { lt.qwerty = true; return true; }   // 配列なし: 組み立てが打ったキーを QWERTY のローマ字の単位にする
-    std::vector<std::string> units;
-    if (layout_.kind() == shunti::Layout::Kind::Romaji && !layout_.has_key_map()) {
-        if (!composer_->raw_keys_valid()) return false;
-        for (char16_t c : composer_->raw_keys()) {
-            if (c >= 0x80 || (c >= u'A' && c <= u'Z')) return false;   // 大文字 (英字のまま) は直さない
-            units.push_back(std::string(1, char(c)));
-        }
-    } else {
-        if (!layout_units_ok_) return false;
-        units = layout_units_;
-    }
-    if (units.empty()) return false;
-    lt.letters = layout_.kind() == shunti::Layout::Kind::Letters || layout_.kind() == shunti::Layout::Kind::Romaji;
-    lt.orig.clear();
-    for (auto& u : units) {
-        lt.orig.push_back(layout_.unit_text(u));
-        if (lt.orig.back().empty()) return false;
-    }
-    lt.alts = layout_.typo_variants(units);
-    return true;
-}
 
 STDMETHODIMP TextService::OnPreservedKey(ITfContext*, REFGUID, BOOL* eaten) {
     set_open(!is_open());
@@ -1100,6 +1072,7 @@ STDMETHODIMP TextService::OnPreservedKey(ITfContext*, REFGUID, BOOL* eaten) {
 // ---------------------------------------------------------------- 入力欄への反映
 
 HRESULT TextService::edit(ITfContext* ctx, DWORD flags, std::function<void(TfEditCookie)> fn) {
+    PerfScope perf("edit_request");
     if (!ctx) return E_INVALIDARG;
     auto* es = new EditSession(static_cast<ITfKeyEventSink*>(this), std::move(fn));
     HRESULT hr = E_FAIL;
@@ -1258,7 +1231,7 @@ void TextService::place_fallback(bool ok, RECT& rc, HWND hwnd) {
 
 // 打った綴りの帯を入力中の字の頭の上に (入力中はいつも出す。詳細設定で切れる)
 void TextService::update_strip(TfEditCookie ec, ITfContext* ctx, const View& v) {
-    if (!comp_ || v.typed.empty() || !core().settings.get().typed_strip) { strip_.hide(); return; }
+    if (!comp_ || v.typed.empty() || !user_settings().get().typed_strip) { strip_.hide(); return; }
     ComPtr<ITfContextView> view;
     ComPtr<ITfRange> r, a;
     RECT rc = {};
@@ -1436,7 +1409,8 @@ bool TextService::is_secure_field(TfEditCookie ec, ITfContext* ctx) {
 }
 
 STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr*, ITfDocumentMgr*) {
-    if (INPUT_LOG_ENABLED) input_log_simple("field");
+    PerfScope perf("set_focus");
+    if (INPUT_LOG_ENABLED && composer_) composer_->log_simple("field", "");
     // 別の入力欄に移った: 入力中のものは確定し、文脈の代わりに覚えていた文を忘れる
     finish_composition();
     cand_.hide();

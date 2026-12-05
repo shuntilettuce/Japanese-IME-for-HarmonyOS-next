@@ -11,7 +11,7 @@ $ErrorActionPreference = 'Stop'
 $Dest = Join-Path $env:ProgramFiles 'shunti IME'
 $Files = @('shunti_ime_x64.dll', 'shunti_ime_x86.dll', 'shunti_settings.exe', 'kkc_lex.bin', 'kkc_model.bin', 'LICENSE.txt')
 # 軽量・高精度の変換モデル (設定で選ぶ)。無ければ標準 (kkc_model.bin) だけで動く
-$Optional = @('install.ps1', 'uninstall.bat', 'shunti_hand.exe', 'shunti_clip.exe', 'shunti_kana_fix.exe', 'shunti_voice.exe', 'voice_trie.bin', 'voice_e1.bin', 'voice_e2ph.bin', 'voice_lex_ph.bin', 'voice_xs2l.bin', 'voice_hear_ops.tsv', 'voice_variants.tsv', 'kkc_model_light.bin', 'kkc_model_s2.bin', 'kkc_model_m5.bin','kkc_model_pure.bin','kkc_lex_clean.bin','kkc_variants_clean.tsv','kkc_variants.tsv', 'kkc_register.bin')   # kkc_variants.tsv = 表記ゆれの表・kkc_register.bin = 文の種類の判定器
+$Optional = @('install.ps1', 'uninstall.bat', 'shunti_hand.exe', 'shunti_clip.exe', 'shunti_host.exe', 'shunti_kana_fix.exe', 'shunti_voice.exe', 'voice_trie.bin', 'voice_e1.bin', 'voice_e2ph.bin', 'voice_lex_ph.bin', 'voice_xs2l.bin', 'voice_e3.bin', 'voice_xs3l0.bin', 'voice_hear_ops.tsv', 'voice_variants.tsv', 'kkc_model_light.bin', 'kkc_model_s2.bin', 'kkc_model_m5.bin','kkc_model_pure.bin','kkc_lex_clean.bin','kkc_variants_clean.tsv','kkc_variants.tsv', 'kkc_register.bin', 'kkc_synonyms.tsv', 'kkc_proof.tsv')   # kkc_variants.tsv = 表記ゆれの表・kkc_register.bin = 文の種類の判定器
 # スタートメニューの「shunti IME の設定」(全員分)
 $Shortcut = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\shunti IME の設定.lnk'
 $Is64 = [Environment]::Is64BitOperatingSystem
@@ -20,6 +20,9 @@ $Reg32 = if ($Is64) { Join-Path $env:windir 'SysWOW64\regsvr32.exe' } else { $Re
 # 入力の方法の印 (言語 0411 = 日本語、テキストサービスの CLSID、プロファイルの GUID)
 $UninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\shunti IME'   # 設定の「インストールされているアプリ」から外せるように
 $Log = Join-Path $env:TEMP 'shunti-ime-install.log'   # 管理者の側で失敗した理由 (こちらの窓に出す)
+# ログインしたら常駐のプロセス (shunti_host.exe) を起動する。学習と設定はこのプロセスだけが書く (ストア形式のアプリの中で打っても本物に届く)
+$RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$RunName = 'shunti IME host'
 $Tip = '0411:{3CA2ED9D-36D7-4E5E-92FB-5A702C39A46B}{80F9DCBC-6C43-4043-B004-C6275415630E}'
 
 Add-Type -Namespace Shunti -Name Native -MemberDefinition @'
@@ -60,7 +63,7 @@ function Invoke-AdminPart {
         Unregister-All
         Remove-Item -LiteralPath $Shortcut -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $UninstallKey -Force -ErrorAction SilentlyContinue
-        Get-Process -Name 'shunti_settings', 'shunti_hand', 'shunti_clip', 'shunti_voice' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Get-Process -Name 'shunti_settings', 'shunti_hand', 'shunti_clip', 'shunti_voice', 'shunti_host' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         if (Test-Path -LiteralPath $Dest) {
             Get-ChildItem -LiteralPath $Dest -File | ForEach-Object { Remove-OrRetire $_.FullName }
             try { Remove-Item -LiteralPath $Dest -Force -ErrorAction SilentlyContinue } catch {}
@@ -73,7 +76,7 @@ function Invoke-AdminPart {
     }
     # 開いている設定の画面を閉じる (設定は変えるたびに保存しているので失うものは無い)。残すと、名前を変えた古い版の画面が
     # 開いたままになり、切り替えが保存されないことがあった (2026-10-27)
-    Get-Process -Name 'shunti_settings', 'shunti_hand', 'shunti_clip', 'shunti_voice' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Get-Process -Name 'shunti_settings', 'shunti_hand', 'shunti_clip', 'shunti_voice', 'shunti_host' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     # 古いものを外す前に全部写し切る。途中で失敗しても今の IME は動いたまま
     New-Item -ItemType Directory -Force -Path $Dest | Out-Null
     Get-ChildItem -LiteralPath $Dest -Filter '*.old-*' -File -ErrorAction SilentlyContinue | ForEach-Object {
@@ -150,6 +153,7 @@ try {
     if ($Uninstall) {
         Invoke-Elevated   # 許可が得られないときは一覧も今のまま
         [void][Shunti.Native]::InstallLayoutOrTip($Tip, 1)   # キーボードの一覧から外す (ILOT_UNINSTALL)
+        Remove-ItemProperty -LiteralPath $RunKey -Name $RunName -ErrorAction SilentlyContinue
         Write-Host ''
         Write-Host 'shunti IME を外しました。'
         Write-Host '使っていたアプリを閉じるか、パソコンを再起動すると、残りのファイルも消えます。'
@@ -166,6 +170,11 @@ try {
         }
         Write-Host 'Windows キー + スペース で「shunti IME」に切り替えて使ってください。'
         Write-Host '(すでに開いていたアプリでは、開き直すと使えるようになります)'
+        $hostExe = Join-Path $Dest 'shunti_host.exe'
+        if (Test-Path -LiteralPath $hostExe) {
+            try { Set-ItemProperty -LiteralPath $RunKey -Name $RunName -Value "`"$hostExe`"" } catch {}
+            try { Start-Process $hostExe } catch {}   # 入れ直しで止めた分をすぐ起動し直す (動いていれば 2 つ目はすぐ終わる)
+        }
         try { Start-Process (Join-Path $Dest 'shunti_kana_fix.exe') -WindowStyle Hidden } catch {}   # かなの学習の直し (1 度だけ)
         try { Start-Process (Join-Path $Dest 'shunti_settings.exe') -ArgumentList '--consent' } catch {}
     }

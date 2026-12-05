@@ -97,6 +97,11 @@ class Settings(context: Context) {
         get() = p.getBoolean("liveDisplay", false)
         set(v) = p.edit().putBoolean("liveDisplay", v).apply()
 
+    /** ライブ変換の遅延: 打つ手が止まってから変換する (PC 版の live_wait と同じ。2026-12-06) */
+    var liveWait: Boolean
+        get() = p.getBoolean("liveWait", false)
+        set(v) = p.edit().putBoolean("liveWait", v).apply()
+
     /** AI学習 (既定オフ): 確定した文から、変換の点に上乗せする小さいモデルを端末の中で育てる (PC 版と同じ) */
     var aiLearn: Boolean
         get() = p.getBoolean("aiLearn", false)

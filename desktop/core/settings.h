@@ -77,6 +77,8 @@ struct Settings {
     bool punct_commit = false;       // 句読点 (、。！？) を打ったら確定する (ComposerOptions::punct_commit)
     bool clip_history = true;        // クリップボードの履歴を残す (Windows: shunti_clip.exe が常駐して記録する。2026-11-05)
     bool ai_learn = false;           // AI学習: 確定した文から変換の点に上乗せする小さいモデルを育てる (Converter::set_ai_learn)。既定はオフ
+    bool rephrase = true;            // 言い換え: 変換中の文節の候補に類義語を足す (2026-11-28)
+    bool proofread = true;           // 校正: 二重敬語・慣用句の誤り・重言を直した文を候補に足す (2026-11-28)
     bool cand_tree = false;          // 新デザインの候補バー (候補の木: 文節の札・強さの色・別の区切り)。既定はオフ
     bool ctrl_space = false;         // Ctrl+Space でも日本語入力のオン・オフ (shortcuts に移した。古い設定の読み替え用)
     std::string model = "standard";  // 変換モデル: light (XS3・メモリの少ない PC 向け)・standard (S7)
@@ -123,6 +125,7 @@ bool load_settings(const std::filesystem::path& p, Settings& s);
 float typo_bias_of(int level);
 constexpr int CTX_LIMIT = 80;   // 文脈を読む字数の上限 (Windows は入力欄から左をこの字数まで読む)
 bool save_settings(const std::filesystem::path& p, const Settings& s);
+std::string settings_json(const Settings& s);   // save_settings が書く中身
 
 // ファイルが変わっていたら読み直すための控え
 class SettingsFile {

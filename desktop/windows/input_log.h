@@ -19,6 +19,7 @@
 // ★ 記録は実際に打った文そのもの。git に入れない (*.jsonl は .gitignore 済み)。チャットには集計だけを出す。
 // ===========================================================================
 #pragma once
+#include <chrono>
 #include <string>
 
 #include "../core/composer.h"
@@ -31,12 +32,31 @@ constexpr bool INPUT_LOG_ENABLED = true;
 void input_log(const LogEvent& e);
 void input_log_simple(const char* kind, const std::string& extra = "");
 void input_log_key(const std::string& key, const u16& shown);   // 入力中の 1 打鍵
+// 遅さの計測 (12/06): 操作の種類と時間 (ms) だけを %APPDATA%\shunti IME\debug_perf.log に。打った中身は書かない
+void perf_log(const char* op, double ms);
+// 記録に付けるアプリの名前を、このスレッドだけ差し替える (常駐のプロセスが、頼んできたアプリの名前で書くため)。nullptr で戻す
+void set_log_app(const std::string* name);
 #else
 constexpr bool INPUT_LOG_ENABLED = false;
 inline void input_log(const LogEvent&) {}
 inline void input_log_simple(const char*, const std::string& = "") {}
 inline void input_log_key(const std::string&, const u16&) {}
+inline void perf_log(const char*, double) {}
+inline void set_log_app(const std::string*) {}
 #endif
+
+// 遅さの計測: 範囲の時間が min_ms 以上なら perf_log に書く (デバッグ用のビルドだけ。12/06)
+struct PerfScope {
+    const char* op;
+    double min_ms;
+    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    PerfScope(const char* o, double m = 10) : op(o), min_ms(m) {}
+    ~PerfScope() {
+        if (!INPUT_LOG_ENABLED) return;
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (ms >= min_ms) perf_log(op, ms);
+    }
+};
 
 }  // namespace win
 }  // namespace shunti

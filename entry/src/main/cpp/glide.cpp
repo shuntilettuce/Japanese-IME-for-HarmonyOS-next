@@ -5,6 +5,9 @@
 #include <map>
 #include <unordered_map>
 
+// std::hypot (float) は hypotf になり GLIBC_2.35 を要求して Linux 版の動く範囲が狭まる (12/06)。値は小さいので sqrt で足りる
+static inline float len2(float x, float y) { return std::sqrt(x * x + y * y); }
+
 namespace glide {
 
 namespace {
@@ -447,7 +450,7 @@ std::vector<Result> Decoder::decode(const std::vector<float>& pts, const Params&
     Search S(*this, P);
     // 等間隔に取り直す
     std::vector<float> cum(size_t(n0), 0);
-    for (int i = 1; i < n0; i++) cum[size_t(i)] = cum[size_t(i - 1)] + std::hypot(pts[size_t(2 * i)] - pts[size_t(2 * i - 2)], pts[size_t(2 * i + 1)] - pts[size_t(2 * i - 1)]);
+    for (int i = 1; i < n0; i++) cum[size_t(i)] = cum[size_t(i - 1)] + len2(pts[size_t(2 * i)] - pts[size_t(2 * i - 2)], pts[size_t(2 * i + 1)] - pts[size_t(2 * i - 1)]);
     const float len = cum.back();
     if (len < 0.5f) return out;   // なぞりでなくタップ
     const float spacing = P.spacing;
@@ -467,7 +470,7 @@ std::vector<Result> Decoder::decode(const std::vector<float>& pts, const Params&
     S.tx.assign(size_t(N), 0.0f); S.ty.assign(size_t(N), 0.0f);
     for (int t = 0; t < N; t++) {
         const int a0 = std::max(0, t - 1), a1 = std::min(N - 1, t + 1);
-        const float vx = S.px[size_t(a1)] - S.px[size_t(a0)], vy = S.py[size_t(a1)] - S.py[size_t(a0)], l = std::hypot(vx, vy);
+        const float vx = S.px[size_t(a1)] - S.px[size_t(a0)], vy = S.py[size_t(a1)] - S.py[size_t(a0)], l = len2(vx, vy);
         if (l > 0) S.tx[size_t(t)] = vx / l, S.ty[size_t(t)] = vy / l;
     }
     S.K = int(keys_.size());

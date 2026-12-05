@@ -79,6 +79,9 @@ bool Converter::open(const void* lex, size_t lex_size, const void* model, size_t
 }
 
 int Converter::index_used() const { return e_ ? kkc_index_used(e_) : 0; }
+void Converter::last_times(double* t5) const { kkc_last_times(e_, t5); }
+void Converter::set_typo_cache(bool on) { kkc_set_typo_cache(e_, on ? 1 : 0); }
+void Converter::set_typo_ins(const char* s) { kkc_set_typo_ins(e_, s); }
 
 bool Converter::save_index(const std::filesystem::path& path) const {
     if (!e_) return false;

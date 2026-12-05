@@ -117,7 +117,13 @@ class MainActivity : Activity() {
         col.addView(radios(listOf("QWERTY", "フリック"), if (settings.alphaLayout == "FLICK") 1 else 0) {
             settings.alphaLayout = if (it == 1) "FLICK" else "QWERTY"
         })
-        col.addView(switch("ライブ変換 (入力中の文字も変換して表示)", settings.liveDisplay) { settings.liveDisplay = it }, lp(top = 8))
+        // ライブ変換 (入力中の文字も変換して表示): PC 版と同じ オフ・遅延 (打つ手が止まってから)・常時 (2026-12-06)
+        col.addView(text("ライブ変換 (入力中の文字も変換して表示)", 14f, secondary = true), lp(top = 8))
+        col.addView(radios(listOf("オフ", "遅延", "常時"), if (!settings.liveDisplay) 0 else if (settings.liveWait) 1 else 2) {
+            settings.liveDisplay = it > 0
+            settings.liveWait = it == 1
+        })
+        col.addView(text("遅延は、打つ手が止まってから変換します。", 12f, secondary = true))
         col.addView(switch("あA キーで数字パッドにも切り替える", settings.numericPad) { settings.numericPad = it }, lp(top = 8))
         col.addView(text("オンにすると、あA キーで 日本語 → 英字 → 数字 → 日本語 と回ります。", 12f, secondary = true))
 
@@ -368,16 +374,24 @@ class MainActivity : Activity() {
         return box
     }
 
+    /**
+     * 選ぶ部品。横 1 列に収まるときは横、収まらないときは縦に並べる。横のままだと幅の狭い画面で後ろの選択肢が押し縮められ、
+     * 字が欠けたり縦に潰れたりした (ユーザー 2026-11-26「低画素なスマホで表示すると埋もれる文字がかなり多い」)
+     */
     private fun radios(labels: List<String>, selected: Int, onPick: (Int) -> Unit) = RadioGroup(this).apply {
-        orientation = RadioGroup.HORIZONTAL
-        for ((i, l) in labels.withIndex()) {
-            addView(RadioButton(this@MainActivity).apply {
+        val buttons = labels.mapIndexed { i, l ->
+            RadioButton(this@MainActivity).apply {
                 id = View.generateViewId()
                 text = l
                 isChecked = i == selected
                 setPadding(0, 0, px(12), 0)
                 setOnClickListener { onPick(i) }
-            })
+            }
         }
+        val free = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        val need = buttons.sumOf { it.measure(free, free); it.measuredWidth }
+        val room = resources.displayMetrics.widthPixels - col.paddingLeft - col.paddingRight - px(8)
+        orientation = if (need <= room) RadioGroup.HORIZONTAL else RadioGroup.VERTICAL
+        for (b in buttons) addView(b)
     }
 }

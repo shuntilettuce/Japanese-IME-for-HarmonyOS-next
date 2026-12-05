@@ -98,11 +98,11 @@ class GodanKeyboardView(
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), keyPaint)
         big.color = theme.getValue("textPrimary")
         hint.color = theme.getValue("textPrimary").let { (it and 0x00FFFFFF) or 0x99000000.toInt() }
-        big.textSize = 20 * dp
-        hint.textSize = 10 * dp
         val cols = layout()
         val w = colW()
         val rh = rowH()
+        val fit = fitScale(w - 6 * dp, rh - 6 * dp, 66 * dp, 48 * dp)   // 基準は幅 360dp・高さ 100% のキー (KeyboardView の fitScale)
+        hint.textSize = 10 * dp * fit
         for ((c, col) in cols.withIndex()) {
             var r = 0
             for (key in col) {
@@ -117,17 +117,18 @@ class GodanKeyboardView(
                 canvas.drawRoundRect(rect, 7 * dp, 7 * dp, keyPaint)
                 val text = if (active && dirNow != 0) label(key.at(dirNow)) else key.label
                 val lines = text.split("\n")
-                big.textSize = (if (lines[0].length > 2) 13 else 21) * dp
+                big.textSize = (if (lines[0].length > 2) 13 else 21) * dp * fit
+                val q = dp * fit
                 if (lines.size == 1) canvas.drawText(text, rect.centerX(), rect.centerY() - (big.descent() + big.ascent()) / 2, big)
                 else {
-                    canvas.drawText(lines[0], rect.centerX(), rect.centerY() - 2 * dp, big)
-                    canvas.drawText(lines[1], rect.centerX(), rect.centerY() + 12 * dp, hint)
+                    canvas.drawText(lines[0], rect.centerX(), rect.centerY() - 2 * q, big)
+                    canvas.drawText(lines[1], rect.centerX(), rect.centerY() + 12 * q, hint)
                 }
                 // 上下左右の字 (小さく)
-                key.acts.getOrNull(1)?.let { canvas.drawText(label(it), rect.left + 12 * dp, rect.centerY() + 4 * dp, hint) }
-                key.acts.getOrNull(2)?.let { canvas.drawText(label(it), rect.centerX(), rect.top + 11 * dp, hint) }
-                key.acts.getOrNull(3)?.let { canvas.drawText(label(it), rect.right - 12 * dp, rect.centerY() + 4 * dp, hint) }
-                key.acts.getOrNull(4)?.let { canvas.drawText(label(it), rect.centerX(), rect.bottom - 3 * dp, hint) }
+                key.acts.getOrNull(1)?.let { canvas.drawText(label(it), rect.left + 12 * q, rect.centerY() + 4 * q, hint) }
+                key.acts.getOrNull(2)?.let { canvas.drawText(label(it), rect.centerX(), rect.top + 11 * q, hint) }
+                key.acts.getOrNull(3)?.let { canvas.drawText(label(it), rect.right - 12 * q, rect.centerY() + 4 * q, hint) }
+                key.acts.getOrNull(4)?.let { canvas.drawText(label(it), rect.centerX(), rect.bottom - 3 * q, hint) }
                 r += key.span
             }
         }

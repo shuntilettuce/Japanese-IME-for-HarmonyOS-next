@@ -34,6 +34,8 @@ bool load_settings(const fs::path& p, Settings& s) {
     boolean("live_display", s.live_display);
     boolean("live_wait", s.live_wait);
     boolean("cand_tree", s.cand_tree);
+    boolean("rephrase", s.rephrase);
+    boolean("proofread", s.proofread);
     boolean("space_literal", s.space_literal);
     boolean("punct_commit", s.punct_commit);
     boolean("clip_history", s.clip_history);
@@ -99,7 +101,7 @@ bool load_settings(const fs::path& p, Settings& s) {
     return true;
 }
 
-bool save_settings(const fs::path& p, const Settings& s) {
+std::string settings_json(const Settings& s) {
     auto b = [](bool x) { return x ? "true" : "false"; };
     std::string o = "{\n";
     o += "  \"theme\": " + json::quote(s.theme) + ",\n";
@@ -111,6 +113,8 @@ bool save_settings(const fs::path& p, const Settings& s) {
     o += std::string("  \"live_display\": ") + b(s.live_display) + ",\n";
     o += std::string("  \"live_wait\": ") + b(s.live_wait) + ",\n";
     o += std::string("  \"cand_tree\": ") + b(s.cand_tree) + ",\n";
+    o += std::string("  \"rephrase\": ") + b(s.rephrase) + ",\n";
+    o += std::string("  \"proofread\": ") + b(s.proofread) + ",\n";
     o += std::string("  \"space_literal\": ") + b(s.space_literal) + ",\n";
     o += std::string("  \"punct_commit\": ") + b(s.punct_commit) + ",\n";
     o += std::string("  \"clip_history\": ") + b(s.clip_history) + ",\n";
@@ -147,8 +151,10 @@ bool save_settings(const fs::path& p, const Settings& s) {
     }
     o += "]\n";
     o += "}\n";
-    return write_file_atomic(p, o);
+    return o;
 }
+
+bool save_settings(const fs::path& p, const Settings& s) { return write_file_atomic(p, settings_json(s)); }
 
 const char* model_file_name(const std::string& model) {
     if (model == "light") return "kkc_model_light.bin";

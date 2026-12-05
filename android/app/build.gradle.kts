@@ -70,8 +70,8 @@ android {
 // libkkc.so (engine.cpp + jni.cpp) を NDK の clang で作る。CMake は使わない (入っていなくてよい)
 val buildKkc by tasks.registering(Exec::class) {
     val out = layout.buildDirectory.file("kkc/jniLibs/arm64-v8a/libkkc.so")
-    val sources = listOf(File(engineDir, "engine.cpp"), file("src/main/cpp/jni.cpp"))
-    inputs.files(sources, File(engineDir, "engine.h"), File(engineDir, "ai_learn.h"), File(engineDir, "phrase_ends.h"), File(engineDir, "../../../../desktop/core/pos_classes.h"))
+    val sources = listOf(File(engineDir, "engine.cpp"), File(engineDir, "glide.cpp"), File(engineDir, "glide_nn.cpp"), file("src/main/cpp/jni.cpp"))
+    inputs.files(sources, File(engineDir, "engine.h"), File(engineDir, "glide.h"), File(engineDir, "glide_nn.h"), File(engineDir, "ai_learn.h"), File(engineDir, "phrase_ends.h"), File(engineDir, "../../../../desktop/core/pos_classes.h"))
     outputs.file(out)
     val os = System.getProperty("os.name").lowercase()
     val host = when {

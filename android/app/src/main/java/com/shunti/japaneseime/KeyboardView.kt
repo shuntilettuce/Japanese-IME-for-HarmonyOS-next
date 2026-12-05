@@ -108,6 +108,10 @@ class KeyboardView(
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bg)
         val g = grid()
         val w = colW()
+        val k = fitScale(w - 6 * dp, rowH - 6 * dp, 66 * dp, 61 * dp)   // 基準は幅 360dp・高さ 100% のキー
+        big.textSize = 22 * dp * k
+        small.textSize = 13 * dp * k
+        hint.textSize = 10 * dp * k
         for (r in 0 until 4) for (c in 0 until 5) {
             rect.set(c * w + 3 * dp, 4 * dp + r * rowH + 3 * dp, (c + 1) * w - 3 * dp, 4 * dp + (r + 1) * rowH - 3 * dp)
             val active = r == activeRow && c == activeCol
@@ -270,7 +274,11 @@ class KeyboardView(
         }
         val key = grid().getOrNull(r)?.getOrNull(c - 1) ?: return
         when {
-            key.special == "dakuten" -> h.handleVariantCycle()
+            key.special == "dakuten" -> when (d) {   // 上 = ゜、下 = 小 (キーに出している字のとおり)。タップと左右は順に切り替え
+                2 -> h.handleVariantTo(InputHandler.Variant.HANDAKU)
+                4 -> h.handleVariantTo(InputHandler.Variant.SMALL)
+                else -> h.handleVariantCycle()
+            }
             key.special == "case" -> {
                 // 直前に打った小文字を大文字に打ち直す
                 if (lastAlpha.isNotEmpty()) {
@@ -324,3 +332,11 @@ class KeyboardView(
         private val ASCII_PUNCT = mapOf("、" to ",", "。" to ".", "！" to "!", "？" to "?", "…" to "...")
     }
 }
+
+/**
+ * キーの字の縮め方。字の大きさは幅 360dp の画面の標準の高さで合わせてある。フローティング (幅 72%・高さ 85%) や
+ * 幅の狭い画面・低くした設定でキーが小さくなると、字の大きさが同じままなので上下左右のヒントが真ん中の字に埋もれた
+ * (ユーザー 2026-11-26)。キーが基準より小さいときだけ、小さい方の比で字とヒントの位置を縮める (大きくはしない)
+ */
+internal fun fitScale(keyW: Float, keyH: Float, refW: Float, refH: Float): Float =
+    minOf(1f, keyW / refW, keyH / refH).coerceAtLeast(0.55f)

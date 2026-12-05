@@ -22,6 +22,7 @@
 
 #include "strings.h"
 #include "voice_core.h"
+#include "voice_heard_core.h"
 #include "voice_ph_core.h"
 
 using namespace shunti;
@@ -43,8 +44,8 @@ constexpr bool VOICE_LOG = false;
 
 enum class State { Loading, Ready, Recording, Busy, Error };
 
-// 認識の結果 (スレッドから窓へ)。声も一緒に返して、記録を残すときに使う
-struct Done { voice::Result r; std::vector<float> pcm; };
+// 認識の結果 (スレッドから窓へ)。声も一緒に返して、記録を残すときに使う。tree = 文節ツリー (E3b + XS3L0 のときだけ)
+struct Done { voice::Result r; voice::Tree tree; std::vector<float> pcm; };
 
 HWND g_wnd = nullptr;
 HFONT g_font = nullptr, g_big = nullptr, g_small = nullptr;
@@ -60,6 +61,21 @@ voice::Recognizer g_rec;
 voice::PhRecognizer g_ph;
 bool g_use_ph = false;
 std::string g_ph_lex, g_ph_model;
+// 12/01: 部品 (voice_e3.bin・voice_xs3l0.bin と上の辞書・表) がそろっていれば E3b + 迷いつきの入口 + XS3L0 で認識し、文節ツリーを出す。
+// 1 位の文を文節に分けて並べ、押した文節の区間の候補 (ラティスのエッジ、そこを通る最良のパスのコストの順) から選ぶ。
+// 区切りは「短く」「長く」で動かし、後ろはそこから最後までの最良のパスで並べ直す。作者の文字起こし 211 文で、
+// 文全体の上位 5 に正解 41.2% → 区間ごとに 5 個から区切りも選べると 65.9% (12/01 測定)
+voice::HeardRecognizer g_hr;
+bool g_use_heard = false;
+std::string g_h_model;
+struct Seg { int s, e; std::wstring text; };
+voice::Tree g_tree;
+std::vector<Seg> g_segs;        // 今の文の文節 (音素の位置の区間と表記)
+int g_sel = -1;                 // 選んでいる文節 (-1 = 無し)
+bool g_more = false;            // 候補を 10 個まで出す
+std::vector<RECT> g_hit_seg, g_hit_cand, g_hit_alt;   // 描いた所 (押した所の判定用。paint が書く)
+RECT g_hit_sent{}, g_hit_short{}, g_hit_long{}, g_hit_more{};
+std::wstring g_last_sent;       // 送った文 (デバッグ版の記録の窓に先に入れる)
 
 HWAVEIN g_wi = nullptr;
 WAVEHDR g_hdr[NBUF];
@@ -100,7 +116,7 @@ Layout layout() {
     l.status = {m, l.button.bottom + px(4), rc.right - m, l.button.bottom + px(4) + sh};
     int y = l.status.bottom + px(4);
     for (int i = 0; i < N_CAND; i++, y += ch + px(3)) l.cands[i] = {m, y, rc.right - m, y + ch};
-    l.keep = {rc.right - m - px(180), y + px(2), rc.right - m, y + px(30)};
+    l.keep = {rc.right - m - px(180), rc.bottom - m - px(28), rc.right - m, rc.bottom - m};   // 窓の下 (文節ツリーの窓は高いので、候補の下でなく)
     return l;
 }
 
@@ -116,12 +132,21 @@ void load_async() {
     HWND wnd = g_wnd;
     std::thread([wnd] {
         const auto d = exe_dir();
-        std::string trie, e1, e2, var;
-        if (slurp(d / L"voice_lex_ph.bin", g_ph_lex) && slurp(d / L"voice_xs2l.bin", g_ph_model) && slurp(d / L"voice_e2ph.bin", e2)) {
+        std::string trie, e1, e2, e3, var;
+        auto variants = [&] {
             slurp(d / L"voice_variants.tsv", var);
             const int nv = MultiByteToWideChar(CP_UTF8, 0, var.data(), int(var.size()), nullptr, 0);
             std::u16string v16(size_t(nv), 0);
             MultiByteToWideChar(CP_UTF8, 0, var.data(), int(var.size()), (wchar_t*)v16.data(), nv);
+            return v16;
+        };
+        if (slurp(d / L"voice_lex_ph.bin", g_ph_lex) && slurp(d / L"voice_xs3l0.bin", g_h_model) && slurp(d / L"voice_e3.bin", e3)) {
+            g_use_heard = g_hr.open((const uint8_t*)g_ph_lex.data(), g_ph_lex.size(), (const uint8_t*)g_h_model.data(), g_h_model.size(),
+                                    (const uint8_t*)e3.data(), e3.size(), (d / L"voice_hear_ops.tsv").string().c_str(), variants());
+            if (g_use_heard) { PostMessageW(wnd, WM_LOADED, 1, 0); return; }
+        }
+        if (!g_ph_lex.empty() && slurp(d / L"voice_xs2l.bin", g_ph_model) && slurp(d / L"voice_e2ph.bin", e2)) {
+            const std::u16string v16 = variants();
             g_use_ph = g_ph.open((const uint8_t*)g_ph_lex.data(), g_ph_lex.size(), (const uint8_t*)g_ph_model.data(), g_ph_model.size(),
                                  (const uint8_t*)e2.data(), e2.size(), (d / L"voice_hear_ops.tsv").string().c_str(), v16);
             if (g_use_ph) { PostMessageW(wnd, WM_LOADED, 1, 0); return; }
@@ -180,7 +205,13 @@ void recognize_async() {
     set_status(State::Busy, T(239));
     HWND wnd = g_wnd;
     std::thread([wnd, pcm = std::move(pcm)]() mutable {
-        auto* d = new Done{g_use_ph ? g_ph.recognize(pcm.data(), int(pcm.size())) : g_rec.recognize(pcm.data(), int(pcm.size())), {}};
+        Done* d;
+        if (g_use_heard) {
+            voice::HeardResult hr = g_hr.recognize(pcm.data(), int(pcm.size()));
+            d = new Done{hr, std::move(hr.tree), {}};
+        } else {
+            d = new Done{g_use_ph ? g_ph.recognize(pcm.data(), int(pcm.size())) : g_rec.recognize(pcm.data(), int(pcm.size())), {}, {}};
+        }
         if (VOICE_LOG) d->pcm = std::move(pcm);
         PostMessageW(wnd, WM_RESULT, 0, LPARAM(d));
     }).detach();
@@ -216,9 +247,46 @@ void send_text(const std::wstring& t) {
     if (!v.empty()) SendInput(UINT(v.size()), v.data(), sizeof(INPUT));
 }
 
+// ---- 文節ツリー (E3b + XS3L0 のとき)
+std::wstring wstr(const std::u16string& s) { return std::wstring(s.begin(), s.end()); }
+std::wstring sentence() { std::wstring t; for (auto& s : g_segs) t += s.text; return t; }
+// 位置 p から最後までの最良の区切りを g_segs の後ろに足す。最後まで届かなければ false (足さない)
+bool fill_from(int p) {
+    const auto b = g_tree.best_from(p);
+    if (p < g_tree.n && (b.empty() || b.back().second != g_tree.n)) return false;
+    for (auto& x : b) g_segs.push_back({x.first, x.second, wstr(g_tree.text_of(x))});
+    return true;
+}
+// 選んでいる文節の区切りを動かす (dir = -1 短く・+1 長く)。動かせる終わりのうち、後ろを最後まで並べられる一番近いもの
+void move_end(int dir) {
+    if (g_sel < 0 || g_sel >= int(g_segs.size())) return;
+    const Seg cur = g_segs[size_t(g_sel)];
+    std::vector<int> ends = g_tree.ends_from(cur.s);
+    if (dir < 0) std::reverse(ends.begin(), ends.end());
+    for (int e : ends) {
+        if ((dir < 0 && e >= cur.e) || (dir > 0 && e <= cur.e)) continue;
+        const std::vector<Seg> keep = g_segs;
+        g_segs.resize(size_t(g_sel));
+        g_segs.push_back({cur.s, e, wstr(g_tree.text_of({cur.s, e}))});
+        if (fill_from(e)) { g_more = false; return; }
+        g_segs = keep;
+    }
+}
+void clear_tree() { g_tree = voice::Tree{}; g_segs.clear(); g_sel = -1; g_more = false; }
+void sent_done(const std::wstring& t, int chosen) {
+    send_text(t);
+    g_last_chosen = chosen;
+    g_last_sent = t;
+    g_cands.clear();
+    clear_tree();
+    set_status(State::Ready, T(238));
+}
+
 void toggle() {
     if (g_state == State::Ready) {
         g_cands.clear();
+        clear_tree();
+        g_last_sent.clear();
         if (g_form) DestroyWindow(g_form);   // 書きかけの記録は捨てる (次の声で置き換わる)
         g_last.reset();
         if (!start_capture()) { set_status(State::Ready, T(241)); return; }
@@ -261,9 +329,71 @@ void paint(HDC dc0) {
     SetTextColor(dc, RGB(110, 110, 110));
     RECT s = l.status;
     DrawTextW(dc, g_status.c_str(), -1, &s, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-    for (int i = 0; i < N_CAND && i < int(g_cands.size()); i++)
-        draw_box(dc, l.cands[i], g_cands[size_t(i)].c_str(), i == 0 ? g_big : g_font, i == 0 ? RGB(232, 240, 254) : RGB(248, 248, 248),
-                 RGB(20, 20, 20), DT_LEFT);
+    g_hit_seg.clear(); g_hit_cand.clear(); g_hit_alt.clear();
+    g_hit_sent = g_hit_short = g_hit_long = g_hit_more = RECT{};
+    if (!g_segs.empty()) {
+        // 文節ツリー: 文 (押すと送る) → 文節の並び → 選んだ文節の候補と区切りのボタン → ほかの文
+        const int m = px(8), W = rc.right - m;
+        int y = l.status.bottom + px(4);
+        g_hit_sent = {m, y, W, y + px(40)};
+        draw_box(dc, g_hit_sent, sentence().c_str(), g_big, RGB(232, 240, 254), RGB(20, 20, 20), DT_LEFT);
+        y = g_hit_sent.bottom + px(6);
+        SelectObject(dc, g_font);
+        int x = m;
+        const int sh = px(30);
+        for (size_t i = 0; i < g_segs.size(); i++) {
+            SIZE sz{};
+            GetTextExtentPoint32W(dc, g_segs[i].text.c_str(), int(g_segs[i].text.size()), &sz);
+            const int w = std::max(int(sz.cx) + px(20), px(32));
+            if (x + w > W && x > m) { x = m; y += sh + px(4); }
+            RECT r{x, y, std::min(x + w, W), y + sh};
+            const bool sel = int(i) == g_sel;
+            draw_box(dc, r, g_segs[i].text.c_str(), g_font, sel ? RGB(255, 236, 200) : RGB(248, 248, 248), RGB(20, 20, 20), DT_CENTER);
+            g_hit_seg.push_back(r);
+            x = r.right + px(4);
+        }
+        y += sh + px(8);
+        if (g_sel >= 0 && g_sel < int(g_segs.size())) {
+            const int bw = px(84);
+            g_hit_short = {m, y, m + bw, y + px(28)};
+            g_hit_long = {m + bw + px(4), y, m + 2 * bw + px(4), y + px(28)};
+            g_hit_more = {W - bw, y, W, y + px(28)};
+            draw_box(dc, g_hit_short, T(286), g_small, RGB(242, 242, 242), RGB(40, 40, 40), DT_CENTER);
+            draw_box(dc, g_hit_long, T(287), g_small, RGB(242, 242, 242), RGB(40, 40, 40), DT_CENTER);
+            if (!g_more) draw_box(dc, g_hit_more, T(288), g_small, RGB(242, 242, 242), RGB(40, 40, 40), DT_CENTER);
+            y += px(32);
+            const Seg& s = g_segs[size_t(g_sel)];
+            auto it = g_tree.span.find({s.s, s.e});
+            const int nc = it == g_tree.span.end() ? 0 : std::min(int(it->second.size()), g_more ? 10 : 5);
+            const int cw = (W - m - px(4)) / 2, chh = px(30);
+            for (int k = 0; k < nc; k++) {
+                const int col = k / 5, row = k % 5;
+                RECT r{m + col * (cw + px(4)), y + row * (chh + px(3)), m + col * (cw + px(4)) + cw, y + row * (chh + px(3)) + chh};
+                const std::wstring t = wstr(it->second[size_t(k)].text);
+                draw_box(dc, r, t.c_str(), g_font, t == s.text ? RGB(232, 240, 254) : RGB(255, 255, 255), RGB(20, 20, 20), DT_LEFT);
+                g_hit_cand.push_back(r);
+            }
+            y += 5 * (chh + px(3)) + px(4);
+        }
+        // ほかの文 (文全体の候補の 2 位から)
+        if (g_cands.size() > 1) {
+            SelectObject(dc, g_small);
+            SetTextColor(dc, RGB(110, 110, 110));
+            RECT h{m, y, W, y + px(18)};
+            DrawTextW(dc, T(290), -1, &h, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            y = h.bottom + px(2);
+            for (size_t i = 1; i < g_cands.size() && i <= 3; i++) {
+                RECT r{m, y, W, y + px(26)};
+                draw_box(dc, r, g_cands[i].c_str(), g_small, RGB(250, 250, 250), RGB(40, 40, 40), DT_LEFT);
+                g_hit_alt.push_back(r);
+                y = r.bottom + px(3);
+            }
+        }
+    } else {
+        for (int i = 0; i < N_CAND && i < int(g_cands.size()); i++)
+            draw_box(dc, l.cands[i], g_cands[size_t(i)].c_str(), i == 0 ? g_big : g_font, i == 0 ? RGB(232, 240, 254) : RGB(248, 248, 248),
+                     RGB(20, 20, 20), DT_LEFT);
+    }
     if (VOICE_LOG && g_last && g_state == State::Ready && !g_form)
         draw_box(dc, l.keep, T(244), g_small, RGB(255, 247, 230), RGB(90, 60, 10), DT_CENTER);
     BitBlt(dc0, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
@@ -434,7 +564,8 @@ void open_form() {
     for (HWND c : {g_ans, g_fb, ok, no}) SendMessageW(c, WM_SETFONT, WPARAM(g_font), TRUE);
     const voice::Result& rr = g_last->r;
     const int pick = g_last_chosen >= 0 ? g_last_chosen : 0;
-    if (pick < int(rr.cands.size())) SetWindowTextW(g_ans, std::wstring(rr.cands[size_t(pick)].begin(), rr.cands[size_t(pick)].end()).c_str());
+    if (!g_last_sent.empty()) SetWindowTextW(g_ans, g_last_sent.c_str());   // 文節ツリーで直して送った文
+    else if (pick < int(rr.cands.size())) SetWindowTextW(g_ans, std::wstring(rr.cands[size_t(pick)].begin(), rr.cands[size_t(pick)].end()).c_str());
     ShowWindow(g_form, SW_SHOW);
     SetForegroundWindow(g_form);
     SetFocus(g_ans);
@@ -450,6 +581,28 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             const Layout l = layout();
             if (in(l.button, x, y)) { toggle(); return 0; }
             if (VOICE_LOG && g_last && g_state == State::Ready && !g_form && in(l.keep, x, y)) { open_form(); return 0; }
+            if (!g_segs.empty()) {   // 文節ツリー
+                const std::wstring all = sentence();
+                if (in(g_hit_sent, x, y)) { sent_done(all, !g_cands.empty() && all == g_cands[0] ? 0 : -2); return 0; }
+                for (size_t i = 0; i < g_hit_seg.size(); i++)
+                    if (in(g_hit_seg[i], x, y)) { g_sel = g_sel == int(i) ? -1 : int(i); g_more = false; InvalidateRect(h, nullptr, FALSE); return 0; }
+                if (g_sel >= 0 && g_sel < int(g_segs.size())) {
+                    if (in(g_hit_short, x, y)) { move_end(-1); InvalidateRect(h, nullptr, FALSE); return 0; }
+                    if (in(g_hit_long, x, y)) { move_end(+1); InvalidateRect(h, nullptr, FALSE); return 0; }
+                    if (!g_more && in(g_hit_more, x, y)) { g_more = true; InvalidateRect(h, nullptr, FALSE); return 0; }
+                    const Seg& s = g_segs[size_t(g_sel)];
+                    auto it = g_tree.span.find({s.s, s.e});
+                    for (size_t k = 0; k < g_hit_cand.size(); k++)
+                        if (in(g_hit_cand[k], x, y) && it != g_tree.span.end() && k < it->second.size()) {
+                            g_segs[size_t(g_sel)].text = wstr(it->second[k].text);
+                            InvalidateRect(h, nullptr, FALSE);
+                            return 0;
+                        }
+                }
+                for (size_t i = 0; i < g_hit_alt.size(); i++)
+                    if (in(g_hit_alt[i], x, y) && i + 1 < g_cands.size()) { sent_done(g_cands[i + 1], int(i + 1)); return 0; }
+                return 0;
+            }
             for (int i = 0; i < N_CAND && i < int(g_cands.size()); i++)
                 if (in(l.cands[i], x, y)) {
                     send_text(g_cands[size_t(i)]);
@@ -476,8 +629,14 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             const voice::Result* r = &d->r;
             g_cands.clear();
             for (auto& c : r->cands) if (!c.empty()) g_cands.emplace_back(c.begin(), c.end());
+            clear_tree();
+            if (g_use_heard && !g_cands.empty()) {
+                g_tree = std::move(d->tree);
+                if (!fill_from(0)) g_segs.clear();   // ツリーが文の最後まで届かなければ、文の候補だけを並べる
+            }
             wchar_t t[160];
             if (g_cands.empty()) wcscpy_s(t, T(242));
+            else if (!g_segs.empty()) swprintf_s(t, T(289), (r->ac_ms + r->conv_ms) / 1000.0);
             else if (r->conf >= 0) swprintf_s(t, T(283), (r->ac_ms + r->conv_ms) / 1000.0, 100.0 * r->conf);
             else swprintf_s(t, T(243), (r->ac_ms + r->conv_ms) / 1000.0, std::wstring(r->base.begin(), r->base.end()).c_str());
             set_status(State::Ready, t);
@@ -541,7 +700,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     // 画面の右下 (作業領域の中) に出す
     RECT wa;
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
-    RECT r{0, 0, px(460), px(8 + 48 + 4 + 22 + 4 + N_CAND * 37 + 8 + (VOICE_LOG ? 34 : 0))};
+    // 文節ツリー (voice_e3.bin があるとき) は文・文節 2 段・区切りのボタン・候補 5 段・ほかの文 3 つの高さ
+    std::error_code fe;
+    const bool tree = std::filesystem::exists(exe_dir() / L"voice_e3.bin", fe);
+    const int body = tree ? 46 + 76 + 32 + 169 + 20 + 87 : N_CAND * 37;
+    RECT r{0, 0, px(460), px(8 + 48 + 4 + 22 + 4 + body + 8 + (VOICE_LOG ? 34 : 0))};
     AdjustWindowRectExForDpi(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE, WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, g_dpi);
     const int w = r.right - r.left, hgt = r.bottom - r.top;
     g_wnd = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"shunti_voice", T(233),

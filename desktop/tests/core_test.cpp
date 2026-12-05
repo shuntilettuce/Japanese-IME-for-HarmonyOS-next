@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "../core/composer.h"
+#include "../core/composer_wire.h"
 #include "../core/release_info.h"
 #include "../core/datetime.h"
 #include "../core/layout.h"
@@ -94,6 +95,65 @@ int main(int argc, char** argv) {
     fs::create_directories(work);
     fs::remove(work / "learned.json");
     fs::remove(work / "userdict.json");
+
+    // ---- 常駐のプロセスとのやりとりの形 (composer_wire.h、12/06): 書いて読むと同じになる。途中で切れた中身は壊れているとわかる
+    {
+        View v;
+        v.text = u"今日はRevolution";
+        v.spans = {{0, 3, SpanKind(1)}, {3, 10, SpanKind(2)}};
+        v.typed = u"きょうは";
+        v.typed_fixed = true;
+        v.typed_mark = {true, false, true};
+        v.caret = 5; v.anchor = 2; v.cand_open = true;
+        v.cands = {u"今日は", u"京は"}; v.cand_notes = {u"", u"地名"}; v.cand_sel = 1;
+        v.sugg = {u"今日はいい天気"}; v.sugg_text = {u"いい天気"}; v.sugg_kinds = {3}; v.sugg_sel = -1;
+        v.post = {u"です"};
+        TreeWord tw;
+        tw.surface = u"今日"; tw.rs = 0; tw.re = 3; tw.s = 1.5f; tw.link = 0.25f; tw.alts = {{u"京", 0.5f}};
+        v.tree.resize(1);
+        v.tree[0].main = {tw}; v.tree[0].p = 0.75f;
+        v.tree_rs = 1; v.tree_re = 4; v.cand_short = 2; v.cand_scores = {0.9f, 0.1f}; v.cand_fork = 1;
+        ComposerOptions o;
+        o.live_wait = true; o.half_symbols = u"!?"; o.ctx_max = 40; o.rctx_max = 7; o.punct = 2; o.private_mode = true;
+        KeyEvent k;
+        k.key = Key::Char; k.ch = u'R'; k.shift = true;
+        wire::Writer w;
+        wire::put(w, v);
+        wire::put(w, o);
+        wire::put(w, k);
+        wire::Reader r(w.buf.data(), w.buf.size());
+        const View v2 = wire::get_view(r);
+        const ComposerOptions o2 = wire::get_options(r);
+        const KeyEvent k2 = wire::get_key(r);
+        const bool same = r.ok() && r.done() && v2.text == v.text && v2.spans.size() == 2 && v2.spans[1].len == 10 && v2.typed == v.typed &&
+                          v2.typed_fixed && v2.typed_mark == v.typed_mark && v2.caret == 5 && v2.anchor == 2 && v2.cand_open && v2.cands == v.cands &&
+                          v2.cand_notes == v.cand_notes && v2.cand_sel == 1 && v2.sugg == v.sugg && v2.sugg_text == v.sugg_text &&
+                          v2.sugg_kinds == v.sugg_kinds && v2.sugg_sel == -1 && v2.post == v.post && v2.tree.size() == 1 &&
+                          v2.tree[0].main.size() == 1 && v2.tree[0].main[0].surface == u"今日" && v2.tree[0].main[0].alts.size() == 1 &&
+                          v2.tree[0].main[0].alts[0].second == 0.5f && v2.tree[0].p == 0.75f && v2.tree_re == 4 && v2.cand_short == 2 &&
+                          v2.cand_scores == v.cand_scores && v2.cand_fork == 1 && o2.live_wait && o2.half_symbols == u"!?" && o2.ctx_max == 40 &&
+                          o2.rctx_max == 7 && o2.punct == 2 && o2.private_mode && k2.key == Key::Char && k2.ch == u'R' && k2.shift;
+        printf("%s wire roundtrip\n", same ? "ok  " : "FAIL");
+        if (!same) failures++;
+        bool all_cut_bad = true;   // 途中で切れたものは ok() が false (読みすぎない)
+        for (size_t n = 0; n + 1 < w.buf.size(); n += 7) {
+            wire::Reader rc(w.buf.data(), n);
+            wire::get_view(rc);
+            wire::get_options(rc);
+            wire::get_key(rc);
+            if (rc.ok()) { all_cut_bad = false; break; }
+        }
+        printf("%s wire truncated input is rejected\n", all_cut_bad ? "ok  " : "FAIL");
+        if (!all_cut_bad) failures++;
+        // 数が大きすぎる (壊れた) 並びで大きな確保をしない
+        wire::Writer bad;
+        bad.str(u"");
+        bad.u32(0x7fffffff);
+        wire::Reader rb(bad.buf.data(), bad.buf.size());
+        wire::get_view(rb);
+        printf("%s wire huge count is rejected\n", !rb.ok() ? "ok  " : "FAIL");
+        if (rb.ok()) failures++;
+    }
 
     // ---- 打ち間違いの直しの強さ・文脈を読む字数 (詳細設定) が保存して読み直せる 2026-11-06
     {
@@ -293,6 +353,36 @@ int main(int argc, char** argv) {
         expect("to_romaji n", r.to_romaji(u"かんい"), u"kanni");
     }
     expect("halfwidth kana", to_halfwidth_kana(u"ガッコウ　パン"), u"ｶﾞｯｺｳ ﾊﾟﾝ");
+
+    // ---- 言い換えと校正の表 (2026-11-28)
+    Synonyms syn;
+    Proofreader proof;
+    {
+        std::string t;
+        const fs::path rf = fs::path(argv[1]).parent_path();
+        {
+            std::ifstream f(rf / "kkc_synonyms.tsv", std::ios::binary);
+            t.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        }
+        const int ng = syn.load(t);
+        {
+            std::ifstream f(rf / "kkc_proof.tsv", std::ios::binary);
+            t.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        }
+        const int nr = proof.load(t);
+        printf("     synonyms %d groups, proof %d rules\n", ng, nr);
+        if (ng < 1000 || nr < 50) { printf("FAIL rephrase tables\n"); failures++; }
+        auto has = [](const std::vector<u16>& v, const char16_t* w) { return std::find(v.begin(), v.end(), u16(w)) != v.end(); };
+        auto a = syn.lookup(u"宛先", 8);   // 異表記から引ける・自分の語の別の表記 (宛て先・あて先) は出さない
+        if (!has(a, u"送り先") || has(a, u"宛て先") || has(a, u"あて先") || has(a, u"宛先")) { printf("FAIL synonyms 宛先\n"); failures++; }
+        else printf("ok   synonyms 宛先 -> %s ...\n", u8(a[0]).c_str());
+        if (!syn.lookup(u"ぬるぽがっ", 8).empty()) { printf("FAIL synonyms unknown\n"); failures++; }
+        auto f1 = proof.check(u"先生がおっしゃられた通りです");
+        expect("proof 二重敬語", f1.empty() ? u16() : f1[0].text + u"/" + f1[0].reason, u"先生がおっしゃった通りです/二重敬語");
+        auto f2 = proof.check(u"的を得た意見で汚名挽回した");
+        expect("proof 2 つ", f2.size() == 2 ? f2[0].text + u"|" + f2[1].text : u16(), u"的を得た意見で汚名返上した|的を射た意見で汚名挽回した");
+        if (!proof.check(u"今日はいい天気ですね").empty()) { printf("FAIL proof false alarm\n"); failures++; }
+    }
 
     // ---- 日付・時刻 (2026-10-17 土曜 14:05 を固定して。HarmonyOS 版 DateTimePredictor と同じ決まり)
     {
@@ -628,6 +718,38 @@ int main(int argc, char** argv) {
     UserDict dict(work / "userdict.json");
     Composer c(&conv, &learning, &dict);
     c.options.live_commit = false;   // リアルタイム確定は下でまとめて試す
+    c.set_rephrase(&syn, &proof);
+
+    // ---- 校正: 打っている間の候補に直した文と理由 (1 位は変えない) 2026-11-28
+    {
+        keys(c, "senseigaossyarareta");
+        const View& v = c.view();
+        int at = -1;
+        for (size_t i = 0; i < v.cands.size(); i++) if (v.cands[i] == u"先生がおっしゃった") at = int(i);
+        printf("     proof live: top %s, fix at %d\n", v.cands.empty() ? "-" : u8(v.cands[0]).c_str(), at);
+        if (at <= 0 || size_t(at) >= v.cand_notes.size() || v.cand_notes[size_t(at)] != u"二重敬語") { printf("FAIL proof live\n"); failures++; }
+        else printf("ok   proof live\n");
+        keys(c, "{esc}{esc}");
+        c.take_commit();
+    }
+    // ---- 言い換え: 文節の候補の最後に、付属語を残して (宛先に → 送り先に)。選んでも学習しない
+    {
+        keys(c, "atesakini{sp}");
+        const View& v = c.view();
+        int at = -1;
+        for (size_t i = 0; i < v.cands.size(); i++) if (v.cands[i] == u"送り先に") at = int(i);
+        printf("     rephrase: %d cands, 送り先に at %d\n", int(v.cands.size()), at);
+        if (at < 0 || size_t(at) >= v.cand_notes.size() || v.cand_notes[size_t(at)] != u"言い換え") { printf("FAIL rephrase\n"); failures++; }
+        else {
+            printf("ok   rephrase\n");
+            c.select_candidate(at);
+            keys(c, "{enter}");
+            expect("rephrase commit", c.take_commit(), u"送り先に");
+            if (learning.apply_order(u"あてさきに", {u"宛先に", u"送り先に"})[0] == u"送り先に") { printf("FAIL rephrase learned\n"); failures++; }
+        }
+        keys(c, "{esc}{esc}");
+        c.take_commit();
+    }
 
     // ---- 語の区切りと品詞 (文節の分け方を見る)
     for (const char16_t* r : {u"きょうはいいてんきですね", u"わたしはがくせいです", u"たべさせられなかった"}) {
@@ -1604,7 +1726,70 @@ int main(int argc, char** argv) {
         else { printf("FAIL latin user word not 2nd (%d cands)\n", int(cs.size())); failures++; }
         keys(s, "{esc}");
         dict.remove(u"shuntilettuce", u"ShuntiLettuce");
-        {   // 網の英字 (2026-11-05): かなの途中で終わる英字の語 (minecraft|apuri)・l で打った語 (lettuce -> ぇっつせ)
+        // 大文字で打ち始めた英単語 (12/06 ユーザー「Revolution と大文字小文字を意図的に混ぜて…evolution だけが IME に渡されて」):
+        // 大文字の後を英字にする設定 (caps_alpha) がオフでも、打った大文字小文字のまま候補に出る
+        {
+            s.options.caps_alpha = false;
+            keys(s, "Revolution");
+            const auto cr = s.view().cands;
+            const bool comp = s.composing();
+            const auto at = std::find(cr.begin(), cr.end(), u16(u"Revolution"));
+            if (comp && at == cr.begin()) printf("ok   capital latin word Revolution: rank %d\n", int(at - cr.begin()) + 1);
+            else {
+                printf("FAIL capital latin word Revolution: composing %d reading [%s] 候補 %d 個:", comp, u8(s.view().typed).c_str(), int(cr.size()));
+                for (size_t q = 0; q < cr.size() && q < 8; q++) printf(" %s", u8(cr[q]).c_str());
+                printf("\n");
+                failures++;
+            }
+            keys(s, "{esc}{esc}");
+            keys(s, "reVOLution");   // 打った大文字小文字のまま
+            const auto cm = s.view().cands;
+            if (std::find(cm.begin(), cm.begin() + std::min<size_t>(3, cm.size()), u16(u"reVOLution")) != cm.begin() + std::min<size_t>(3, cm.size()))
+                printf("ok   capital latin word keeps typed case: reVOLution\n");
+            else { printf("FAIL capital latin word typed case: 1st %s\n", cm.empty() ? "" : u8(cm[0]).c_str()); failures++; }
+            keys(s, "{esc}{esc}");
+            // リアルタイム変換の見え方 (12/06 ユーザーの画面: Revolutいおn・airぽds。末尾が打ちかけのとき 1 打前の変換を見せていた)
+            const bool ld = s.options.live_display;
+            s.options.live_display = true;
+            for (const auto& [k, want] : std::vector<std::pair<std::string, u16>>{{"Revolution", u"Revolution"}, {"AirPods", u"AirPods"}, {"airpods", u"AirPods"}, {"revolution", u"revolution"}}) {
+                keys(s, k);
+                const u16 shown = s.view().text;
+                if (shown == want) printf("ok   live display latin word %s\n", k.c_str());
+                else {
+                    printf("FAIL live display latin word %s: shown [%s] typed [%s] 候補:", k.c_str(), u8(shown).c_str(), u8(s.view().typed).c_str());
+                    for (size_t q = 0; q < s.view().cands.size() && q < 5; q++) printf(" %s", u8(s.view().cands[q]).c_str());
+                    printf("\n");
+                    failures++;
+                }
+                keys(s, "{esc}{esc}");
+            }
+            s.options.live_display = ld;
+        }
+        // 記号を含む英字の語 (12/06 ユーザー「node.jsも当てた方がいい」「アンダーバーとかも」「/*@:;,\_|!"#$%&'といったメジャーな記号も入れよう」): 綴りどおりに打つと候補に出る
+        for (const auto& [w, k] : std::vector<std::pair<u16, std::string>>{{u"Node.js", "node.js"}, {u"C++", "c++"}, {u"user_name", "user_name"}, {u"C#", "c#"}, {u"Wi-Fi", "wi-fi"},
+                {u"Q&A", "q&a"}, {u"Yahoo!", "yahoo!"}, {u"A/B", "a/b"}, {u"Don't", "don't"}, {u"US$", "us$"}, {u"50%OFF", "50%off"},
+                {u"re:Invent", "re:invent"}, {u"STEINS;GATE", "steins;gate"}, {u"DECO*27", "deco*27"}, {u"Co.,Ltd", "co.,ltd"},
+                {u"T・M・Revolution", "t/m/revolution"}, {u"AT・X", "at/x"},
+                {u"L'Arc～en～Ciel", "l'arc~en~ciel"}, {u"Ayu〜Mi", "ayu~mi"}, {u"Shuntica", "shuntica"}, {u"zxqvword", "zxqvword"}}) {   // ~ は 12/06 ユーザー「~は含める」
+            std::string e2 = dict.add(u"", w, "noun", "");
+            if (!e2.empty()) { printf("FAIL latin symbol word add %s: %s\n", k.c_str(), e2.c_str()); failures++; continue; }
+            keys(s, k.c_str());
+            const auto c5 = s.view().cands;
+            const auto at = std::find(c5.begin(), c5.end(), w);
+            if (at != c5.end() && at - c5.begin() < 3) printf("ok   latin symbol word %s: rank %d\n", u8(w).c_str(), int(at - c5.begin()) + 1);
+            else {
+                printf("FAIL latin symbol word %s: 1st %s (辞書で引くと [%s]、候補 %d 個:", u8(w).c_str(), c5.empty() ? "" : u8(c5[0]).c_str(),
+                       u8(dict.latin_find(latin_key(w))).c_str(), int(c5.size()));
+                for (auto& x : c5) printf(" %s", u8(x).c_str());
+                printf(")\n");
+                failures++;
+            }
+            keys(s, "{esc}");
+            u16 low;
+            for (char16_t c : w) low.push_back(c >= u'A' && c <= u'Z' ? char16_t(c + 32) : c);
+            dict.remove(low, w);
+        }
+        {   // ラティスの英字 (2026-11-05): かなの途中で終わる英字の語 (minecraft|apuri)・l で打った語 (lettuce -> ぇっつせ)
             auto has = [](const std::vector<u16>& v, const u16& w) { return std::find(v.begin(), v.end(), w) != v.end(); };
             keys(s, "minecraftapuri");
             const auto c3 = s.view().cands;

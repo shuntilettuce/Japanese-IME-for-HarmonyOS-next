@@ -55,6 +55,14 @@ KKC_API int kkc_voice_hear(const char* path);
 // 音声入力 (β): 音響モデルが聞いた音素 (番号 1〜42) を、音素の辞書 (lex_ph.bin) と音素を入口にしたモデルで開いた engine で変換する。
 // 上位 maxout 個を 0 区切りで out に、返り値は個数。cost = 1 位のパスの合計コスト (小さいほど良い。1000 = スコア 1)
 KKC_API int kkc_convert_phones(kkc_engine* e, const uint8_t* ids, int nids, int maxout, uint16_t* out, int cap, double* cost);
+// 迷いつきの声の変換 (12/01、XS3L0 のように迷いの入口を学んだモデル用。engine.cpp の説明を参照)
+KKC_API int kkc_convert_heard(kkc_engine* e, const uint8_t* ids, const uint8_t* q1, const uint8_t* alt, const uint8_t* q2, const uint8_t* hl, int n,
+                              const uint8_t* xs, const uint8_t* xc, const uint8_t* ins, const uint8_t* ic,
+                              int alt_k, int alt_span, int alt_cap, double alt_lam, double alt_max,
+                              int beam, int maxout, uint16_t* out, int cap, double* cost);
+// 直前の声の変換のラティスのエッジ (音素の位置・そのエッジを通る最良のパスのコスト・表記)。文節ツリー用。返り値はエッジの数
+// suf (null 可) = そのエッジから最後までの最良のコスト (エッジ自身を含む)
+KKC_API int kkc_ph_edges(kkc_engine* e, int32_t* s, int32_t* en, double* marg, double* suf, int ecap, uint16_t* surf, int scap);
 // 読みの打ち直し (PC のキー配列の打ち間違い)。buf に count 個の読みを続けて、lens[i] = i 個目の字数、nk = 打ったとおりの読みの字数。
 // 直後の 1 回の kkc_convert にだけ効き、打ち間違いのエッジをローマ字の打ち直しの代わりにこれで作る (count = 0 でもローマ字の打ち直しを止める)
 KKC_API void kkc_set_alt_readings(kkc_engine* e, const uint16_t* buf, const int32_t* lens, int count, int nk);
@@ -73,6 +81,9 @@ KKC_API int kkc_has_right_ctx(kkc_engine* e);
 KKC_API double kkc_last_margin(kkc_engine* e);
 // 直前の kkc_convert の時間の内訳 (ミリ秒): [ラティス, ドラフト, エンコーダ, 区間と語, 上位 k]
 KKC_API void kkc_last_times(kkc_engine* e, double* t5);
+KKC_API void kkc_set_typo_cache(kkc_engine* e, int on);   // 試験用: 打ち間違いの窓の控えを使うか (既定は使う)
+KKC_API void kkc_set_typo_ins(kkc_engine* e, const char* s);   // 試験用: 1 打の抜けで入れる字
+KKC_API void kkc_typo_times(double* t6);   // 計測用: 打ち間違いのエッジづくりの内訳の合計 (ミリ秒)
 
 // 検証用: 直前の kkc_convert のラティスのエッジごとのスコア u (エッジの順は学習側と同じ)。返り値はエッジの数
 KKC_API int kkc_last_scores(kkc_engine* e, float* u, int cap);

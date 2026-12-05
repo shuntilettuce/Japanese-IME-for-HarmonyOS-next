@@ -22,6 +22,7 @@
 
 #include "converter.h"
 #include "flow.h"
+#include "rephrase.h"
 #include "romaji.h"
 #include "store.h"
 #include "text.h"
@@ -109,6 +110,8 @@ struct ComposerOptions {
     bool learn_log = false;        // 確定した文を手元に残す (設定で同意した人だけ)
     bool secure_field = false;     // パスワードの欄 (確定した文を残さない)
     size_t ctx_max = 40;           // 左の文脈 (確定した文) をモデルに見せる字数 (詳細設定「文脈を読む字数」の左)
+    bool rephrase = true;          // 言い換え: 変換中の文節の候補の最後に、自立語を類義語に替えたものを足す (2026-11-28)
+    bool proofread = true;         // 校正: 打っている間の候補に、二重敬語・慣用句の誤り・重言を直した文を足す (2026-11-28)
     size_t rctx_max = 80;          // 後ろの文脈 (固定した前の方を直すときの、後で打った文) の字数
 };
 
@@ -139,6 +142,8 @@ public:
     // 入力欄のカーソルの左の文 (変換の文脈)。読めない入力欄では空を返してよい (そのときはこれまでに確定した文を使う)
     // M5: 書き方の記録と、入力しているアプリ (実行ファイル名など。書き方をアプリごとに数える)
     void set_style_log(StyleLog* s) { style_ = s; }
+    // 言い換えと校正の表 (rephrase.h)。無ければ使わない
+    void set_rephrase(const Synonyms* syn, const Proofreader* proof) { syn_ = syn; proof_ = proof; }
     void set_app(const std::string& app) { app_ = app; }
     void set_context_provider(std::function<u16()> f) { context_ = std::move(f); }
     // 入力欄が変わったとき: これまでに確定した文 (文脈の代わり) を忘れる
@@ -166,6 +171,8 @@ public:
 
     // このキーをこちらで扱うか (状態は変えない。TSF の OnTestKeyDown 用)
     bool will_handle(const KeyEvent& ev) const;
+    static bool will_handle_for(int state, bool post_empty, const KeyEvent& ev);
+    int state_code() const { return int(state_); }   // 0 = 何も打っていない、1 = 入力中、2 = 変換中 (別のプロセスに写すため)
     // キーを扱う。扱ったら true。確定する文は take_commit で、入力中の見せ方は view で受け取る
     bool press(const KeyEvent& ev);
     u16 take_commit() { u16 c; c.swap(commit_); return c; }
@@ -173,6 +180,9 @@ public:
     // 固定せずに AI 変換に渡す末尾の字数 (calibrate で決めた値。テスト・記録用)
     size_t keep() const { return keep_; }
     void set_keep(size_t n) { keep_ = n; calibrated_ = true; }
+    bool calibrated() const { return calibrated_; }
+    // 遅さの計測 (12/06): 打っている間の変換の段階ごとの時間 (ms) を渡す。PC 版のデバッグ用のビルドだけが受ける
+    std::function<void(const char*, double)> perf_hook;
     bool composing() const { return state_ != State::Idle; }
     bool converting() const { return state_ == State::Convert; }
     // かなを直接入れる (かな入力の配列: JIS かな・NICOLA・薙刀式)。゛ ゜ は前のかなに合わせる (か + ゛ -> が)
@@ -209,6 +219,7 @@ private:
         int fork_idx = -1;
         std::vector<Seg> merged;
         u16 own_reading, own_tail_r, own_tail_s;
+        std::vector<u16> rephr;   // 候補のうち言い換え (右に「言い換え」と添える・学習しない)
     };
 
     void start_input();
@@ -230,6 +241,7 @@ private:
     void fork_unmerge(size_t i);   // まとめたのを元の文節に戻す
     bool has_latin_word(const u16& raw) const;
     void simulate_raw(u16& sim, std::vector<int32_t>& span) const;
+    u16 live_key_now() const;
     bool delete_last_char();   // 読みの最後の 1 字を消してキーの並びもその字の分縮める (Backspace)
     bool undo_last_key();   // 最後に打ったキーを抜いてローマ字を打ち直す (Backspace)   // 打ったキーを Romaji に通し直した読みと字ごとのキーの数   // 打ったキーの中に英字の語 (大文字の混ざる辞書の語・ユーザーの語) の綴りがあるか
     void follow_after(size_t i);   // 選び直した文節の後ろを、新しい左の文脈で変換し直す
@@ -305,6 +317,9 @@ private:
     std::vector<u16> after_emoji_;        // 1 位の文の語に当たる絵文字・顔文字 (確定の後の続き Tab の窓に)                        // 1 位にした打ち間違いの直し (“ ” で囲んで見せる)
     std::vector<u16> sugg_typo_;          // そのうち打ち間違いの直し (“ ” で囲んで見せる)
     u16 sugg_note(const u16& x) const;   // 候補の右に添える種類 (もしかして・絵文字 …)
+    const Synonyms* syn_ = nullptr;
+    const Proofreader* proof_ = nullptr;
+    std::vector<std::pair<u16, u16>> proof_notes_;   // 校正の候補と理由 (打っている間の候補)
     std::vector<u16> sugg_set_;           // 候補に混ぜた提案 (✦ を付けて見せる・学習しない)
     std::vector<u16> date_cands_;         // 日付・時刻の候補 (学習しない。sugg_note で日付と添える)
     void confirm_learned(const u16& reading, const u16& surface, const u16& left, int lid = -1);   // 選び直さずに確定した表記を学習に足す

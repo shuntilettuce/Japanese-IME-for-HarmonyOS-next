@@ -59,6 +59,10 @@ public:
     bool ok() const { return e_ != nullptr; }
     // 今のエンジンが索引から指した中身 (0 なら索引を使わず作った)。save_index = 索引をファイルに書く (別の名前に書いてから置き換える)
     int index_used() const;
+    // 直前の変換の時間の内訳 (ms、kkc_last_times と同じ。計測用 tests/perf_probe)
+    void last_times(double* t5) const;
+    void set_typo_cache(bool on);
+    void set_typo_ins(const char* s);   // 試験用: 1 打の抜けで入れる字 (12/06)   // 試験用: 打ち間違いの窓の控えを使うか (既定は使う。12/06)
     bool save_index(const std::filesystem::path& path) const;
     // 索引を外す前に呼ぶ (裏で学ぶエンジンを開くときに使わないように)
     void forget_index() { idx_ = nullptr; idx_size_ = 0; }

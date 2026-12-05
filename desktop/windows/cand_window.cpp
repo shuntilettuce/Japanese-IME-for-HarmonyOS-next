@@ -15,6 +15,7 @@
 
 #include "../core/composer.h"
 #include "globals.h"
+#include "input_log.h"
 #include "strings.h"
 
 namespace shunti {
@@ -194,6 +195,7 @@ LRESULT CALLBACK CandWindow::proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;   // 触っても入力欄からフォーカスを奪わない
         case WM_PAINT: {
+            PerfScope perf("paint");
             PAINTSTRUCT ps;
             HDC dc = BeginPaint(h, &ps);
             if (self) self->paint(dc);
@@ -994,6 +996,7 @@ LRESULT CALLBACK KeyStrip::proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case WM_NCHITTEST: return HTTRANSPARENT;
         case WM_ERASEBKGND: return 1;
         case WM_PAINT: {
+            PerfScope perf("paint");
             PAINTSTRUCT ps;
             HDC dc = BeginPaint(h, &ps);
             if (self) self->paint(dc);

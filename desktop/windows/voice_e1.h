@@ -1,6 +1,7 @@
 // shuntear E1 の推論 (C++。学習側の Feat + Model と同じ計算)。2026-11-16。声の入力の窓 (voice_app.cpp) が使う
 //   E1 e; e.load(bytes, size);  std::vector<float> lp; int T = e.run(pcm16k, n, lp);   // lp = T × ncol (空白 + かなの列の対数確率)
 // 重みは voice_e1.bin (float16)。メルの表と窓も同じファイルに入っている
+// SHE2 (12/01、E3b の voice_e3.bin): 2 つ目の頭 (キメラ音素、nk2 列) と列ごとの高低も持つ。run の lc に 2 つ目の頭の対数確率
 #pragma once
 #include <cmath>
 #include <cstdint>
@@ -8,13 +9,14 @@
 #include <vector>
 
 struct E1 {
-    int d = 0, L = 0, H = 0, K = 0, nk = 0, nf = 0, nm = 0, nw = 0, nc = 0;
+    int d = 0, L = 0, H = 0, K = 0, nk = 0, nf = 0, nm = 0, nw = 0, nc = 0, nk2 = 0;
+    std::vector<int> hl2;   // SHE2: キメラの列ごとの高低 (0 なし・1 L・2 H)
     std::vector<float> win, fb, W;   // W = 重み (書き出しの順に並べた float32)
     std::vector<int> col;
     struct Lin { const float *w, *b; int out, in; };
     struct Ln { const float *w, *b; };
     struct Layer { Ln f1n; Lin f1a, f1b; Ln an; Lin qkv, ao; Ln cn; Lin pw1; const float *dw, *dwb, *bnw, *bnb, *bnm, *bnv; Lin pw2; Ln f2n; Lin f2a, f2b; Ln fin; };
-    const float *c1w, *c1b, *c2w, *c2b; Lin proj, kh; std::vector<Layer> layers;
+    const float *c1w, *c1b, *c2w, *c2b; Lin proj, kh, kh2; std::vector<Layer> layers;
 
     static float h2f(uint16_t h) {
         uint32_t s = (h >> 15) & 1, e = (h >> 10) & 31, m = h & 1023, f;
@@ -24,13 +26,15 @@ struct E1 {
         float v; std::memcpy(&v, &f, 4); return v;
     }
     bool load(const uint8_t* p, size_t n) {
-        if (n < 40 || std::memcmp(p, "SHE1", 4)) return false;
-        int32_t hd[9]; std::memcpy(hd, p + 4, sizeof(hd));
-        d = hd[0]; L = hd[1]; H = hd[2]; K = hd[3]; nk = hd[4]; nf = hd[5]; nm = hd[6]; nw = hd[7]; nc = hd[8];
-        size_t o = 4 + sizeof(hd);
+        const bool v2 = n >= 44 && !std::memcmp(p, "SHE2", 4);
+        if (n < 40 || (!v2 && std::memcmp(p, "SHE1", 4))) return false;
+        int32_t hd[10] = {}; std::memcpy(hd, p + 4, v2 ? 40 : 36);
+        d = hd[0]; L = hd[1]; H = hd[2]; K = hd[3]; nk = hd[4]; nf = hd[5]; nm = hd[6]; nw = hd[7]; nc = hd[8]; nk2 = v2 ? hd[9] : 0;
+        size_t o = 4 + (v2 ? 40 : 36);
         win.resize(size_t(nw)); std::memcpy(win.data(), p + o, win.size() * 4); o += win.size() * 4;
         fb.resize(size_t(nf) * nm); std::memcpy(fb.data(), p + o, fb.size() * 4); o += fb.size() * 4;
         col.resize(size_t(nc)); std::memcpy(col.data(), p + o, col.size() * 4); o += col.size() * 4;
+        hl2.resize(size_t(nk2)); if (nk2) { std::memcpy(hl2.data(), p + o, hl2.size() * 4); o += hl2.size() * 4; }
         const size_t nw16 = (n - o) / 2;
         W.resize(nw16);
         for (size_t i = 0; i < nw16; i++) { uint16_t h; std::memcpy(&h, p + o + 2 * i, 2); W[i] = h2f(h); }
@@ -51,6 +55,7 @@ struct E1 {
             y.pw2 = lin(d, d); y.fin = ln();
         }
         kh = lin(nk, d);
+        if (nk2) kh2 = lin(nk2, d);
         return q == W.size();
     }
     static void linear(const Lin& l, const float* x, int T, float* y) {
@@ -85,7 +90,8 @@ struct E1 {
         for (size_t i = 0; i < x.size(); i++) x[i] += 0.5f * o[i];
     }
     // pcm: 16 kHz・-1〜1。返り値 = フレームの数 (40 ms)
-    int run(const float* pcm, int n, std::vector<float>& lp) const {
+    // lc (SHE2 のときだけ): T × nk2 の 2 つ目の頭 (キメラ音素) の対数確率
+    int run(const float* pcm, int n, std::vector<float>& lp, std::vector<float>* lc = nullptr) const {
         // メル (torchaudio: center = 反射で 200 ずつ足す、hann、パワー)
         const int hop = 160, nfft = 400, Tm = n / hop + 1;
         std::vector<float> pad(size_t(n) + nfft);
@@ -183,6 +189,17 @@ struct E1 {
             double z = 0; for (int i = 0; i < nk; i++) z += std::exp(double(r[i] - mx));
             const float lz = mx + float(std::log(z));
             for (int j = 0; j < nc; j++) if (col[size_t(j)] >= 0) lp[size_t(t) * nc + j] = r[col[size_t(j)]] - lz;
+        }
+        if (lc && nk2) {
+            lc->assign(size_t(T) * nk2, 0.0f);
+            linear(kh2, h.data(), T, lc->data());
+            for (int t = 0; t < T; t++) {
+                float* r = &(*lc)[size_t(t) * nk2]; float mx = -1e30f;
+                for (int i = 0; i < nk2; i++) mx = std::max(mx, r[i]);
+                double z = 0; for (int i = 0; i < nk2; i++) z += std::exp(double(r[i] - mx));
+                const float lz = mx + float(std::log(z));
+                for (int i = 0; i < nk2; i++) r[i] -= lz;
+            }
         }
         return T;
     }

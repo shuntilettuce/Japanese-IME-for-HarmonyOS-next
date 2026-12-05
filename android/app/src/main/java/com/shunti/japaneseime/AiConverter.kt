@@ -96,6 +96,36 @@ class AiConverter(private val engine: Engine, private val worker: ExecutorServic
         return (full.take(3) + variants + full.drop(3)).distinct()
     }
 
+    /**
+     * ライブ変換の遅延 (打つ手が止まるのを待っている間) に見せる候補: 前の候補に、後から打ったかなをつないだもの。
+     * 前の候補が今の読みの前の方でなければ null (かなのまま見せる)。PC 版 Composer::live_stale と同じ
+     */
+    fun provisional(target: String): List<String>? {
+        if (lastTarget.isEmpty() || lastCands.isEmpty() || !target.startsWith(lastTarget)) return null
+        val extra = target.substring(lastTarget.length)
+        return lastCands.map { it + extra }
+    }
+
+    /**
+     * 今の読みの変換をこの場で済ませておく (遅延の途中で確定・変換を押したとき。PC 版の finish が先に変換するのと同じ)。
+     * 次の candidates() が控えから返す
+     */
+    fun prime(context: String, target: String) {
+        if (fCtx != context || !target.startsWith(fKana)) return
+        val tail = target.substring(fKana.length)
+        if (tail.isEmpty()) return
+        val ctx2 = (context + fSurf).takeLast(40)
+        val k = key(ctx2, tail)
+        if (cache.containsKey(k)) return
+        val keys = keysFor(tail)
+        val r = runCatching {
+            worker.submit(java.util.concurrent.Callable { engine.convertWithSegments(ctx2, tail, CANDIDATES, true, null, keys) })
+                .get(3, java.util.concurrent.TimeUnit.SECONDS)
+        }.getOrNull() ?: return
+        cache.clear()   // 今の読みの結果だけを持つ
+        cache[k] = r
+    }
+
     /** オート確定のとき: 固定した読みと表記 (呼ぶ側がこれを入力欄に確定して、残りだけを入力中に残す) */
     fun frozenKana() = fKana
     fun frozenChunks(): List<Pair<String, String>> = chunks.map { it.kana to it.cands[0] }
@@ -138,8 +168,10 @@ class AiConverter(private val engine: Engine, private val worker: ExecutorServic
             val punct = "、。！？!?".indexOf(tail[end - 1]) >= 0
             val stable = prevSegs[end] == surf
             val wordsAfter = r.ends.size - 1 - i   // この語より後ろに残る語の数
-            // 速くても、読みが長すぎるとモデルの入力の長さの上限に届いて変換できなくなるので、MAX_TAIL 字を超えたら固定する
-            val slow = lastMs > BUDGET_MS || tail.length > MAX_TAIL
+            // 読みが長すぎるとモデルの入力の長さの上限に届いて変換できなくなるので、MAX_TAIL 字を超えたら固定する。
+            // 変換 1 回の時間 (前は 80 ms 超) では固定しない: たまたま遅かった時だけ前の方が固定され、区切りが崩れたまま
+            // 戻らないことがあった (ユーザー 2026-12-06「たまに分節区切りがデタラメになる」「固定も外そう」)
+            val slow = tail.length > MAX_TAIL
             val ready = if (liveCommit) end <= tail.length - LIVE_KEEP else slow && wordsAfter >= KEEP_WORDS
             if (ready && (stable || punct)) {
                 freezeEnd = end
@@ -369,6 +401,8 @@ class AiConverter(private val engine: Engine, private val worker: ExecutorServic
     }
 
     // ---- 裏のスレッドでの変換 ----
+    // 裏の変換の結果の受け渡し。今の読みの結果 1 件だけを持つ (前は 256 件持って、消して打ち直した読みに使い回していた。
+    // 打ち直すのは前の変換が違っていた時なので、同じ結果を速く出しても意味がない。ユーザー 2026-12-06)
     private val cache = HashMap<String, Engine.Result>()
     private var inflight = false
     private var wantKey = ""
@@ -404,7 +438,7 @@ class AiConverter(private val engine: Engine, private val worker: ExecutorServic
                 .getOrElse { Engine.Result(emptyList(), IntArray(0), IntArray(0)) }
             main.post {
                 lastMs = t.sum()
-                if (cache.size > 256) cache.clear()
+                cache.clear()   // 今の読みの結果だけを持つ
                 cache[key] = r
                 inflight = false
                 if (wantKey != key) run()      // 変換中に読みが変わった: 最新の読みを変換する
@@ -415,7 +449,6 @@ class AiConverter(private val engine: Engine, private val worker: ExecutorServic
 
     companion object {
         private const val KEEP_WORDS = 4      // 固定しても、最後のこの語数は必ず AI に残す
-        private const val BUDGET_MS = 80.0    // 変換 1 回がこれより速いうちは固定しない (遅れを感じない限界)
         private const val MAX_TAIL = 60
         private const val LIVE_KEEP = 8       // オート確定のときに、末尾に残す字数 (以前の決まり)
         private const val CANDIDATES = 30     // 10 では短い読み (き・かん) の単漢字が足りない

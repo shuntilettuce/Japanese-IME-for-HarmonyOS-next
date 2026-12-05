@@ -202,6 +202,25 @@ export const enum InputMode {
 
 const IMEAbility = inputMethodEngine.getInputMethodAbility();
 
+const HANDAKU_CHARS = 'ぱぴぷぺぽパピプペポ';
+const SMALL_CHARS = 'ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ';
+
+function isPlainKana(c: string): boolean {
+  return !HANDAKU_CHARS.includes(c) && !SMALL_CHARS.includes(c) && !c.normalize('NFD').includes('\u3099');
+}
+
+// 切り替えの輪 (VARIANT_CYCLE) から、c の半濁点 (kind 'handaku')・小さい字 ('small') を探す。もうその形なら輪の中の元の字。無ければ undefined
+function variantTarget(c: string, kind: string): string | undefined {
+  const ring: string[] = [c];
+  let x: string | undefined = VARIANT_CYCLE[c];
+  if (x === undefined) { return undefined; }
+  while (x !== undefined && x !== c && ring.length < 8) { ring.push(x); x = VARIANT_CYCLE[x]; }
+  const set = kind === 'handaku' ? HANDAKU_CHARS : SMALL_CHARS;
+  const target = ring.find((r: string) => set.includes(r));
+  if (target === undefined) { return undefined; }
+  return c !== target ? target : ring.find((r: string) => isPlainKana(r));
+}
+
 // Cycles through all applicable variants of a kana character on repeated taps.
 // Order: small (if applicable) → dakuten → handakuten (if applicable) → original
 const VARIANT_CYCLE: Record<string, string> = {
@@ -3962,6 +3981,22 @@ export class InputHandler {
     const next = VARIANT_CYCLE[last];
     if (next !== undefined) {
       InputLog.recordVariant('cycle', last, next);
+      AppStorage.setOrCreate('composingText', composing.slice(0, -1) + next);
+      this.updateCandidates();
+    }
+  }
+
+  // 小゛゜ キーのフリック: 上 (゜) は半濁点、下 (小) は小さい字に、その場でする。もうその形なら元の字に戻す。
+  // その形が無い字では何もしない (前はどの向きも切り替えを 1 つ進めるだけで、上に払っても「は」が「ば」になった)
+  handleVariantTo(kind: string): void {
+    const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
+    if (state !== InputState.COMPOSING) { return; }
+    const composing = AppStorage.get<string>('composingText') ?? '';
+    if (composing.length === 0) { return; }
+    const last = composing.slice(-1);
+    const next = variantTarget(last, kind);
+    if (next !== undefined) {
+      InputLog.recordVariant(kind, last, next);
       AppStorage.setOrCreate('composingText', composing.slice(0, -1) + next);
       this.updateCandidates();
     }

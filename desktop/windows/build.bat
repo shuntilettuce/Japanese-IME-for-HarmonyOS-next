@@ -27,6 +27,8 @@ xcopy /D /Y /Q "%ROOT%\entry\src\main\resources\rawfile\kkc_lex.bin" "%DIST%\" >
 xcopy /D /Y /Q "%ROOT%\entry\src\main\resources\rawfile\kkc_model.bin" "%DIST%\" >nul
 xcopy /D /Y /Q "%ROOT%\entry\src\main\resources\rawfile\kkc_variants.tsv" "%DIST%\" >nul
 xcopy /D /Y /Q "%ROOT%\entry\src\main\resources\rawfile\kkc_register.bin" "%DIST%\" >nul
+xcopy /D /Y /Q "%ROOT%\entry\src\main\resources\rawfile\kkc_synonyms.tsv" "%DIST%\" >nul
+xcopy /D /Y /Q "%ROOT%\entry\src\main\resources\rawfile\kkc_proof.tsv" "%DIST%\" >nul
 rem light / high conversion models (models\, fetched by tools\fetch_ai_assets.py; optional)
 if exist "%ROOT%\models\kkc_model_light.bin" xcopy /D /Y /Q "%ROOT%\models\kkc_model_light.bin" "%DIST%\" >nul
 if exist "%ROOT%\models\kkc_model_s2.bin" copy /Y "%ROOT%\models\kkc_model_s2.bin" "%DIST%\" >nul
@@ -44,6 +46,9 @@ if exist "%ROOT%\models\voice_lex_ph.bin" xcopy /D /Y /Q "%ROOT%\models\voice_le
 if exist "%ROOT%\models\voice_xs2l.bin" xcopy /D /Y /Q "%ROOT%\models\voice_xs2l.bin" "%DIST%\" >nul
 if exist "%ROOT%\models\voice_hear_ops.tsv" xcopy /D /Y /Q "%ROOT%\models\voice_hear_ops.tsv" "%DIST%\" >nul
 if exist "%ROOT%\models\voice_variants.tsv" xcopy /D /Y /Q "%ROOT%\models\voice_variants.tsv" "%DIST%\" >nul
+rem 声の入力 (12/01): E3b の音素とキメラ音素 (voice_e3.bin)・XS3L0 (voice_xs3l0.bin)。あれば文節ツリーの画面 (辞書と表は上と同じ)
+if exist "%ROOT%\models\voice_e3.bin" xcopy /D /Y /Q "%ROOT%\models\voice_e3.bin" "%DIST%\" >nul
+if exist "%ROOT%\models\voice_xs3l0.bin" xcopy /D /Y /Q "%ROOT%\models\voice_xs3l0.bin" "%DIST%\" >nul
 copy /Y "%HERE%install.ps1" "%DIST%\" >nul
 copy /Y "%HERE%install.bat" "%DIST%\" >nul
 copy /Y "%HERE%uninstall.bat" "%DIST%\" >nul
@@ -63,8 +68,8 @@ rc /nologo %DEFS% /fo "%OBJ%\shunti_ime.res" "%HERE%shunti_ime.rc" || exit /b 1
 cl /nologo /c /O2 /MT /EHsc /std:c++17 /utf-8 /W3 /GS /guard:cf /DNOMINMAX /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS %DEFS% ^
   /I"%ROOT%\entry\src\main\cpp" /Fo"%OBJ%\\" ^
   "%HERE%dllmain.cpp" "%HERE%globals.cpp" "%HERE%text_service.cpp" "%HERE%cand_window.cpp" "%HERE%display_attr.cpp" "%HERE%langbar.cpp" ^
-  "%HERE%input_log.cpp" "%HERE%strings.cpp" "%CORE%\text.cpp" "%CORE%\romaji.cpp" "%CORE%\store.cpp" "%CORE%\settings.cpp" ^
-  "%CORE%\converter.cpp" "%CORE%\style.cpp" "%CORE%\composer.cpp" "%CORE%\flow.cpp" "%CORE%\layout.cpp" "%CORE%\typo_alts.cpp" "%CORE%\datetime.cpp" "%ROOT%\entry\src\main\cpp\engine.cpp" || exit /b 1
+  "%HERE%input_log.cpp" "%HERE%composer_api.cpp" "%HERE%strings.cpp" "%CORE%\text.cpp" "%CORE%\romaji.cpp" "%CORE%\store.cpp" "%CORE%\settings.cpp" ^
+  "%CORE%\converter.cpp" "%CORE%\style.cpp" "%CORE%\composer.cpp" "%CORE%\flow.cpp" "%CORE%\layout.cpp" "%CORE%\typo_alts.cpp" "%CORE%\datetime.cpp" "%CORE%\rephrase.cpp" "%ROOT%\entry\src\main\cpp\engine.cpp" "%ROOT%\entry\src\main\cpp\glide.cpp" "%ROOT%\entry\src\main\cpp\glide_nn.cpp" || exit /b 1
 rem 変換エンジンの AVX2 版の計算だけは /arch:AVX2 で (使うのは CPU が対応しているときだけ。engine_simd.h を参照)
 cl /nologo /c /O2 /MT /EHsc /std:c++17 /utf-8 /W3 /GS /guard:cf /arch:AVX2 %DEFS% /Fo"%OBJ%\\" ^
   "%ROOT%\entry\src\main\cpp\engine_avx2.cpp" || exit /b 1
@@ -87,8 +92,15 @@ cl /nologo /O2 /MT /EHsc /std:c++17 /utf-8 /W3 /GS /guard:cf /DNOMINMAX /DUNICOD
 rem one-shot learned.json repair run by install.ps1 (uses the x64 objects of the DLL)
 set X64=%HERE%..\build\obj_x64%SUFFIX%
 cl /nologo /O2 /MT /EHsc /std:c++17 /utf-8 /W3 /GS /guard:cf /DNOMINMAX /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%\entry\src\main\cpp" /Fo"%OBJ%\\" ^
-  "%HERE%kana_fix.cpp" "%X64%\text.obj" "%X64%\store.obj" "%X64%\converter.obj" "%X64%\style.obj" "%X64%\engine.obj" "%X64%\engine_avx2.obj" /Fe"%DIST%\shunti_kana_fix.exe" ^
+  "%HERE%kana_fix.cpp" "%X64%\text.obj" "%X64%\store.obj" "%X64%\converter.obj" "%X64%\style.obj" "%X64%\engine.obj" "%X64%\glide.obj" "%X64%\glide_nn.obj" "%X64%\engine_avx2.obj" /Fe"%DIST%\shunti_kana_fix.exe" ^
   /link /SUBSYSTEM:WINDOWS /guard:cf shell32.lib ole32.lib || exit /b 1
+rem resident conversion process (shunti_host.exe, 12/06): holds the engine, learning and the composers; the DLL talks to it over a named pipe
+rem (uses the x64 objects of the DLL)
+cl /nologo /O2 /MT /EHsc /std:c++17 /utf-8 /W3 /GS /guard:cf /DNOMINMAX /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS %DEFS% /I"%ROOT%\entry\src\main\cpp" /Fo"%OBJ%\\" ^
+  "%HERE%host_app.cpp" "%X64%\globals.obj" "%X64%\input_log.obj" "%X64%\composer_api.obj" "%X64%\text.obj" "%X64%\romaji.obj" "%X64%\store.obj" "%X64%\settings.obj" ^
+  "%X64%\converter.obj" "%X64%\style.obj" "%X64%\composer.obj" "%X64%\flow.obj" "%X64%\layout.obj" "%X64%\typo_alts.obj" "%X64%\datetime.obj" "%X64%\rephrase.obj" ^
+  "%X64%\engine.obj" "%X64%\glide.obj" "%X64%\glide_nn.obj" "%X64%\engine_avx2.obj" /Fe"%DIST%\shunti_host.exe" ^
+  /link /SUBSYSTEM:WINDOWS /guard:cf ole32.lib shell32.lib advapi32.lib user32.lib || exit /b 1
 rem web installer: downloads the latest Windows release from GitHub and runs install.ps1
 cl /nologo /O2 /MT /EHsc /std:c++17 /utf-8 /W3 /GS /guard:cf /DNOMINMAX /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS /Fo"%OBJ%\\" ^
   "%HERE%setup.cpp" "%HERE%strings.cpp" "%HERE%update.cpp" "%CORE%\release_info.cpp" "%CORE%\text.cpp" /Fe"%HERE%..\build\shunti-IME-setup.exe" ^
@@ -102,7 +114,7 @@ cl /nologo /O2 /MT /EHsc /std:c++17 /utf-8 /W3 /GS /guard:cf /DNOMINMAX /DUNICOD
 rem voice input: 録音してこの PC の中で認識する小さな窓 (voice_app.cpp・voice_core.h)。変換は IME と同じエンジン
 rc /nologo %DEFS% /fo "%OBJ%\voice_app.res" "%HERE%voice_app.rc" || exit /b 1
 cl /nologo /O2 /MT /EHsc /std:c++17 /utf-8 /W3 /GS /guard:cf /DNOMINMAX /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS /D_USE_MATH_DEFINES %DEFS% /I"%ROOT%\entry\src\main\cpp" /Fo"%OBJ%\\" ^
-  "%HERE%voice_app.cpp" "%HERE%strings.cpp" "%X64%\engine.obj" "%X64%\engine_avx2.obj" /Fe"%DIST%\shunti_voice.exe" ^
+  "%HERE%voice_app.cpp" "%HERE%strings.cpp" "%X64%\engine.obj" "%X64%\glide.obj" "%X64%\glide_nn.obj" "%X64%\engine_avx2.obj" /Fe"%DIST%\shunti_voice.exe" ^
   /link /SUBSYSTEM:WINDOWS /guard:cf "%OBJ%\voice_app.res" user32.lib gdi32.lib winmm.lib shell32.lib ole32.lib || exit /b 1
 rem clipboard history: 常駐してコピーを記録し、Zori-chan の右クリック・ショートカットで履歴の窓を出す (clip_app.cpp)
 rc /nologo %DEFS% /fo "%OBJ%\clip_app.res" "%HERE%clip_app.rc" || exit /b 1

@@ -244,6 +244,17 @@ the same source: appending extra kanji-spelling candidates to track B's
 `mozc_dict.json` (see `tools/mozc_data/README.md`'s "JMdict vocabulary
 augmentation" section for the mechanism and scope).
 
+## Sudachi synonym dictionary (file: `kkc_synonyms.tsv`, the Windows/Linux
+## rephrase candidates, via `tools/make_synonyms.py`) — Apache License 2.0
+
+Source: `src/main/text/synonyms.txt` of
+https://github.com/WorksApplications/SudachiDict, copyright 2017-2023 Works
+Applications Co., Ltd. License: Apache License, Version 2.0
+(http://www.apache.org/licenses/LICENSE-2.0). This project keeps only the
+noun groups of plain synonyms, drops abbreviations and alphabetic or
+misspelled forms as candidates, and rewrites the rest as one group per line.
+The proofreading table `kkc_proof.tsv` is written by this project (MIT).
+
 ## SudachiDict (kanji-spelling candidate augmentation for the "統計データ"
 ## engine only, via `tools/mozc_data/build_sudachi_augment.py`) —
 ## Apache License 2.0
@@ -400,6 +411,9 @@ SOFTWARE.
 ## SCOWL / ESDB (English word list for glide input: `glide_en.tsv`) — MIT-like
 
 http://wordlist.aspell.net/
+
+`glide_en.tsv` also includes the English words of the conversion dictionary
+(`kkc_lex.bin`), whose sources are listed in the sections above.
 
 ```
 Copyright 2000-2026 by Kevin Atkinson

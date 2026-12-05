@@ -192,10 +192,14 @@ Composer::Composer(Converter* conv, Learning* learning, UserDict* dict) : conv_(
 
 // ---------------------------------------------------------------- キー
 
-bool Composer::will_handle(const KeyEvent& ev) const {
-    if (ev.ctrl && !ev.alt && state_ == State::Convert && ev.key == Key::Delete) return true;   // 候補を消す
+bool Composer::will_handle(const KeyEvent& ev) const { return will_handle_for(int(state_), post_.empty(), ev); }
+
+// 状態だけから決める (別のプロセスの組み立てを使う PC 版の DLL が、手元に写した状態で判定する。12/06)
+bool Composer::will_handle_for(int state, bool post_empty, const KeyEvent& ev) {
+    const State st = State(state);
+    if (ev.ctrl && !ev.alt && st == State::Convert && ev.key == Key::Delete) return true;   // 候補を消す
     if (ev.ctrl || ev.alt) return false;
-    if (state_ == State::Idle) return ev.key == Key::Char || ev.key == Key::Space || (ev.key == Key::Tab && !ev.shift && !post_.empty());
+    if (st == State::Idle) return ev.key == Key::Char || ev.key == Key::Space || (ev.key == Key::Tab && !ev.shift && !post_empty);
     return true;
 }
 
@@ -757,6 +761,7 @@ bool Composer::press_convert(const KeyEvent& ev) {
 
 u16 Composer::sugg_note(const u16& x) const {
     // 候補の右に薄い字で添える種類 (Windows・Linux。スマホの青枠の代わり。2026-10-14)
+    for (auto& pn : proof_notes_) if (pn.first == x) return pn.second;   // 校正: 理由 (二重敬語・慣用句・重言 …)
     if ((!typo_top_.empty() && x == typo_top_) || contains(sugg_typo_, x)) return u"もしかして";
     if (contains(date_cands_, x)) return u"日付";
     if (!contains(sugg_set_, x)) return u16();
@@ -860,6 +865,18 @@ bool Composer::flush_live() {
     return true;
 }
 
+// 打っている間の変換を比べるキー: 文脈 + 読み。打ちかけの子音 (A/B の b・Don't の t・Revolution の n) だけ増えたときは読みが
+// 変わらないので、打ったキー全体が英字の語に当たるときだけキーも足す (12/06)。リアルタイム変換を見せる判定も同じキーで比べる
+// (印なしで比べて、1 打前の Revolutいお + n を見せていた。12/06 ユーザーの画面)
+u16 Composer::live_key_now() const {
+    u16 key = conv_ctx() + u'\x01' + kana_;
+    if (raw_valid_ && !romaji_.pending().empty() && frozen_.empty() && conv_) {
+        const u16 k = latin_key(raw_);
+        if (k.size() >= 2 && ((dict_ && !dict_->latin_find(k).empty()) || !conv_->latin_word(k).empty())) key += u'\x02' + k;
+    }
+    return key;
+}
+
 void Composer::update_live() {
     // 打っている間の変換は、候補の窓 (live) かリアルタイム変換 (live_display) のどちらかで要る。窓とは別に選べる (ユーザー 2026-10-14)
     if (!(options.live || options.live_display) || state_ != State::Input || !conv_ || kana_.empty()) {
@@ -867,10 +884,19 @@ void Composer::update_live() {
         live_key_.clear();
         return;
     }
-    u16 key = conv_ctx() + u'\x01' + kana_;
+    u16 key = live_key_now();
     if (key == live_key_) return;
+    auto perf_t = std::chrono::steady_clock::now();
+    auto perf_mark = [&](const char* name) {   // 10ms 以上かかった段階だけ知らせる (12/06 初期ロードの調べ)
+        const auto now = std::chrono::steady_clock::now();
+        const double ms = std::chrono::duration<double, std::milli>(now - perf_t).count();
+        if (perf_hook && ms >= 10) perf_hook(name, ms);
+        perf_t = now;
+    };
     sync_user_dict();
+    perf_mark("live_userdict");
     if (!calibrated_) calibrate();
+    perf_mark("live_calibrate");
     Conversion c;
     // 前の方の固定 (live_commit) をオフにしていると、長く打つほど 1 打ごとに読み全体を変換し直して打鍵が引っかかった
     // (132 字で 1 打 0.1 秒超・ブログの方の設定)。表示用には、前の結果の語の区切りのうち末尾から keep_ 字より前の分を使い回し、
@@ -944,8 +970,10 @@ void Composer::update_live() {
         c = conv_->convert(conv_ctx(), kana_, kCandidates);
         typo_spans_ = conv_->typo_spans();
     }
+    perf_mark("live_convert");
     live_paths_ = c.paths;
     apply_learned_words(c, conv_ctx());
+    perf_mark("live_learned");
     live_words_ = c.words;
     if (options.live_commit && caret_ == kana_.size() && !alpha_run_ && live_commit(c)) {
         // 前の方を固定した: 残りは今の変換の後ろをそのまま見せる。前は残りを変換し直していて、固定する打鍵だけ
@@ -1048,6 +1076,7 @@ void Composer::update_live() {
     sugg_set_.clear();
     sugg_typo_.clear();
     date_cands_.clear();
+    proof_notes_.clear();
     size_t at = 2;
     for (size_t si = 0; si < live_sugg_.size(); si++) {
         const u16& s = live_sugg_[si];
@@ -1057,6 +1086,16 @@ void Composer::update_live() {
         cands.insert(cands.begin() + long(at), s);
         at += 2;
         sugg_set_.push_back(s);
+    }
+    // 校正 (2026-11-28): 1 位の文に二重敬語・慣用句の誤り・重言があれば、直した文を 1 位の直後に。1 位は変えない・選んでも学習しない
+    if (proof_ && options.proofread && !cands.empty()) {
+        size_t pat = 1;
+        for (auto& f : proof_->check(cands[0])) {
+            if (contains(cands, f.text)) continue;
+            cands.insert(cands.begin() + long(std::min(pat++, cands.size())), f.text);
+            proof_notes_.push_back({f.text, f.reason});
+            sugg_set_.push_back(f.text);
+        }
     }
     add_datetime(kana_, cands);   // 日付・時刻の候補は最後の方に (きょう→今日 は 1 位のまま)
     // ユーザー辞書の英字の語: 打ったキー (小文字・空白なし) が綴りと同じなら 2 番目に (sakura → さくら・Sakura。2026-10-23)。
@@ -1069,7 +1108,24 @@ void Composer::update_live() {
         // 全部小文字 (same)・頭だけ大文字 (Radon)・全部大文字 (ZETTON・AKASHI) は日本語の読みとぶつかって誤爆した (camel)
         if (hit.empty() && k.size() >= 2 && conv_) {
             u16 w = conv_->latin_word(k);
-            if (camel(w)) hit = w;
+            // 記号を含む語 (Node.js・C++・user_id。12/06) も。打ったキーに記号があるので日本語の読みとはぶつからない
+            if (camel(w) || w.find_first_of(u"/*@:;,\\_|!\"#$%&'.-+・･") != u16::npos) hit = w;
+            // 大文字を混ぜて打った語 (Revolution・GitHub) は、辞書にある英単語なら打った大文字小文字のまま 2 番目に (12/06 ユーザー
+            // 「大文字小文字の情報は引き継ぐようにして」)。大文字を打つのは英語のつもりの印なので、日本語の読みとはぶつからない
+            if (!w.empty() && std::any_of(raw_.begin(), raw_.end(), [](char16_t c) { return c >= u'A' && c <= u'Z'; }) &&
+                std::any_of(raw_.begin(), raw_.end(), [](char16_t c) { return c >= u'a' && c <= u'z'; })) {
+                // 辞書の書き方 (中点・空白はそのまま) に、打ったキーの大文字小文字だけを写す (T/M/Revolution → T・M・Revolution)
+                u16 typed, keys;
+                for (char16_t c : raw_) if (c != u' ') keys += c;
+                size_t ki = 0;
+                for (char16_t c : w) {
+                    if (c == u' ') { typed += c; continue; }
+                    const char16_t kc = ki < keys.size() ? keys[ki++] : c;
+                    const bool letter = (c >= u'a' && c <= u'z') || (c >= u'A' && c <= u'Z');
+                    typed += letter && ((kc >= u'a' && kc <= u'z') || (kc >= u'A' && kc <= u'Z')) ? kc : c;
+                }
+                hit = typed;
+            }
         }
         if (!hit.empty() && !contains(cands, hit)) cands.insert(cands.begin() + long(std::min<size_t>(1, cands.size())), hit);
     }
@@ -1294,12 +1350,25 @@ void Composer::prime_keys(const u16& reading) {
     // 拡張ローマ字 (AZIK) では l・x をふつうに使い (kl = こん・xa = しゃ)、打ったキーも英字の綴りとは別物なので、
     // 読みに英字が残ったときだけ渡す
     const bool ext = romaji_.extended();
-    if (std::none_of(reading.begin(), reading.end(), [](char16_t ch) { return ch < 0x80 && ((ch | 0x20) >= u'a' && (ch | 0x20) <= u'z'); }) &&
+    // 末尾が打ちかけ (revolution の n・airpods の ds) で、打ったキー全体が英単語に当たるときも渡す。打ちかけは英字なので、
+    // 読みに英字が残っているのと同じ (12/06 ユーザー「末尾のnとかも英単語に判定するようにしよう」)
+    const bool pend_word = live_key_now().find(u'\x02') != u16::npos;
+    if (!pend_word && std::none_of(reading.begin(), reading.end(), [](char16_t ch) { return ch < 0x80 && ((ch | 0x20) >= u'a' && (ch | 0x20) <= u'z'); }) &&
         (ext || (!has_latin_word(raw_) && raw_.find_first_of(u"lx") == u16::npos)))
         return;
     u16 sim;
     std::vector<int32_t> span;
     simulate_raw(sim, span);
+    // simulate_raw は打ちかけ (Revolution の最後の n) も字にするので、その分を外して比べる。外した分のキーは読みの後ろの余りとして渡し、
+    // エンジンが読みの最後の区間に含めて英字のエッジを作る (12/06 ユーザー「えゔぉぅちおn という日本語は存在しえないので、1番に出てほしい」)
+    {
+        Romaji rest = romaji_;
+        const u16 pend = rest.flush();
+        if (!pend.empty() && sim.size() >= pend.size() && sim.compare(sim.size() - pend.size(), pend.size(), pend) == 0) {
+            sim.resize(sim.size() - pend.size());
+            span.resize(sim.size());
+        }
+    }
     if (sim.size() < reading.size() || sim.compare(sim.size() - reading.size(), reading.size(), reading) != 0) return;
     const size_t off = sim.size() - reading.size();
     const int ks = off == 0 ? 0 : span[off - 1];
@@ -1415,12 +1484,30 @@ void Composer::simulate_raw(u16& sim, std::vector<int32_t>& span) const {
     int k = 0;
     auto emit = [&](const u16& out, int end) { for (char16_t ch : out) { sim.push_back(ch); span.push_back(end); } };
     for (char16_t key : raw_) {
+        // 大文字は type_char と同じくその字だけ英字のまま (Revolution → Rえゔぉ…)。ローマ字として読むと読みと合わず、
+        // キーの並びを渡せなかった (12/06 ユーザー「大文字の後を英語にする設定をオフにしていると evolution だけが IME に渡されて」)
+        if (is_upper(key) && !options.caps_alpha) {
+            emit(rom.flush(), k);
+            k++;
+            emit(u16(1, key), k);
+            continue;
+        }
         const char16_t lk = key >= u'A' && key <= u'Z' ? char16_t(key + 32) : key;
         const bool romaji_key = (lk >= u'a' && lk <= u'z') || lk == u'-' || lk == u'\'' || rom.is_prefix(u16(1, lk));   // ; : は AZIK の綴り
         if (!romaji_key) {
             emit(rom.flush(), k);
             k++;
-            emit(u16(1, key), k);
+            // 記号は type_char と同じ字にする (_ → ＿・. → 。・# → ＃)。打ったままの字だと読みと合わず、キーの並びを渡せなかった
+            // (user_id が英字の語に当たらなかった。12/06)。数字の後の記号 (3.14) と半角にした記号は打ったまま
+            const char16_t prev = sim.empty() ? 0 : sim.back();
+            u16 o(1, key);
+            if (key > 0x20 && key < 0x7F && !is_digit(key) && !(is_digit(prev) && u16(u"-,.:/").find(key) != u16::npos) &&
+                options.half_symbols.find(key) == u16::npos) {
+                if (key == u',') o = options.punct == 1 || options.punct == 3 ? u"，" : u"、";
+                else if (key == u'.') o = options.punct == 1 || options.punct == 2 ? u"．" : u"。";
+                else if (!is_lower(key) && !is_upper(key)) o = u16(1, japanese_symbol(key));
+            } else if (is_digit(key) && options.digits_fullwidth) o = u16(1, char16_t(key + 0xFEE0));
+            emit(o, k);
             continue;
         }
         k++;
@@ -1548,7 +1635,7 @@ void Composer::convert_all() {
     // (ユーザー 2026-10-16「space は伝統的な挙動で、そのうえで色んな機能を」): 文全体の候補はその一覧 (学習の並べ替え・
     // ユーザー辞書・挨拶・括弧・提案) から予測 (読みより長い語) を除いたもの。文全体で選び直したことがあるなどで一覧の 1 位が
     // AI の 1 位と違うときは、その文を 1 つの文節で出す (文節に分けた形だとその 1 位を作れない)
-    if (!live_cands_.empty() && live_key_ == conv_ctx() + u'\x01' + kana_) {
+    if (!live_cands_.empty() && live_key_ == live_key_now()) {
         std::vector<u16> live;
         for (auto& x : live_cands_)
             if (!contains(live_pred_, x)) live.push_back(x);
@@ -1659,6 +1746,22 @@ void Composer::load_cands(size_t i) {
     list.insert(list.begin(), s.surface);
     push_unique(list, s.reading);
     push_unique(list, to_katakana(s.reading));
+    // 言い換え (2026-11-28): 自立語を類義語に替え、付属語はそのまま (宛先に → 送り先に)。2 ページ目の頭に (1 ページ目の候補には混ぜない。
+    // 最後に置くと同音の語の後ろの 4 ページ目になって見えなかった)。選んでも学習しない
+    s.rephr.clear();
+    if (syn_ && options.rephrase) {
+        u16 hs = s.surface;
+        const size_t ts = s.tail_s.size();
+        if (ts && (hs.size() <= ts || hs.compare(hs.size() - ts, ts, s.tail_s) != 0)) hs.clear();   // 付属語の形が変わった (選び直した) ときは出さない
+        else hs.resize(hs.size() - ts);
+        if (!hs.empty() && !(hs.size() == 1 && is_reading_char(hs[0])))
+            for (auto& w : syn_->lookup(hs, 8)) {
+                u16 x = w + s.tail_s;
+                if (contains(list, x)) continue;
+                s.rephr.push_back(x);
+            }
+        if (!s.rephr.empty()) list.insert(list.begin() + long(std::min(list.size(), size_t(PAGE))), s.rephr.begin(), s.rephr.end());
+    }
     // 候補の木: 木に出ている表記 (1 位と強い別の候補) と、二股の頭なら別の区切りの文を、強い順に先頭に寄せる。
     // 窓は最初はこれだけを出し、その下で ↓ を押すと残りの候補を出す (tree_k = 先頭の木の候補の数。0 = 木に無い文節)
     s.tree_k = 0;
@@ -1894,7 +1997,7 @@ void Composer::commit_all() {
         segs.push_back(s.surface);
         if (s.changed) {
             changed++;
-            if (learning_ && !quiet() && !contains(sugg_set_, s.surface) && !is_completion(s.reading, s.surface)) new_learn_.push_back(learning_->record(s.reading, s.surface, 2, left, lid));
+            if (learning_ && !quiet() && !contains(sugg_set_, s.surface) && !contains(s.rephr, s.surface) && !is_completion(s.reading, s.surface)) new_learn_.push_back(learning_->record(s.reading, s.surface, 2, left, lid));
             if (flow && !quiet() && contains(sugg_set_, s.surface)) flow->record_suggest(s.surface);
             log({"bseg", s.reading, s.surface, u16(), s.cands, s.sel});
         } else {
@@ -2136,7 +2239,7 @@ void Composer::cancel() {
 // (読みの途中にカーソルを動かして直しているときは、かなで見せる)
 bool Composer::live_shown() const {
     return (options.live_display || options.space_literal) && state_ == State::Input && !kana_.empty() && caret_ == kana_.size() &&
-           !alpha_run_ && !live_top_.empty() && live_key_ == conv_ctx() + u'\x01' + kana_;
+           !alpha_run_ && !live_top_.empty() && live_key_ == live_key_now();
 }
 
 // 変換を待っている間: 前に変換した所はそのまま見せ、後ろに打った字だけを足す (全部かなに戻すとかえってチラつく)
@@ -2154,7 +2257,19 @@ void Composer::rebuild_view() {
         const int f = int(fz.size());
         if (f) v.spans.push_back({0, f, SpanKind::Converted});
         if (live_shown()) {   // ライブ変換: 変換した文 + 打ちかけのローマ字
-            v.text = fz + (options.space_literal ? settle_spaces(live_top_) : live_top_) + p;
+            // 打ちかけのキーまで英単語の綴りにした変換 (Revolution の n) なら、打ちかけを後ろに重ねない
+            u16 pv = p;
+            if (!p.empty() && live_key_.find(u'\x02') != u16::npos && live_top_.size() >= p.size()) {
+                bool same = true;
+                for (size_t q = 0; q < p.size(); q++) {
+                    char16_t x = live_top_[live_top_.size() - p.size() + q], y = p[q];
+                    if (x >= u'A' && x <= u'Z') x = char16_t(x + 32);
+                    if (y >= u'A' && y <= u'Z') y = char16_t(y + 32);
+                    if (x != y) same = false;
+                }
+                if (same) pv.clear();
+            }
+            v.text = fz + (options.space_literal ? settle_spaces(live_top_) : live_top_) + pv;
             v.caret = int(v.text.size());
             if (!live_top_.empty()) {
                 // 打ち間違いを直して 1 位にしたときは、直した所 (打ったままの変換 = 次の候補と違う所) を別の印で見せる
@@ -2209,7 +2324,9 @@ void Composer::rebuild_view() {
         if (cand_open_) {
             v.cand_open = true;
             v.cands = segs_[focus_].cands;
-            if (segs_.size() == 1) for (auto& x : v.cands) v.cand_notes.push_back(sugg_note(x));
+            const Seg& fs = segs_[focus_];
+            if (segs_.size() == 1 || !fs.rephr.empty())
+                for (auto& x : v.cands) v.cand_notes.push_back(contains(fs.rephr, x) ? u16(u"言い換え") : segs_.size() == 1 ? sugg_note(x) : u16());
             v.cand_sel = segs_[focus_].sel;
             v.cand_short = segs_[focus_].tree_k;
             v.cand_scores = segs_[focus_].scores;

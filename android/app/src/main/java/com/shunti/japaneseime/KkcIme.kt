@@ -64,6 +64,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host {
     private var qwerty: QwertyKeyboardView? = null
     private var godan: GodanKeyboardView? = null
     private var palette: PaletteView? = null
+    private var lastSub: InputHandler.SubMode? = null
     private var menu: MenuView? = null
     private var root: FrameLayout? = null
     private var block: LinearLayout? = null   // 候補の帯 + キーボード (片手・フローティングで動かす塊)
@@ -467,6 +468,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host {
     /** 入力欄の未確定の範囲が変わった (アプリの送信ボタンで欄が空になったときなど) */
     override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        input.onHostCursor(newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         input.onFieldComposing(candidatesStart, candidatesEnd)
         input.onHostSelection(newSelStart, newSelEnd)
     }
@@ -744,6 +746,9 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host {
     override fun render() {
         val b = bar ?: return
         val sub = input.subMode
+        // 記号の一覧を開いた時だけ「最近使った記号」の並びを決め直す (HarmonyOS 版 SymbolView.aboutToAppear と同じ)
+        if (sub == InputHandler.SubMode.SYMBOL && lastSub != InputHandler.SubMode.SYMBOL) recent.snapshot()
+        lastSub = sub
         val layout = if (input.inputMode == InputHandler.InputMode.HIRAGANA) settings.kanaLayout else settings.alphaLayout
         val shown: View? = when (sub) {
             InputHandler.SubMode.MENU -> menu

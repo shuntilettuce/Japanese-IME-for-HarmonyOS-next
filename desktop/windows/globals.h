@@ -7,6 +7,7 @@
 
 #include "../core/converter.h"
 #include "../core/flow.h"
+#include "../core/rephrase.h"
 #include "../core/settings.h"
 #include "../core/store.h"
 
@@ -49,10 +50,18 @@ struct Core {
     SettingsFile settings;   // 設定画面が書く settings.json (入力を始めるたびに読み直す)
     SentenceFlow flow;       // 文の流れの予測 (flow.tsv)
     StyleLog style;          // M5: 書き方の記録 (style.json)
+    Synonyms synonyms;       // 言い換えの表 (kkc_synonyms.tsv)
+    Proofreader proof;       // 校正の表 (kkc_proof.tsv)
     Core();
     // 変換モデルを設定の値 (light・standard・high) のものにする。今と同じなら何もしない。
     // ファイルが無ければ standard (kkc_model.bin) を使う。前のモデルはメモリから外す
     void use_model(const std::string& name, const std::string& dict = "standard");
+    // 設定のうち変換エンジンに効くもの (モデル・辞書・英字・打ち間違いの直し・AI学習) を反映する。変わらなければ何もしない
+    void apply(const Settings& s);
+    // 打つ速さの計測 (Composer::calibrate) の結果を、モデルごとに %LOCALAPPDATA%\shunti IME\cache に残して使い回す。
+    // 計測は 36 字を 3 回変換するので、アプリを開いて最初の 1 打が 0.4 秒かかっていた (12/06 ユーザー「初期ロードが遅い」)
+    size_t cached_keep();
+    void save_keep(size_t n);
 
 private:
     std::filesystem::path dir_;
@@ -65,6 +74,13 @@ private:
     std::string lex_file_;   // 今の辞書のファイル名 (クリーン版は別の辞書)
 };
 Core& core();
+
+// 設定 (settings.json) だけ。アプリの中の DLL は常駐のプロセスに変換を頼むので、Core (辞書とモデル) を開かずに設定を読む
+SettingsFile& user_settings();
+
+// このプロセスがストア形式のアプリ (パッケージ) の中か。中なら AppData への書き込みは Windows がアプリ専用の写しにリダイレクトする
+// (ファイルシステムの仮想化)。そこでは学習・索引・AI学習を書かない
+bool in_package();
 
 // クリップボードの履歴 (shunti_clip.exe)。open = 今の入力欄に貼るための窓を出す。
 // start_listener = 常駐していなければ記録のために起動する (IME が使われ始めたとき。設定で切っていれば呼ばない)

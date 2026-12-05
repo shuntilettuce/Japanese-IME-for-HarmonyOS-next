@@ -260,8 +260,22 @@ inline int load_hear(const char* path) {
     char line[256];
     auto id = [](const char* s) { if (!strcmp(s, "V")) return HV; if (!strcmp(s, "N")) return HN; if (!strcmp(s, "cl")) return HCL; return ph(s); };
     while (fgets(line, sizeof line, f)) {
+        // sscanf は使わない: glibc 2.38 の __isoc23_sscanf を要求して Linux 版の動く範囲が狭まる (12/06)
         char t[8], a[8], b[8]; double w;
-        if (sscanf(line, "%7s %7s %7s %lf", t, a, b, &w) != 4) continue;
+        char* fld[4]; int nf = 0;
+        for (char* q = line; *q && nf < 4;) {
+            while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') *q++ = 0;
+            if (!*q) break;
+            fld[nf++] = q;
+            while (*q && *q != ' ' && *q != '\t' && *q != '\r' && *q != '\n') q++;
+        }
+        if (nf != 4) continue;
+        for (char* q = fld[3]; *q; q++) if (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') { *q = 0; break; }
+        if (strlen(fld[0]) > 7 || strlen(fld[1]) > 7 || strlen(fld[2]) > 7) continue;
+        strcpy(t, fld[0]); strcpy(a, fld[1]); strcpy(b, fld[2]);
+        char* e = nullptr;
+        w = strtod(fld[3], &e);
+        if (e == fld[3]) continue;
         HearOp o{-1, -1, -1, w};
         if (!strcmp(t, "CS")) o.t = 0; else if (!strcmp(t, "VS")) o.t = 1; else if (!strcmp(t, "DEL")) o.t = 2; else if (!strcmp(t, "INS")) o.t = 3;
         if (o.t < 0) continue;
@@ -275,9 +289,94 @@ inline int load_hear(const char* path) {
     return int(h.ops.size());
 }
 
-// 音素のラティスに足すエッジ: 聞き間違いの直しと、母音の繰り返しを ー と書いた形。拍の途中で切れるエッジは除く
-inline void extra_edges(const Lex& NL, const ustr& K, std::vector<Edge>& E) {
+// ---- 極太の迷い (12/01、学習の kkcnative2_ph.cpp の alt_edges と同じ作り) ----
+// 音響モデルがその場所で迷った音素 (2〜4 位・抜けたかもしれない音素・余分かもしれない音素) で聞いた列を直し、直した列から引いた語を
+// 直すエッジ (K_TYPO) としてラティスに足す。1 語に直す所は k まで
+struct AltEdit { int t; int pi; uint8_t ph; float cost; };   // t: 0 置き換え・1 消す (余分)・2 pi の前に足す (抜け)
+struct AltSet {
+    std::vector<AltEdit> edits;   // P の位置
+    std::vector<uint8_t> P;       // その例の音素 (p2k に渡したもの)
+    int k = 2, span = 4, cap = 20000;
+    double lam = 0, mx = 99;      // 直しのコスト (ln の比の和) に掛けて語のコストに足す値・和の上限
+};
+
+inline void alt_edges(const Lex& NL, const ustr& K, const AltSet& S, std::vector<Edge>& E) {
+    const std::vector<uint8_t>& P = S.P;
+    ustr K2; std::vector<int> st;
+    if (!p2k(P, K2, st) || K2 != K) return;
+    Hear& h = H();
+    const std::vector<ustr> M = moras(K);
+    const int nm = int(M.size());
+    std::vector<int> off(size_t(nm) + 1, 0), mb;   // mb[m] = 拍 m の最初の音素の位置
+    for (int i = 0; i < nm; i++) off[size_t(i + 1)] = off[size_t(i)] + int(M[size_t(i)].size());
+    for (int i = 0; i < nm; i++) mb.push_back(st[size_t(off[size_t(i)])]);
+    mb.push_back(int(P.size()));
+    auto mora_at = [&](int pi) { int m = int(std::upper_bound(mb.begin(), mb.end(), pi) - mb.begin()) - 1; return std::max(0, std::min(nm - 1, m)); };
+    std::vector<AltEdit> A;
+    std::vector<int> am;
+    for (auto& e : S.edits) if (e.cost <= S.mx && e.pi >= 0 && e.pi <= int(P.size()) && !(e.t != 2 && e.pi == int(P.size()))) A.push_back(e);
+    std::sort(A.begin(), A.end(), [](const AltEdit& x, const AltEdit& y) { return x.pi != y.pi ? x.pi < y.pi : x.t < y.t; });
+    for (auto& e : A) am.push_back(e.t == 2 && e.pi == int(P.size()) ? nm - 1 : mora_at(e.pi));
+    std::set<std::tuple<int, int, ustr>> seen;
+    for (auto& e : E) seen.insert({e.s, e.e, e.surf});
+    long tried = 0;
+    std::vector<int> pick;
+    std::vector<uint8_t> loc;
+    std::function<void(int, double)> rec = [&](int from, double cost) {
+        if (!pick.empty()) {
+            if (++tried > S.cap) return;
+            const int mlo = am[size_t(pick.front())], mhi = am[size_t(pick.back())];
+            const int L0 = std::max(0, mlo - 2 * h.win), L1 = std::min(nm, mhi + 2 * h.win + 1);
+            loc.clear();
+            size_t k = 0;
+            for (int pi = mb[size_t(L0)]; pi <= mb[size_t(L1)]; pi++) {
+                bool del = false, sub = false;
+                for (; k < pick.size() && A[size_t(pick[k])].pi == pi; k++) {
+                    const AltEdit& e = A[size_t(pick[k])];
+                    if (e.t == 2) loc.push_back(e.ph);
+                    else if (e.t == 1) del = true;
+                    else { loc.push_back(e.ph); sub = true; }
+                }
+                if (pi < mb[size_t(L1)] && !del && !sub) loc.push_back(P[size_t(pi)]);
+            }
+            ustr VK; std::vector<int> vst;
+            if (!loc.empty() && p2k(loc, VK, vst)) {
+                const std::vector<ustr> V = moras(VK);
+                const int W = L1 - L0, ca = mlo - L0;
+                int suf = 0;   // 後ろの同じ拍の数 (直した所より前には入らない)
+                while (suf < int(V.size()) - ca && suf < W - ca && V[V.size() - 1 - size_t(suf)] == M[size_t(L1 - 1 - suf)]) suf++;
+                const int cb = int(V.size()) - suf, d = int(V.size()) - W;
+                bool same = int(V.size()) == W;
+                for (int i = 0; same && i < W; i++) same = V[size_t(i)] == M[size_t(L0 + i)];
+                if (!same && cb >= ca) {
+                    const int keep = h.cost;
+                    h.cost = keep + int(std::lround(S.lam * cost));
+                    lookup_variant(NL, V, ca, std::max(cb, ca), d, L0, nm, off, seen, E);
+                    h.cost = keep;
+                }
+            }
+        }
+        if (int(pick.size()) >= S.k) return;
+        for (int j = from; j < int(A.size()); j++) {
+            if (!pick.empty()) {
+                const AltEdit& last = A[size_t(pick.back())];
+                if (am[size_t(j)] - am[size_t(pick.front())] > S.span) break;
+                if (A[size_t(j)].pi == last.pi && (A[size_t(j)].t != 2 || last.t == 2)) continue;   // 同じ音素に 2 つの直し
+            }
+            if (cost + A[size_t(j)].cost > S.mx) continue;
+            pick.push_back(j);
+            rec(j + 1, cost + A[size_t(j)].cost);
+            pick.pop_back();
+            if (tried > S.cap) return;
+        }
+    };
+    rec(0, 0.0);
+}
+
+// 音素のラティスに足すエッジ: 聞き間違いの直し・極太の直し (alt があれば) と、母音の繰り返しを ー と書いた形。拍の途中で切れるエッジは除く
+inline void extra_edges(const Lex& NL, const ustr& K, std::vector<Edge>& E, const AltSet* alt = nullptr) {
     if (!H().ops.empty()) hear_edges(NL, K, E);
+    if (alt && !alt->edits.empty()) alt_edges(NL, K, *alt, E);
     auto mid = [&](int p) { if (p <= 0 || p >= int(K.size())) return false; return is_small(K[size_t(p)]); };
     E.erase(std::remove_if(E.begin(), E.end(), [&](const Edge& e) { return mid(e.s) || mid(e.e); }), E.end());
     auto rep = [&](size_t i) {

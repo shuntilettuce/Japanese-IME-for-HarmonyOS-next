@@ -193,6 +193,8 @@ class InputHandler(
         }
     }
 
+    enum class Variant { HANDAKU, SMALL }
+
     // ---------------------------------------------------------------- 入力欄の変化
     private var fieldComposing = false      // 入力欄が最後に知らせた未確定の範囲があるか
     private var fieldHadComposing = false   // 入力中に未確定の範囲を知らせてきた (知らせない入力欄では何もしないため)
@@ -301,7 +303,7 @@ class InputHandler(
         alphaRun = false
         inputState = InputState.COMPOSING
         conversionEnd = 0
-        updateCandidates()
+        afterTyped()
     }
 
     /** 入力を始めるとき: 文脈 (カーソルの左) を読み、確定の後の帯を消す */
@@ -332,7 +334,7 @@ class InputHandler(
             composingText += romaji.flushPending() + key   // 打ちかけのローマ字は英字の前に
             inputState = InputState.COMPOSING
             conversionEnd = 0
-            updateCandidates()
+            afterTyped()
             return
         }
         if (inputState == InputState.SELECTING || inputState == InputState.BUNSETSU) commitTopCandidate()
@@ -344,7 +346,7 @@ class InputHandler(
             alphaRun = true
             inputState = InputState.COMPOSING
             conversionEnd = 0
-            updateCandidates()
+            afterTyped()
             return
         }
         alphaRun = false
@@ -372,7 +374,7 @@ class InputHandler(
         composingText += r.committed
         inputState = if (composingText.isNotEmpty() || r.pending.isNotEmpty()) InputState.COMPOSING else InputState.IDLE
         conversionEnd = 0
-        updateCandidates()
+        afterTyped()
     }
 
     /** 打ちかけのローマ字を読みに足す (語末の n は ん) */
@@ -393,8 +395,23 @@ class InputHandler(
         updateCandidates()
     }
 
+    /**
+     * 小゛゜ キーのフリック: 上 (゜) は半濁点、下 (小) は小さい字に、その場でする (ユーザー 2026-11-26「フリックで半濁点が打てない」。
+     * 前はどの向きも切り替えを 1 つ進めるだけで、上に払っても「は」が「ば」になった)。もうその形なら元の字に戻す。その形が無い字では何もしない
+     */
+    fun handleVariantTo(kind: Variant) {
+        if (dropIfTaken()) return
+        keysValid = false
+        if (inputState != InputState.COMPOSING || composingText.isEmpty()) return
+        val last = composingText.takeLast(1)
+        val next = variantTarget(last, kind, tables.VARIANT_CYCLE) ?: return
+        composingText = composingText.dropLast(1) + next
+        updateCandidates()
+    }
+
     fun handleSpaceKey() {
         if (dropIfTaken()) return
+        flushLiveNow()
         if (inputState == InputState.BUNSETSU) {   // 今の文節の候補を順に
             if (candidates.isEmpty()) return
             selectedCandidateIndex = (selectedCandidateIndex + 1) % candidates.size
@@ -461,6 +478,7 @@ class InputHandler(
 
     fun handleEnterKey() {
         if (dropIfTaken()) return   // 「確定」のキーが、そのまま送信にならないように
+        flushLiveNow()
         when (inputState) {
             InputState.SELECTING, InputState.BUNSETSU -> commitTopCandidate()
             InputState.COMPOSING -> if (liveTop() != null && romaji.pending().isEmpty()) commitTopCandidate() else commitRaw(confirm = true)   // ライブ変換は見えている変換で確定
@@ -560,6 +578,7 @@ class InputHandler(
     /** 提案を選んだ: その文で確定する (打ったとおりの変換ではないので学習しない) */
     fun commitSuggestion(index: Int) {
         if (dropIfTaken()) return
+        if (livePending) return   // 待っている間の提案は今の読みと合わない (PC 版と同じ)
         val sg = suggestions.getOrNull(index) ?: return
         if (!privateField) settings.recordSuggestUse(sg.second)
         // 気分の絵文字・顔文字 (6) は絵文字だけが来る: いま見えている 1 位の後ろに足す
@@ -577,6 +596,10 @@ class InputHandler(
 
     fun commitCandidate(index: Int) {
         if (dropIfTaken()) return
+        if (livePending && inputState == InputState.COMPOSING) {   // 待っている間の候補は前の読みの変換: 今の読みで変換し直して、その 1 位で
+            flushLiveNow()
+            if (index != 0) return
+        }
         if (inputState == InputState.BUNSETSU) {
             pickBunsetsu(index)
             return
@@ -672,6 +695,7 @@ class InputHandler(
 
     /** touchField = false: 入力欄の字はアプリが片付けたので、こちらでは消し直さない (送った字やほかの字を消さないため) */
     private fun resetComposition(touchField: Boolean = true) {
+        livePending = false
         romaji.reset()
         rawKeys.setLength(0)
         keysValid = true
@@ -941,11 +965,14 @@ class InputHandler(
             else Brackets.PAIRS[text] ?: if (text.length == 2 && Brackets.PAIRS[text.substring(0, 1)] == text.substring(1)) "" else null
         if (close != null) {
             val pair = if (close.isEmpty()) text else text + close
+            val open = if (close.isEmpty()) text.substring(0, 1) else text
+            // 開きを入れてから閉じを「カーソルは閉じの前」で入れる。確定の直後に位置を読んで 1 字戻すと、確定の前の古い位置を
+            // 返すアプリでカーソルが開き括弧の左へ行った (ユーザー 2026-11-26「たまに開き括弧の左側にカーソルがいく」)
             ic.beginBatchEdit()
-            ic.commitText(pair, 1)
-            val at = cursor()
-            at?.let { ic.setSelection(it - 1, it - 1); pushHostOp(true, pair, it - pair.length) }
+            ic.commitText(open, 1)
+            ic.commitText(pair.substring(open.length), 0)
             ic.endBatchEdit()
+            cursor()?.let { pushHostOp(true, pair, it - open.length) }
             if (!privateField) SentenceFlow.feed(pair.substring(0, 1))
             return
         }
@@ -1031,6 +1058,19 @@ class InputHandler(
      * 入力欄のカーソルが動いた (onUpdateSelection)。アプリに頼んだ貼り付けなら、入った字を取消の記録に積む。
      * 直前の確定の遅れた通知 (位置が動いていない) は飛ばして待つ。待つのは PASTE_WAIT_MS まで (後で指で動かした分を数えない)
      */
+    /**
+     * 指で (タップ・► など) カーソルを未確定の範囲の外へ動かした。範囲を残したままだと、次の 1 字はその範囲に書かれて
+     * カーソルが前の場所へ戻る (ユーザー 2026-11-26「文末をタップしても、1 文字でも打つと元の位置に戻ってしまう」)。
+     * 範囲を外し、入力中なら見えている字のまま確定して入力を終える。自分の書き込みの後はカーソルが範囲の端にあるので、ここに来ない
+     */
+    fun onHostCursor(selStart: Int, selEnd: Int, compStart: Int, compEnd: Int) {
+        if (compStart < 0 || compEnd <= compStart) return
+        if (selStart in compStart..compEnd && selEnd in compStart..compEnd) return
+        host.ic?.finishComposingText()
+        fieldComposing = false
+        if (inputState != InputState.IDLE) dropComposing()
+    }
+
     fun onHostSelection(start: Int, end: Int) {
         val from = pasteFrom ?: return
         if (SystemClock.uptimeMillis() > pasteUntil) { pasteFrom = null; return }
@@ -1064,6 +1104,10 @@ class InputHandler(
 
     private fun moveCursor(code: Int) {
         val ic = host.ic ?: return
+        // 欄の端で矢印キーを送ると、アプリはカーソルの代わりにフォーカスを隣の部品へ動かし、欄をタップし直すまで打てなくなる
+        // (ユーザー 2026-11-26「なにも入力していない状態で左矢印を押すと、なにも入力できなくなる」)。動く先の字が無ければ送らない
+        val side = if (code == KeyEvent.KEYCODE_DPAD_LEFT) ic.getTextBeforeCursor(1, 0) else ic.getTextAfterCursor(1, 0)
+        if (side != null && side.isEmpty()) return
         // ◄► の移動も取消キーで戻せるように (続けて動かした分は 1 つ、動かす前の位置を残す)
         cursor()?.let { from -> if (hostUndoStack.lastOrNull()?.kind != 2) hostUndoStack.add(HostOp(2, "", from)) }
         ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
@@ -1131,7 +1175,37 @@ class InputHandler(
             tables.EMOJI_MAP[reading]?.contains(text) == true ||
             tables.KAOMOJI_MAP[reading]?.contains(text) == true
 
+    // ---------------------------------------------------------------- ライブ変換の遅延 (PC 版 live_wait と同じ。2026-12-06)
+    // 字を打っている間は変換を待ち、打つ手が LIVE_WAIT_MS 止まってから変換する。待っている間は、前の変換に後から打ったかなを
+    // つないで見せる。消す・動かすなどのキーでは、今までどおりその場で変換する (updateCandidates が待ちを取り消す)
+    private var livePending = false
+    private var liveGen = 0
+
+    private fun afterTyped() {
+        if (!(settings.liveDisplay && settings.liveWait) || inputState != InputState.COMPOSING || composingText.isEmpty()) {
+            updateCandidates()
+            return
+        }
+        livePending = true
+        candidates = host.ai?.provisional(conversionTarget()) ?: emptyList()
+        suggestions = emptyList()
+        showComposing()
+        host.render()
+        val g = ++liveGen
+        host.postDelayed(LIVE_WAIT_MS) {
+            if (g == liveGen && livePending) updateCandidates()
+        }
+    }
+
+    /** 待っている変換を今すぐ行う (確定・変換・候補を押したとき) */
+    private fun flushLiveNow() {
+        if (!livePending) return
+        host.ai?.prime(ctx, conversionTarget())
+        updateCandidates()
+    }
+
     fun updateCandidates() {
+        livePending = false
         if (inputState == InputState.BUNSETSU) return   // 文節の候補は文節ごとに出す (裏の変換の結果が届いても上書きしない)
         if (composingText.isEmpty()) {
             candidates = emptyList()
@@ -1302,6 +1376,7 @@ class InputHandler(
 
     companion object {
         private const val UNDO_MERGE_MS = 1500L
+        private const val LIVE_WAIT_MS = 200L     // ライブ変換の遅延: 打つ手がこれだけ止まったら変換する (PC 版と同じ)
         private const val PASTE_WAIT_MS = 1500L   // アプリに頼んだ貼り付けの字が入るのを待つ長さ
         private const val FIELD_CHECK_MS = 150L   // 未確定の範囲が消えた通知を信じるまでの時間
         private const val RESTART_RETRY_MS = 80L  // 入力のやり直しの後、欄を読み直すまでの時間
@@ -1354,4 +1429,20 @@ class InputHandler(
             return EMAIL_DOMAINS.filter { it.startsWith(typed) && it != typed }.take(5).map { "${m.groupValues[1]}@$it" }
         }
     }
+}
+
+private const val HANDAKU_CHARS = "ぱぴぷぺぽパピプペポ"
+private const val SMALL_CHARS = "ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ"
+
+private fun isPlainKana(c: String) = c !in HANDAKU_CHARS && c !in SMALL_CHARS &&
+    !java.text.Normalizer.normalize(c, java.text.Normalizer.Form.NFD).contains('\u3099')
+
+/** 切り替えの輪 (VARIANT_CYCLE) から、c の半濁点・小さい字を探す。もうその形なら輪の中の元の字。無ければ null */
+internal fun variantTarget(c: String, kind: InputHandler.Variant, cycle: Map<String, String>): String? {
+    val ring = ArrayList<String>().apply { add(c) }
+    var x = cycle[c] ?: return null
+    while (x != c && ring.size < 8) { ring.add(x); x = cycle[x] ?: break }
+    val set = if (kind == InputHandler.Variant.HANDAKU) HANDAKU_CHARS else SMALL_CHARS
+    val target = ring.firstOrNull { it in set } ?: return null
+    return if (c != target) target else ring.firstOrNull { isPlainKana(it) }
 }

@@ -151,6 +151,9 @@ Core::Core() : learning(user_dir() / "learned.json"), dict(user_dir() / "userdic
     dir_ = data_dir();
     if (dir_.empty()) return;
     lex_ = map_file(dir_ / "kkc_lex.bin", lex_size_);
+    std::string t;   // 言い換えと校正の表 (辞書と同じフォルダ。無ければ使わない)
+    if (read_file(dir_ / "kkc_synonyms.tsv", t)) synonyms.load(t);
+    if (read_file(dir_ / "kkc_proof.tsv", t)) proof.load(t);
 }
 
 void Core::use_model(const std::string& name) {
@@ -185,6 +188,7 @@ ShuntiState::ShuntiState(ShuntiEngine* engine, fcitx::InputContext* ic)
       composer_(engine->core().conv.ok() ? &engine->core().conv : nullptr, &engine->core().learning, &engine->core().dict) {
     composer_.flow = &engine->core().flow;
     composer_.set_style_log(&engine->core().style);
+    composer_.set_rephrase(&engine->core().synonyms, &engine->core().proof);
     // 変換の文脈 = 入力欄のカーソルの左 (アプリが教えてくれるときだけ。教えてくれなければこれまでに確定した文を使う)
     composer_.set_context_provider([this]() -> u16 {
         if (!ic_->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText)) return {};

@@ -219,23 +219,46 @@ class PaletteView(
     }
 }
 
-/** 最近使った記号 (HarmonyOS 版 recordSymbolUse)。使った順に前へ、24 個まで。まだ無ければ既定の並び */
+/**
+ * 最近使った記号 (HarmonyOS 版 recordSymbolUse・refreshFrequentSymbols)。使った回数の多い順に 24 個、まだ無ければ既定の並び。
+ * 並びは記号の一覧を開いた時に決めて (snapshot)、開いている間は使っても並び替えない。押す前にキーが指の下から動かないように
+ */
 class RecentSymbols(private val prefs: android.content.SharedPreferences, private val defaults: List<String>) {
-    private val items = ArrayList(prefs.getString("recentSymbols", null)?.split('\u0001')?.filter { it.isNotEmpty() } ?: emptyList())
+    private val freq = LinkedHashMap<String, Int>()
+    private var shown: List<String> = emptyList()
     private var dirty = false
 
-    fun list(): List<String> = if (items.isEmpty()) defaults else items
+    init {
+        val saved = prefs.getString("symbolFreq", null)
+        if (saved != null) {
+            for (e in saved.split('\u0001')) {
+                val k = e.lastIndexOf('\u0002')
+                if (k > 0) e.substring(k + 1).toIntOrNull()?.let { freq[e.substring(0, k)] = it }
+            }
+        } else {
+            // 前の版 (使った順) の並びを引き継ぐ: 前ほど回数を多くして、最初の並びを同じにする
+            val old = prefs.getString("recentSymbols", null)?.split('\u0001')?.filter { it.isNotEmpty() } ?: emptyList()
+            for ((j, sym) in old.withIndex()) freq[sym] = old.size - j
+            if (old.isNotEmpty()) dirty = true
+        }
+        snapshot()
+    }
+
+    fun list(): List<String> = if (shown.isEmpty()) defaults else shown
+
+    /** 記号の一覧を開いた時に呼ぶ。回数の多い順に並べ直す (同じ回数なら先に使った方が前) */
+    fun snapshot() {
+        shown = freq.entries.sortedByDescending { it.value }.take(24).map { it.key }
+    }
 
     fun use(s: String) {
-        items.remove(s)
-        items.add(0, s)
-        while (items.size > 24) items.removeAt(items.size - 1)
+        freq[s] = (freq[s] ?: 0) + 1
         dirty = true
     }
 
     fun save() {
         if (!dirty) return
         dirty = false
-        prefs.edit().putString("recentSymbols", items.joinToString("\u0001")).apply()
+        prefs.edit().putString("symbolFreq", freq.entries.joinToString("\u0001") { "${it.key}\u0002${it.value}" }).apply()
     }
 }

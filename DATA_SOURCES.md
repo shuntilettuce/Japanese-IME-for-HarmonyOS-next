@@ -137,6 +137,17 @@
 
 ---
 
+## 8b. Sudachi 同義語辞書（Works Applications Co., Ltd.）
+
+- **ライセンス**: Apache License 2.0
+- **利用内容**: Windows・Linux 版の言い換えの候補 (`kkc_synonyms.tsv`)。SudachiDict の
+  `src/main/text/synonyms.txt` から、`tools/make_synonyms.py` が体言の同義の語だけを
+  グループごとに 1 行にまとめる。略語・略称とアルファベット表記・誤表記は候補に出さない。
+- **帰属表示**: `THIRD_PARTY_NOTICES.md`、本ファイル。
+- **校正の表** (`kkc_proof.tsv`): 本プロジェクトで作成 (MIT)。
+
+---
+
 ## 9. AI変換（shuntelligence / shuntorge）
 
 AI変換（設定 → 変換エンジン → AI変換）のモデル **shuntelligence**（`kkc_model.bin`）と辞書 **shuntorge**
@@ -175,8 +186,8 @@ Transformer（標準 S9 約640万・正確 M5 約1580万・軽量 XS6 と PureXS
 | 手入れ済みの語 | shunti IME 独自辞書のネット語・バス行き先等の節（SudachiDict の読みと一致したもの） | MIT |
 | 地名 | shunti IME 地名パック（日本郵便 郵便番号データの町域名と照合） | MIT |
 | ネットの読み・技術用語・【速報】等の定型 | 本プロジェクトで作成（定型の読みは SudachiDict） | MIT / SudachiDict（Apache 2.0） |
-| 文章から拾った名詞 | 上記の教材に30回以上出て mozc に無い名詞（読みは SudachiDict） | MIT / SudachiDict（Apache 2.0） |
-| 英字の語の読み（Win・GitHub・Excel など） | mecab-ipadic-NEologd（`mecab-user-dict-seed.20200910`。はてなキーワード一覧ファイルほかの表記と読み）。FineWeb-2 に30回以上出る英字の名詞のみ。英字を先に出すかは教材の回数で決定 | Apache License 2.0 |
+| 文章から拾った名詞 | 上記の学習データに出てくる、mozc に無い名詞（読みは SudachiDict） | MIT / SudachiDict（Apache 2.0） |
+| 英字の語の読み（Win・GitHub・Excel など） | mecab-ipadic-NEologd（`mecab-user-dict-seed.20200910`。はてなキーワード一覧ファイルほかの表記と読み）。英字の名詞 | Apache License 2.0 |
 | 英単語の一覧（each・other・hello など、ローマ字で英字のまま打ったときの英字の語） | SCOWL（en-wl/wordlist rel-2026.02.25、Copyright 2000-2026 Kevin Atkinson）の大きさ 35 の語 | MIT に近い許諾（著作権表示と許諾の表示を残す） |
 | 人名・組織・作品などの固有名詞と読み | Wikipedia日本語版（2026-10-01 のダンプ、記事の冒頭の「題名（よみ）」）。表示: "Wikipedia contributors, Japanese Wikipedia" | CC BY-SA 4.0 |
 | よくある誤読（げっきょく → 月極 など）・読みの揺れ（ばえる → 映える など） | JMdict/EDICT（電子化辞書研究開発グループ、https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project）。誤読は教材の書き込みからも | CC BY-SA 4.0 |

@@ -238,7 +238,14 @@ export struct FlickKeyboardView {
 
   private onCommit(key: FlickKeyDef, dir: FlickDir): void {
     if (key.special === 'dakuten') {
-      this.h().handleVariantCycle();
+      // 上 = ゜、下 = 小 (キーに出している字のとおり)。タップと左右は順に切り替え (ユーザー 2026-11-26「フリックで半濁点が打てない」)
+      if (dir === 'up') {
+        this.h().handleVariantTo('handaku');
+      } else if (dir === 'down') {
+        this.h().handleVariantTo('small');
+      } else {
+        this.h().handleVariantCycle();
+      }
       return;
     }
     if (key.special === 'punct') {

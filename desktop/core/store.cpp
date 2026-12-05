@@ -1008,12 +1008,21 @@ void StyleLog::clear() {
 }
 
 // 英字の語の綴り: 英字・数字だけ (間の空白は除く) を小文字にしたもの。英字・数字・空白以外を含めば空
+// 英字の語の綴り (小文字・空白なし)。エンジンの latin_spell と同じ決まり: 英字か数字で始まり、英字・数字と記号
+// / * @ : ; , \ _ | ! " # $ % & ' . - + が続く語 (Node.js・C++・user_id・Q&A・Yahoo!。12/06 ユーザー「メジャーな記号も入れよう」)
 u16 latin_key(const u16& w) {
+    u16 s;
+    for (char16_t c : w) if (c != u' ') s += c;
+    auto an = [](char16_t c) { return (c >= u'a' && c <= u'z') || (c >= u'A' && c <= u'Z') || (c >= u'0' && c <= u'9'); };
+    const u16 sym = u"/*@:;,\\_|!\"#$%&'.-+~";
+    if (s.empty() || !an(s[0])) return u16();
     u16 k;
-    for (char16_t c : w) {
-        if ((c >= u'a' && c <= u'z') || (c >= u'0' && c <= u'9')) k += c;
-        else if (c >= u'A' && c <= u'Z') k += char16_t(c + 32);
-        else if (c != u' ') return u16();
+    for (char16_t c : s) {
+        if (an(c)) k += c >= u'A' && c <= u'Z' ? char16_t(c + 32) : c;
+        else if (sym.find(c) != u16::npos) k += c;
+        else if (c == u'・' || c == u'･') k += u'/';   // 中点は / キーで打つ (エンジンの latin_spell と同じ。12/06)
+        else if (c == u'～' || c == u'〜') k += u'~';   // 全角の ～ と波ダッシュは ~ キーで打つ (同じ。12/06)
+        else return u16();
     }
     return k;
 }
