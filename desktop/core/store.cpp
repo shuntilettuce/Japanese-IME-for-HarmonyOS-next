@@ -509,11 +509,65 @@ void Learning::hide(const u16& reading, const u16& surface, bool keep_recent) {
 
 bool Learning::hidden(const u16& reading, const u16& surface) {
     refresh();
+    if (Entry* g = reading.empty() ? nullptr : find(u16()))   // 読みに関係なく隠す表記 (設定アプリで足したもの)
+        for (auto& c : g->counts)
+            if (c.second < 0 && !c.first.empty() && surface.find(c.first) != u16::npos) return true;
     Entry* e = find(reading);
     if (!e) return false;
     for (auto& c : e->counts)
         if (c.first == surface) return c.second < 0;
     return false;
+}
+
+std::vector<std::pair<u16, u16>> Learning::hidden_list() {
+    refresh();
+    std::vector<std::pair<u16, u16>> out;
+    for (auto& e : entries_)
+        for (auto& c : e.counts)
+            if (c.second < 0) out.push_back({e.reading, c.first});
+    return out;
+}
+
+void Learning::unhide(const u16& reading, const u16& surface) {
+    refresh();
+    Entry* e = find(reading);
+    if (!e) return;
+    const size_t n = e->counts.size();
+    e->counts.erase(std::remove_if(e->counts.begin(), e->counts.end(), [&](auto& c) { return c.first == surface && c.second < 0; }), e->counts.end());
+    if (e->counts.size() != n) save();
+}
+
+void Learning::unhide_all() {
+    refresh();
+    bool any = false;
+    for (auto& e : entries_) {
+        const size_t n = e.counts.size();
+        e.counts.erase(std::remove_if(e.counts.begin(), e.counts.end(), [](auto& c) { return c.second < 0; }), e.counts.end());
+        any |= e.counts.size() != n;
+    }
+    if (any) save();
+}
+
+std::string Learning::hide_manual(const u16& reading, const u16& surface) {
+    if (surface.empty()) return "表記を入れてください";
+    if (!reading.empty() && reading == surface) return "読みと同じ表記は消せません";
+    if (hidden(reading, surface) && (reading.empty() || find(reading))) {
+        Entry* e = find(reading);
+        if (e) for (auto& c : e->counts) if (c.first == surface && c.second < 0) return "もう入っています";
+    }
+    refresh();
+    Entry* e = find(reading);
+    if (!e) {
+        entries_.push_back({reading, {}});
+        idx_[reading] = entries_.size() - 1;
+        e = &entries_.back();
+    }
+    drop_ctx(*e, surface);
+    for (auto& c : e->counts)
+        if (c.first == surface) { c.second = -1; save(); return ""; }
+    e->counts.push_back({surface, -1});
+    save();
+    return "";
 }
 
 void Learning::forget(const u16& reading, const u16& surface) {
@@ -537,7 +591,11 @@ void Learning::forget(const u16& reading, const u16& surface) {
 std::vector<u16> Learning::apply_order(const u16& reading, const std::vector<u16>& cands) {
     refresh();
     Entry* e = find(reading);
-    if (!e) return cands;
+    if (!e) {   // 学習の無い読みでも、読みに関係なく隠す表記は外す (12/09)
+        std::vector<u16> out;
+        for (auto& c : cands) if (!hidden(reading, c)) out.push_back(c);
+        return out;
+    }
     auto count = [&](const u16& s) { for (auto& c : e->counts) if (c.first == s) return c.second; return 0; };
     // TOP_MIN_COUNT 回以上の表記は先頭へ (回数の多い順)。手で選ぶと 2 回分、選び直さずに確定すると 1 回分足すので、
     // 選び直した表記が先頭に上がり、そのあとモデルの 1 位のまま確定した回数が多ければ元に戻る
@@ -545,6 +603,7 @@ std::vector<u16> Learning::apply_order(const u16& reading, const std::vector<u16
     for (auto& c : cands) {
         const int n = count(c);
         if (n < 0) continue;   // 消した表記
+        if (hidden(reading, c)) continue;   // 読みに関係なく隠す表記 (12/09)
         (n >= TOP_MIN_COUNT ? boosted : rest).push_back(c);
     }
     std::stable_sort(boosted.begin(), boosted.end(), [&](const u16& a, const u16& b) { return count(a) > count(b); });

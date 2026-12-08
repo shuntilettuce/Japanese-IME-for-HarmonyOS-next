@@ -10,7 +10,7 @@ namespace glide {
 
 class Net {
 public:
-    // glide_nn.bin の中身 ("GNN1" + d + float32 の重み)。読めなければ false
+    // glide_nn.bin の中身 ("GNN1" + d + float32 の重み、または "GNN2" = 行列を int8 にした形)。読めなければ false
     bool load(const void* data, size_t n);
     bool ok() const { return d_ > 0; }
     // pts: 軌跡 (x, y の並び、0〜1)。64 点に取り直してから流す。keys: キーの中心 (x, y の並び、0〜1)

@@ -52,9 +52,19 @@ KKC_API void kkc_set_keys(kkc_engine* e, const uint16_t* keys, int nkeys, const 
 
 // 音声入力 (β): 聞き間違いの操作の表 (hear_ops.tsv) を読む (全部の engine で共通)。返り値は操作の数、読めなければ -1
 KKC_API int kkc_voice_hear(const char* path);
+// 12/09: 音素の辞書を普通の辞書 (版 1) から作る (voice_lex_ph.bin と同じ中身)。malloc した領域を返し、kkc_free_buf で返す。失敗は nullptr
+KKC_API uint8_t* kkc_make_lex_ph(const uint8_t* lex, size_t size, size_t* out_size);
+KKC_API void kkc_free_buf(void* p);
 // 音声入力 (β): 音響モデルが聞いた音素 (番号 1〜42) を、音素の辞書 (lex_ph.bin) と音素を入口にしたモデルで開いた engine で変換する。
 // 上位 maxout 個を 0 区切りで out に、返り値は個数。cost = 1 位のパスの合計コスト (小さいほど良い。1000 = スコア 1)
 KKC_API int kkc_convert_phones(kkc_engine* e, const uint8_t* ids, int nids, int maxout, uint16_t* out, int cap, double* cost);
+// 12/09 XS4L: 次の kkc_convert_heard の間の段階・高低の確かさ (聞いた音素ごと 0〜3)。n = 0 で消す。kkc_heard_v2 = モデルが使うか
+KKC_API void kkc_set_heard_extra(kkc_engine* e, const uint8_t* gap, const uint8_t* hlc, int n);
+KKC_API int kkc_heard_v2(kkc_engine* e);
+// 12/09 声の学習: 直前の声の変換のエッジを作った聞き間違いの操作 (kkc_ph_edges と同じ並びで 2 つずつ、無ければ -1)・操作の名前・使う人ごとのコストの足し引き
+KKC_API int kkc_ph_edge_ops(kkc_engine* e, int32_t* ops2, int ecap);
+KKC_API int kkc_voice_op_name(int i, char* out, int cap);
+KKC_API int kkc_voice_op_bias(const char* tsv);
 // 迷いつきの声の変換 (12/01、XS3L0 のように迷いの入口を学んだモデル用。engine.cpp の説明を参照)
 KKC_API int kkc_convert_heard(kkc_engine* e, const uint8_t* ids, const uint8_t* q1, const uint8_t* alt, const uint8_t* q2, const uint8_t* hl, int n,
                               const uint8_t* xs, const uint8_t* xc, const uint8_t* ins, const uint8_t* ic,

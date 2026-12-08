@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- キーを押したときの振動。インターネット権限は持たない (変換は端末の中だけで行う) -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- 声の入力 (設定でオンにした時だけ使う。声は端末の外に出さない) -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <application
         android:allowBackup="false"

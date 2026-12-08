@@ -31,11 +31,11 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr wchar_t VERSION[] = L"0.8.3";
+constexpr wchar_t VERSION[] = L"0.8.4";
 
 enum Id {
     ID_PUNCT = 100, ID_SPACE, ID_DIGITS, ID_LIVE, ID_LIVEDISPLAY, ID_LIVECOMMIT, ID_SUGGEST,
-    ID_ADVANCED, ID_UPDATE, ID_RESET, ID_RECENT_SPAN, ID_RECENT_FORGET, ID_RECENT_SPAN_AI, ID_RECENT_FORGET_AI, ID_LEARN_LOG, ID_LEARN_CLEAR, ID_LICENSE, ID_GITHUB, ID_MODEL, ID_DICT, ID_CANDTREE, ID_SPACELIT, ID_LATIN, ID_CAPS, ID_TYPO, ID_PUNCTCOMMIT, ID_AILEARN, ID_CLIPHIST, ID_LOG_CUT, ID_DICTMGR, ID_REPHRASE, ID_PROOF,
+    ID_ADVANCED, ID_UPDATE, ID_RESET, ID_RECENT_SPAN, ID_RECENT_FORGET, ID_RECENT_SPAN_AI, ID_RECENT_FORGET_AI, ID_LEARN_LOG, ID_LEARN_CLEAR, ID_LICENSE, ID_GITHUB, ID_MODEL, ID_DICT, ID_CANDTREE, ID_SPACELIT, ID_LATIN, ID_CAPS, ID_TYPO, ID_PUNCTCOMMIT, ID_AILEARN, ID_CLIPHIST, ID_LOG_CUT, ID_DICTMGR, ID_REPHRASE, ID_PROOF, ID_SUPPRESSED, ID_VOICEAUTO, ID_VOICELEARN, ID_VOICERESET,
 };
 
 // 変換モデル (settings.json の model の値と、画面の表示)。名前は配布の呼び名 (開発名は出さない)
@@ -112,6 +112,8 @@ void save() {
     g_s.typo_fix = checked(ID_TYPO);
     g_s.punct_commit = checked(ID_PUNCTCOMMIT);
     g_s.clip_history = checked(ID_CLIPHIST);
+    g_s.voice_auto_commit = checked(ID_VOICEAUTO);
+    g_s.voice_learn = checked(ID_VOICELEARN);
     g_s.ai_learn = checked(ID_AILEARN);
     g_s.live_commit = checked(ID_LIVECOMMIT);
     g_s.model = g_models[size_t(std::clamp(selected(ID_MODEL), 0, int(g_models.size()) - 1))];
@@ -1052,6 +1054,130 @@ void shortcut_reset() {
     adv_save();
 }
 
+// ---- 削除した候補 (2026-12-09、Android・HarmonyOS 版と同じ) ----
+// 変換中に Ctrl+Delete で消した候補 (学習の記録の回数 -1) の一覧。戻す・すべて戻す・自分で足す。
+// 読みを空けて足した表記は、読みに関係なくその表記を含む候補を出さない
+enum { SP_LIST = 800, SP_RESTORE, SP_ALL, SP_READING, SP_WORD, SP_ADD };
+HWND g_sp = nullptr, g_sp_list = nullptr;
+std::vector<std::pair<u16, u16>> g_sp_rows;
+
+Learning& sp_learning() { static Learning l(g_dir / L"learned.json"); return l; }
+
+void sp_refresh() {
+    if (!g_sp) return;
+    g_sp_rows = sp_learning().hidden_list();
+    ListView_SetItemState(g_sp_list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+    ListView_SetItemCountEx(g_sp_list, int(g_sp_rows.size()), LVSICF_NOSCROLL);
+    InvalidateRect(g_sp_list, nullptr, FALSE);
+    EnableWindow(GetDlgItem(g_sp, SP_ALL), !g_sp_rows.empty());
+}
+
+void sp_restore() {
+    std::vector<std::pair<u16, u16>> pick;
+    for (int i = ListView_GetNextItem(g_sp_list, -1, LVNI_SELECTED); i >= 0; i = ListView_GetNextItem(g_sp_list, i, LVNI_SELECTED))
+        if (size_t(i) < g_sp_rows.size()) pick.push_back(g_sp_rows[size_t(i)]);
+    for (auto& p : pick) sp_learning().unhide(p.first, p.second);
+    sp_refresh();
+}
+
+void sp_add() {
+    const std::string err = sp_learning().hide_manual(U(dlg_text(g_sp, SP_READING)), U(dlg_text(g_sp, SP_WORD)));
+    if (!err.empty()) { MessageBoxW(g_sp, W8(err).c_str(), T(292), MB_ICONINFORMATION); return; }
+    SetDlgItemTextW(g_sp, SP_READING, L"");
+    SetDlgItemTextW(g_sp, SP_WORD, L"");
+    sp_refresh();
+    SetFocus(GetDlgItem(g_sp, SP_READING));
+}
+
+LRESULT CALLBACK sp_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_COMMAND) {
+        const int id = LOWORD(w);
+        if (id == IDCANCEL) DestroyWindow(h);
+        else if (id == IDOK) {
+            const HWND f = GetFocus();
+            if (f == GetDlgItem(h, SP_READING) || f == GetDlgItem(h, SP_WORD)) sp_add();
+        }
+        else if (id == SP_RESTORE) sp_restore();
+        else if (id == SP_ALL) {
+            if (MessageBoxW(h, T(297), T(292), MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) == IDOK) { sp_learning().unhide_all(); sp_refresh(); }
+        }
+        else if (id == SP_ADD) sp_add();
+        return 0;
+    }
+    if (m == WM_NOTIFY) {
+        auto* nm = reinterpret_cast<NMHDR*>(l);
+        if (nm->idFrom == SP_LIST && nm->code == LVN_KEYDOWN && reinterpret_cast<NMLVKEYDOWN*>(l)->wVKey == VK_DELETE) sp_restore();
+        if (nm->idFrom == SP_LIST && nm->code == LVN_GETDISPINFOW) {
+            auto* di = reinterpret_cast<NMLVDISPINFOW*>(l);
+            if ((di->item.mask & LVIF_TEXT) && di->item.pszText && di->item.cchTextMax > 0) {
+                std::wstring t;
+                const size_t row = size_t(di->item.iItem);
+                if (row < g_sp_rows.size()) t = di->item.iSubItem == 0 ? (g_sp_rows[row].first.empty() ? std::wstring(T(298)) : W(g_sp_rows[row].first)) : W(g_sp_rows[row].second);
+                wcsncpy_s(di->item.pszText, size_t(di->item.cchTextMax), t.c_str(), _TRUNCATE);
+            }
+        }
+        if (nm->idFrom == SP_LIST && (nm->code == LVN_ITEMCHANGED || nm->code == LVN_ODSTATECHANGED))
+            EnableWindow(GetDlgItem(h, SP_RESTORE), ListView_GetSelectedCount(g_sp_list) > 0);
+        return 0;
+    }
+    if (m == WM_DESTROY) {
+        g_sp = nullptr;
+        EnableWindow(g_wnd, TRUE);
+        SetForegroundWindow(g_wnd);
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+void open_suppressed() {
+    if (g_sp) { SetForegroundWindow(g_sp); return; }
+    static bool reg = false;
+    if (!reg) {
+        WNDCLASSEXW wc = {sizeof wc};
+        wc.lpfnWndProc = sp_proc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+        wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
+        wc.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101));
+        wc.lpszClassName = L"ShuntiImeSuppressed";
+        RegisterClassExW(&wc);
+        reg = true;
+    }
+    RECT r = {0, 0, S(520), S(470)};
+    AdjustWindowRectExForDpi(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE, 0, g_dpi);
+    g_sp = CreateWindowExW(0, L"ShuntiImeSuppressed", T(292), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+                           CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, g_wnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!g_sp) return;
+    HWND keep = g_wnd;
+    g_wnd = g_sp;
+    make(L"STATIC", T(293), 0, 10, 10, 500, 36, 0);
+    g_sp_list = make(WC_LISTVIEWW, L"", LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 10, 50, 500, 250, SP_LIST);
+    ListView_SetExtendedListViewStyle(g_sp_list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
+    const wchar_t* cols[] = {T(115), T(116)};
+    const int widths[] = {220, 250};
+    for (int i = 0; i < 2; i++) {
+        LVCOLUMNW c = {};
+        c.mask = LVCF_TEXT | LVCF_WIDTH;
+        c.pszText = const_cast<wchar_t*>(cols[i]);
+        c.cx = S(widths[i]);
+        ListView_InsertColumn(g_sp_list, i, &c);
+    }
+    make(L"BUTTON", T(294), BS_PUSHBUTTON | WS_TABSTOP, 10, 308, 120, 25, SP_RESTORE);
+    make(L"BUTTON", T(295), BS_PUSHBUTTON | WS_TABSTOP, 140, 308, 120, 25, SP_ALL);
+    make(L"BUTTON", T(296), BS_GROUPBOX, 10, 344, 500, 116, 0);
+    make(L"STATIC", T(118), 0, 24, 369, 44, 20, 0);
+    make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 70, 366, 170, 23, SP_READING);
+    make(L"STATIC", T(119), 0, 254, 369, 44, 20, 0);
+    make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 300, 366, 196, 23, SP_WORD);
+    make(L"STATIC", T(299), 0, 24, 398, 380, 40, 0);
+    make(L"BUTTON", T(300), BS_PUSHBUTTON | WS_TABSTOP, 410, 400, 86, 25, SP_ADD);
+    g_wnd = keep;
+    EnableWindow(GetDlgItem(g_sp, SP_RESTORE), FALSE);
+    sp_refresh();
+    EnableWindow(g_wnd, FALSE);
+    ShowWindow(g_sp, SW_SHOW);
+}
+
 LRESULT CALLBACK adv_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_ACTIVATE && LOWORD(w) != WA_INACTIVE) load_settings(g_dir / L"settings.json", g_s);   // メインの窓と同じ。古い値で書き戻さない
     if (m == WM_COMMAND) {
@@ -1134,6 +1260,31 @@ void check_update(bool interactive) {
         auto* l = new shunti::update::Latest(shunti::update::find_latest());
         if (!PostMessageW(wnd, WM_APP + 8, 0, LPARAM(l))) delete l;
     }).detach();
+}
+
+
+// 12/09 Windows のキー入力欄 (HOTKEY_CLASS) は Space・Enter・Tab・Backspace・Delete・Esc を受け付けない。
+// Ctrl+Shift+Space (声の入力の既定) などを割り当てられるよう、これらは自分で HKM_SETHOTKEY する。Tab は修飾キーつきの時だけ (無ければ欄の移動)
+LRESULT CALLBACK hotkey_sub(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
+    if (msg == WM_GETDLGCODE) return DLGC_WANTALLKEYS | DLGC_WANTCHARS;
+    if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
+        const bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0, alt = GetKeyState(VK_MENU) < 0;
+        const UINT vk = UINT(wp);
+        const bool special = vk == VK_SPACE || vk == VK_RETURN || vk == VK_BACK || vk == VK_DELETE || vk == VK_ESCAPE || vk == VK_TAB;
+        if (vk == VK_TAB && !ctrl && !shift && !alt) {   // 欄の移動
+            SetFocus(GetNextDlgTabItem(GetParent(h), h, FALSE));
+            return 0;
+        }
+        if (special) {
+            const WORD mods = WORD((ctrl ? HOTKEYF_CONTROL : 0) | (shift ? HOTKEYF_SHIFT : 0) | (alt ? HOTKEYF_ALT : 0));
+            const bool ext = vk == VK_DELETE;
+            SendMessageW(h, HKM_SETHOTKEY, MAKEWORD(BYTE(vk), mods | (ext ? HOTKEYF_EXT : 0)), 0);
+            SendMessageW(GetParent(h), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(h), EN_CHANGE), LPARAM(h));
+            return 0;
+        }
+    }
+    if ((msg == WM_CHAR || msg == WM_SYSCHAR) && (wp == L' ' || wp == 13 || wp == 9 || wp == 8 || wp == 27)) return 0;
+    return DefSubclassProc(h, msg, wp, lp);
 }
 
 void open_advanced() {
@@ -1220,7 +1371,7 @@ void open_advanced() {
     // 既定も自分で追加も同じ一覧 (上から順に、使える状態のものが効く)
     make(WC_LISTBOXW, L"", LBS_NOTIFY | WS_BORDER | WS_VSCROLL | WS_TABSTOP, 506, ry + 52, 428, 210, ADV_SLIST);
     make(L"STATIC", T(75), 0, 506, ry + 270, 40, 20, 0);
-    make(HOTKEY_CLASSW, L"", WS_BORDER | WS_TABSTOP, 548, ry + 266, 130, 23, ADV_SKEY);
+    SetWindowSubclass(make(HOTKEY_CLASSW, L"", WS_BORDER | WS_TABSTOP, 548, ry + 266, 130, 23, ADV_SKEY), hotkey_sub, 1, 0);
     make(L"STATIC", T(76), 0, 686, ry + 270, 40, 20, 0);
     {
         HWND cb = make(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 728, ry + 266, 206, 300, ADV_SFUNC);
@@ -1380,7 +1531,7 @@ void build() {
     combo(200, y + 52, 250, ID_DICT, {T(281), T(282)});   // 辞書 (2026-11-19。クリーン (PureXS2) のモデルはいつもクリーン辞書)
     y += 97;
 
-    group(T(50), y, 410);
+    group(T(50), y, 460);
     make(L"STATIC", T(104), 0, 24, y + 27, 170, 20, 0);
     combo(200, y + 23, 120, ID_PUNCT, {T(105), T(106), T(107), T(108)});
     make(L"STATIC", T(112), 0, 24, y + 56, 170, 20, 0);
@@ -1398,11 +1549,15 @@ void build() {
     make(L"BUTTON", T(216), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 329, 430, 22, ID_CLIPHIST);
     make(L"BUTTON", T(284), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 354, 430, 22, ID_REPHRASE);
     make(L"BUTTON", T(285), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 379, 430, 22, ID_PROOF);
-    y += 418;
+    make(L"BUTTON", T(303), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 404, 430, 22, ID_VOICEAUTO);   // 声の入力: 無音で自動確定 (12/09)
+    make(L"BUTTON", T(305), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 429, 300, 22, ID_VOICELEARN);   // 声の入力の学習 (β、12/09)
+    make(L"BUTTON", T(306), BS_PUSHBUTTON | WS_TABSTOP, 330, y + 427, 140, 25, ID_VOICERESET);
+    y += 468;
 
     // ユーザー辞書は「辞書の管理」の窓にまとめた (登録・ファイルから登録・パック。2026-11-18 ユーザー)
     group(T(13), y, 60);
     make(L"BUTTON", T(252), BS_PUSHBUTTON | WS_TABSTOP, 24, y + 22, 190, 25, ID_DICTMGR);
+    make(L"BUTTON", T(292), BS_PUSHBUTTON | WS_TABSTOP, 224, y + 22, 190, 25, ID_SUPPRESSED);   // 削除した候補 (12/09)
     y += 68;
 
     // 学習: AI学習のチェック 1 つと、消去 (期間を選んで消す・全部消す) をひとまとめに (2026-11-06 ユーザー)
@@ -1452,6 +1607,8 @@ void show_settings() {
     check(ID_TYPO, g_s.typo_fix);
     check(ID_PUNCTCOMMIT, g_s.punct_commit);
     check(ID_CLIPHIST, g_s.clip_history);
+    check(ID_VOICEAUTO, g_s.voice_auto_commit);
+    check(ID_VOICELEARN, g_s.voice_learn);
     check(ID_AILEARN, g_s.ai_learn && g_s.learn_log);
     check(ID_LIVECOMMIT, g_s.live_commit);
     g_loading = false;
@@ -1471,9 +1628,16 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             int id = LOWORD(w), code = HIWORD(w);
             if ((id == ID_PUNCT || id == ID_MODEL || id == ID_DICT || id == ID_LIVEDISPLAY) && code == CBN_SELCHANGE) { save(); if (id == ID_MODEL) show_settings(); }
             else if (id == IDCANCEL) DestroyWindow(h);   // 「閉じる」と Esc
-            else if (((id >= ID_SPACE && id <= ID_LIVECOMMIT) || id == ID_CANDTREE || id == ID_SPACELIT || id == ID_LATIN || id == ID_CAPS || id == ID_TYPO || id == ID_PUNCTCOMMIT || id == ID_CLIPHIST || id == ID_REPHRASE || id == ID_PROOF) && code == BN_CLICKED) save();
+            else if (((id >= ID_SPACE && id <= ID_LIVECOMMIT) || id == ID_CANDTREE || id == ID_SPACELIT || id == ID_LATIN || id == ID_CAPS || id == ID_TYPO || id == ID_PUNCTCOMMIT || id == ID_CLIPHIST || id == ID_VOICEAUTO || id == ID_VOICELEARN || id == ID_REPHRASE || id == ID_PROOF) && code == BN_CLICKED) save();
             else if (id == ID_AILEARN && code == BN_CLICKED) toggle_ai_learn();
             else if (id == ID_DICTMGR) open_dict_manager();
+            else if (id == ID_SUPPRESSED) open_suppressed();
+            else if (id == ID_VOICERESET) {   // 声の学習を消す (声の窓は次の録音で読み直す)
+                if (MessageBoxW(h, T(307), T(306), MB_OKCANCEL | MB_ICONQUESTION) == IDOK) {
+                    std::error_code ec;
+                    std::filesystem::remove(g_dir / L"voice_learn.tsv", ec);
+                }
+            }
             else if (id == ID_ADVANCED) open_advanced();
             else if (id == ID_UPDATE) check_update(true);
             else if (id == ID_RECENT_FORGET) forget_recent_learning();

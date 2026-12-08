@@ -121,7 +121,7 @@ inline char32_t vowel_of(char32_t c) {
 // ---- 聞き間違いのエッジ (学習の kkcnative2_ph.cpp と同じ作り) ----
 struct HearOp { int t; int a, b; double w; };   // t: 0 CS・1 VS・2 DEL・3 INS
 constexpr int HV = 1000, HN = 1001, HCL = 1002;
-struct Hear { std::vector<HearOp> ops; int pair = 0, ops2 = 30, win = 6, minlen = 1, cost = 0; };
+struct Hear { std::vector<HearOp> ops; std::vector<int> bias; int pair = 0, ops2 = 30, win = 6, minlen = 1, cost = 0; };   // bias: 操作ごとの使う人のコスト (12/09 声の学習)
 inline Hear& H() { static Hear h; return h; }
 
 inline bool is_small(char32_t c) { return c == U'ゃ' || c == U'ゅ' || c == U'ょ' || c == U'ぁ' || c == U'ぃ' || c == U'ぅ' || c == U'ぇ' || c == U'ぉ'; }
@@ -188,8 +188,10 @@ inline bool apply_op(const std::vector<ustr>& M, int i, const HearOp& op, std::v
 }
 
 inline void lookup_variant(const Lex& NL, const std::vector<ustr>& V, int ca, int cb, int d, int L0, int nm, const std::vector<int>& off,
-                           std::set<std::tuple<int, int, ustr>>& seen, std::vector<Edge>& E) {
+                           std::set<std::tuple<int, int, ustr>>& seen, std::vector<Edge>& E, int op1 = -1, int op2 = -1) {
     const Hear& h = H();
+    int add = 0;   // 使う人ごとの操作のコスト
+    for (int o : {op1, op2}) if (o >= 0 && o < int(h.bias.size())) add += h.bias[size_t(o)];
     std::vector<uint16_t> key;
     for (int vs = std::max(0, cb - 2 * h.win); vs <= std::min(ca, int(V.size()) - 1); vs++) {
         key.clear();
@@ -207,7 +209,8 @@ inline void lookup_variant(const Lex& NL, const std::vector<ustr>& V, int ca, in
                 if (en.cost >= ENG_COST) continue;
                 ustr sf = from16(NL.s_blob + en.soff, en.slen);
                 if (!seen.insert({off[size_t(ms)], off[size_t(me)], sf}).second) continue;
-                E.push_back({off[size_t(ms)], off[size_t(me)], std::move(sf), int32_t(en.lid), int32_t(en.rid), int32_t(en.cost) + h.cost, K_TYPO});
+                E.push_back({off[size_t(ms)], off[size_t(me)], std::move(sf), int32_t(en.lid), int32_t(en.rid), int32_t(en.cost) + h.cost + add, K_TYPO, 0,
+                             int16_t(op1), int16_t(op2)});
             }
         }
     }
@@ -231,11 +234,12 @@ inline void hear_edges(const Lex& NL, const ustr& K, std::vector<Edge>& E) {
         const int L0 = std::max(0, i - 2 * h.win), L1 = std::min(nm, i + 2 * h.win + 1);
         const std::vector<ustr> W(M.begin() + L0, M.begin() + L1);
         const int x = i - L0;
-        for (const HearOp& op : h.ops) {
+        for (int oi = 0; oi < int(h.ops.size()); oi++) {
+            const HearOp& op = h.ops[size_t(oi)];
             if (!apply_op(W, x, op, V1)) continue;
             int a1, b1, d1;
             op_cover(op, x, a1, b1, d1);
-            lookup_variant(NL, V1, a1, b1, d1, L0, nm, off, seen, E);
+            lookup_variant(NL, V1, a1, b1, d1, L0, nm, off, seen, E, oi);
             for (int y = std::max(0, x - h.pair); y <= std::min(int(V1.size()), x + h.pair); y++) {
                 for (int k = 0; k < h.ops2 && k < int(h.ops.size()); k++) {
                     const HearOp& op2 = h.ops[size_t(k)];
@@ -244,7 +248,7 @@ inline void hear_edges(const Lex& NL, const ustr& K, std::vector<Edge>& E) {
                     op_cover(op2, y, a2, b2, d2);
                     int aa = a1, bb = b1;
                     if (y <= a1 && d2 != 0) { aa += d2; bb += d2; }
-                    lookup_variant(NL, V2, std::min(aa, a2), std::max(bb, b2), d1 + d2, L0, nm, off, seen, E);
+                    lookup_variant(NL, V2, std::min(aa, a2), std::max(bb, b2), d1 + d2, L0, nm, off, seen, E, oi, k);
                 }
             }
         }
@@ -285,8 +289,54 @@ inline int load_hear(const char* path) {
     }
     fclose(f);
     std::stable_sort(h.ops.begin(), h.ops.end(), [](const HearOp& x, const HearOp& y) { return x.w > y.w; });
+    h.bias.assign(h.ops.size(), 0);
     build_mora();
     return int(h.ops.size());
+}
+
+// 12/09 声の学習: 操作の名前 ("CS	b	m"・"DEL	V	-" の形。表の行の頭と同じ)
+inline std::string op_label(const HearOp& o) {
+    static const char* T[4] = {"CS", "VS", "DEL", "INS"};
+    auto nm = [](int id) -> std::string { if (id == HV) return "V"; if (id == HN) return "N"; if (id == HCL) return "cl"; return id >= 1 && id <= 42 ? PH[id - 1] : "?"; };
+    return std::string(T[o.t]) + "	" + (o.t == 3 ? "-" : nm(o.a)) + "	" + (o.t == 2 ? "-" : nm(o.b));
+}
+inline int op_name(int i, char* out, int cap) {
+    const Hear& h = H();
+    if (i < 0 || i >= int(h.ops.size())) return -1;
+    const std::string s = op_label(h.ops[size_t(i)]);
+    if (int(s.size()) + 1 > cap) return -1;
+    memcpy(out, s.c_str(), s.size() + 1);
+    return int(s.size());
+}
+// 行 = 種類 TAB 正解の音 TAB 聞いた音 TAB 足すコスト。表に無い操作の行は飛ばす。返り値は当てた行の数
+inline int set_op_bias(const char* tsv) {
+    Hear& h = H();
+    h.bias.assign(h.ops.size(), 0);
+    if (!tsv) return 0;
+    std::vector<std::string> names;
+    for (auto& o : h.ops) names.push_back(op_label(o));
+    int n = 0;
+    const char* p = tsv;
+    while (*p) {
+        const char* q = p;
+        while (*q && *q != 10) q++;
+        std::string line(p, q);
+        p = *q ? q + 1 : q;
+        const size_t t3 = line.rfind(char(9));
+        if (t3 == std::string::npos) continue;
+        const std::string key = line.substr(0, t3);
+        long v = 0;   // strtol は使わない (glibc 2.38 の __isoc23_strtol を要求して Linux 版の動く範囲が狭まる)
+        bool neg = false;
+        for (size_t k = t3 + 1; k < line.size(); k++) {
+            const char c = line[k];
+            if (c == '-' && k == t3 + 1) neg = true;
+            else if (c >= '0' && c <= '9') v = v * 10 + (c - '0');
+            else break;
+        }
+        if (neg) v = -v;
+        for (size_t i = 0; i < names.size(); i++) if (names[i] == key) { h.bias[i] = int(v); n++; break; }
+    }
+    return n;
 }
 
 // ---- 極太の迷い (12/01、学習の kkcnative2_ph.cpp の alt_edges と同じ作り) ----

@@ -117,6 +117,25 @@ class Engine private constructor(private var handle: Long, private val slurs: Re
         if (handle != 0L) nativeSetThreads(handle, n)
     }
 
+    /** なぞりの結果 (HarmonyOS 版 GlideResult)。readings は良い順、pick は選び直しで選んだ番号、alts は選ばなかった読みの変換 */
+    class GlideResult(val readings: List<String>, val costs: FloatArray, val pick: Int, val ms: Double, val alts: List<String>)
+
+    /** グライド入力の辞書の木を作る (初めの 1 回は数百 ms)。mode 0 = かな、1 = 英字。convert と同じスレッドで呼ぶ */
+    fun glidePrepare(mode: Int): Int = if (handle == 0L) 0 else nativeGlidePrepare(handle, mode)
+
+    /**
+     * なぞった軌跡から読み (mode 0) か英単語 (mode 1) の候補を出す (HarmonyOS 版 glideAsync)。keys = キーの文字、
+     * kxy = キーの中心、pts = 軌跡 (どちらも x, y の並び。キーの横の間隔を 1 にした単位)。convert と同じスレッドで呼ぶ
+     */
+    fun glide(mode: Int, keys: String, kxy: FloatArray, pts: FloatArray, ctx: String, prefix: String, rerank: Boolean): GlideResult {
+        if (handle == 0L) return GlideResult(emptyList(), FloatArray(0), 0, 0.0, emptyList())
+        val a = nativeGlide(handle, mode, keys, kxy, pts, ctx, prefix, rerank)
+        val n = a[1].toInt()
+        val rd = (0 until n).map { a[2 + it] }
+        val cs = FloatArray(n) { a[2 + n + it].toFloat() }
+        return GlideResult(rd, cs, a[0].toInt(), a[2 + 2 * n].toDouble(), a.drop(3 + 2 * n))
+    }
+
     fun close() {
         if (handle != 0L) nativeClose(handle)
         handle = 0L
@@ -139,6 +158,9 @@ class Engine private constructor(private var handle: Long, private val slurs: Re
         @JvmStatic private external fun nativeClose(h: Long)
         @JvmStatic private external fun nativeConvert(h: Long, ctx: String, kana: String, max: Int, model: Boolean, times: DoubleArray?): Array<String>
         @JvmStatic private external fun nativeSetThreads(h: Long, n: Int)
+        @JvmStatic private external fun nativeGlidePrepare(h: Long, mode: Int): Int
+        @JvmStatic private external fun nativeGlide(h: Long, mode: Int, keys: String, kxy: FloatArray, pts: FloatArray, ctx: String, prefix: String,
+                                                    rerank: Boolean): Array<String>
         @JvmStatic private external fun nativeSetKeys(h: Long, keys: String, spanEnd: IntArray)
         @JvmStatic private external fun nativeSetSuggest(h: Long, on: Boolean, charFilter: Int)
         @JvmStatic private external fun nativeLastSuggest(h: Long): Array<String>

@@ -36,6 +36,7 @@ class MainActivity : Activity() {
     private lateinit var dictSection: View
     private lateinit var dictReading: EditText
     private lateinit var dictList: LinearLayout
+    private lateinit var suppList: LinearLayout
     private val dp get() = resources.displayMetrics.density
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -69,6 +70,12 @@ class MainActivity : Activity() {
 
     /** キーボードのメニューの「辞書に登録」から来たときは、ユーザー辞書の所へ */
     private fun jumpTo(intent: Intent?) {
+        // キーボードのマイクから来た (録音の権限が無い): 権限を求める
+        if (intent?.getStringExtra("section") == "mic") {
+            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_MIC)
+            return
+        }
         if (intent?.getStringExtra("section") != "dict") return
         scroll.post {
             scroll.smoothScrollTo(0, dictSection.top)
@@ -79,6 +86,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         updateSteps()
+        refreshSuppressed()   // キーボードで消した候補を読み直す
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -124,6 +132,23 @@ class MainActivity : Activity() {
             settings.liveWait = it == 1
         })
         col.addView(text("遅延は、打つ手が止まってから変換します。", 12f, secondary = true))
+        col.addView(switch("グライド入力", settings.glideEnabled) { settings.glideEnabled = it }, lp(top = 8))
+        col.addView(text("QWERTY のキーをなぞって入力する (ローマ字・英語)", 12f, secondary = true))
+        col.addView(switch("声の入力 (β)", settings.voiceEnabled) {
+            settings.voiceEnabled = it
+            if (it && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_MIC)
+        }, lp(top = 8))
+        col.addView(text("何も入力していない時、候補バーの左端にマイクが出ます。押して話し、もう一度押すと変換します。声はこの端末の中だけで変換し、外には送りません。初めて使う時は準備に 30 秒ほどかかります", 12f, secondary = true))
+        col.addView(switch("声の入力の学習 (β)", settings.voiceLearn) { settings.voiceLearn = it }, lp(top = 8))
+        col.addView(text("文節の候補を選び直すと、その語と聞き間違いの癖を少しずつ覚えます", 12f, secondary = true))
+        col.addView(button("声の学習をリセット") {
+            AlertDialog.Builder(this)
+                .setMessage("声の入力で覚えた語と聞き間違いの癖をすべて消しますか？")
+                .setPositiveButton("消す") { _, _ -> java.io.File(filesDir, "voice_learn.tsv").delete() }
+                .setNegativeButton("やめる", null)
+                .show()
+        }, lp(top = 4))
         col.addView(switch("あA キーで数字パッドにも切り替える", settings.numericPad) { settings.numericPad = it }, lp(top = 8))
         col.addView(text("オンにすると、あA キーで 日本語 → 英字 → 数字 → 日本語 と回ります。", 12f, secondary = true))
 
@@ -223,6 +248,24 @@ class MainActivity : Activity() {
         col.addView(dictList)
         refreshDict()
 
+        // 削除した候補 (2026-12-09、HarmonyOS 版と同じ): キーボードで候補を長押しして消したものを戻す
+        section("削除した候補")
+        col.addView(text("キーボードで候補を長押しして「候補から削除」したものです。戻すとまた出ます。ここで足すこともできます。読みを空けると、読みに関係なくその表記を含む候補を出しません。", 14f, secondary = true))
+        val supRead = EditText(this).apply { hint = "読み (空けるとすべての読み)"; setSingleLine() }
+        val supWord = EditText(this).apply { hint = "出さない表記"; setSingleLine() }
+        val supErr = text("", 12f, secondary = true)
+        col.addView(supRead, lp(top = 4))
+        col.addView(supWord)
+        col.addView(button("足す") {
+            val err = Suppressed.addManual(this, supRead.text.toString(), supWord.text.toString())
+            supErr.text = err ?: ""
+            if (err == null) { supRead.setText(""); supWord.setText(""); refreshSuppressed() }
+        }, lp(top = 4))
+        col.addView(supErr)
+        suppList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(suppList)
+        refreshSuppressed()
+
         section("学習")
         col.addView(text("選んだ候補を覚えて、次から前に出します。覚えた中身はこの端末の中だけに保存します。", 14f, secondary = true))
         col.addView(switch("AI学習 (確定した文から、この端末の中で変換を育てます)", settings.aiLearn) { settings.aiLearn = it }, lp(top = 4))
@@ -269,6 +312,27 @@ class MainActivity : Activity() {
     }
 
     /** 登録した単語の一覧 (新しいものが上。それぞれ削除できる) */
+    private fun refreshSuppressed() {
+        if (!::suppList.isInitialized) return
+        Suppressed.load(this)
+        suppList.removeAllViews()
+        val rows = Suppressed.rows()
+        if (rows.isEmpty()) { suppList.addView(text("ありません", 13f, secondary = true)); return }
+        suppList.addView(button("すべて戻す") { Suppressed.restoreAll(this); refreshSuppressed() }, lp(top = 4))
+        for ((r, w) in rows) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            row.addView(text(if (r.isEmpty()) "(すべての読み) → $w" else "$r → $w", 15f), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(button("戻す") {
+                Suppressed.restore(this, r, w)
+                refreshSuppressed()
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            suppList.addView(row)
+        }
+    }
+
     private fun refreshDict() {
         dictList.removeAllViews()
         val dict = UserDict.get(this)
@@ -393,5 +457,9 @@ class MainActivity : Activity() {
         val room = resources.displayMetrics.widthPixels - col.paddingLeft - col.paddingRight - px(8)
         orientation = if (need <= room) RadioGroup.HORIZONTAL else RadioGroup.VERTICAL
         for (b in buttons) addView(b)
+    }
+
+    companion object {
+        private const val REQ_MIC = 41
     }
 }

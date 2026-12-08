@@ -38,6 +38,7 @@ inline std::vector<std::pair<std::string, std::string>> build_default_shortcuts(
     out.push_back({"Ctrl+Delete", "cand_delete"});
     out.push_back({"Ctrl+Backspace", "undo_commit"});
     out.push_back({"Ctrl+Shift+F10", "private_toggle"});
+    out.push_back({"Ctrl+Shift+Space", "voice_input"});   // 声の入力 (12/09)
     if (ctrl_space) out.push_back({"Ctrl+Space", "ime_toggle"});
     out.push_back({"Henkan", "ime_on"});
     out.push_back({"Hiragana", "ime_on"});
@@ -75,6 +76,8 @@ struct Settings {
     bool latin_auto = true;          // 英字の打ち分け (ローマ字で打った英単語を文脈で英字にする)。暴発が嫌ならオフ
     bool space_literal = false;      // 空白キーで変換しない (空白も読みに入れて変換を続ける。ComposerOptions::space_literal)
     bool punct_commit = false;       // 句読点 (、。！？) を打ったら確定する (ComposerOptions::punct_commit)
+    bool voice_learn = false;        // 声の入力の学習 (β、12/09。候補の選び直しから語と聞き間違いの癖を覚える)。既定はオフ
+    bool voice_auto_commit = false;  // 音声入力終了の自動検知: 話した後 1 秒ほど黙ると録音を止めて変換する (12/09、既定はオフ)
     bool clip_history = true;        // クリップボードの履歴を残す (Windows: shunti_clip.exe が常駐して記録する。2026-11-05)
     bool ai_learn = false;           // AI学習: 確定した文から変換の点に上乗せする小さいモデルを育てる (Converter::set_ai_learn)。既定はオフ
     bool rephrase = true;            // 言い換え: 変換中の文節の候補に類義語を足す (2026-11-28)

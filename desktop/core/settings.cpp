@@ -39,6 +39,8 @@ bool load_settings(const fs::path& p, Settings& s) {
     boolean("space_literal", s.space_literal);
     boolean("punct_commit", s.punct_commit);
     boolean("clip_history", s.clip_history);
+    boolean("voice_auto_commit", s.voice_auto_commit);
+    boolean("voice_learn", s.voice_learn);
     boolean("ai_learn", s.ai_learn);
     boolean("latin_auto", s.latin_auto);
     boolean("typo_fix", s.typo_fix);
@@ -91,8 +93,13 @@ bool load_settings(const fs::path& p, Settings& s) {
     if (s.keymap != "atok" && s.keymap != "kotoeri") s.keymap = "msime";
     int shortcuts_v = 0;
     if (const json::Value* x = v.get("shortcuts_v"); x && x->type == json::Value::Number) shortcuts_v = int(x->num);
-    if (shortcuts_v == 2) {
+    if (shortcuts_v >= 2) {
         s.shortcuts = std::move(listed);
+        if (shortcuts_v == 2) {   // 12/09 版 3: 声の入力 (Ctrl+Shift+Space) を足す。そのキーか機能を使っていれば足さない
+            bool used = false;
+            for (auto& p : s.shortcuts) used |= p.first == "Ctrl+Shift+Space" || p.second == "voice_input";
+            if (!used) s.shortcuts.push_back({"Ctrl+Shift+Space", "voice_input"});
+        }
     } else {
         auto defs = build_default_shortcuts(s.keymap, s.ctrl_keys, s.ctrl_space, s.muhenkan_off, s.reconvert);
         defs.insert(defs.end(), listed.begin(), listed.end());
@@ -118,6 +125,8 @@ std::string settings_json(const Settings& s) {
     o += std::string("  \"space_literal\": ") + b(s.space_literal) + ",\n";
     o += std::string("  \"punct_commit\": ") + b(s.punct_commit) + ",\n";
     o += std::string("  \"clip_history\": ") + b(s.clip_history) + ",\n";
+    o += std::string("  \"voice_auto_commit\": ") + b(s.voice_auto_commit) + ",\n";
+    o += std::string("  \"voice_learn\": ") + b(s.voice_learn) + ",\n";
     o += std::string("  \"ai_learn\": ") + b(s.ai_learn) + ",\n";
     o += std::string("  \"latin_auto\": ") + b(s.latin_auto) + ",\n";
     o += std::string("  \"typo_fix\": ") + b(s.typo_fix) + ",\n";
@@ -143,7 +152,7 @@ std::string settings_json(const Settings& s) {
     o += std::string("  \"layout_continuous\": ") + b(s.layout_continuous) + ",\n";
     o += std::string("  \"layout_thumb_tap\": ") + b(s.layout_thumb_tap) + ",\n";
     o += std::string("  \"layout_repeat\": ") + b(s.layout_repeat) + ",\n";
-    o += "  \"shortcuts_v\": 2,\n";
+    o += "  \"shortcuts_v\": 3,\n";
     o += "  \"shortcuts\": [";
     for (size_t i = 0; i < s.shortcuts.size(); i++) {
         if (i) o += ", ";

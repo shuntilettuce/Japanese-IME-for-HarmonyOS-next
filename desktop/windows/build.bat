@@ -38,15 +38,11 @@ if exist "%ROOT%\models\kkc_model_pure.bin" xcopy /D /Y /Q "%ROOT%\models\kkc_mo
 if exist "%ROOT%\models\kkc_lex_clean.bin" xcopy /D /Y /Q "%ROOT%\models\kkc_lex_clean.bin" "%DIST%\" >nul
 if exist "%ROOT%\models\kkc_variants_clean.tsv" xcopy /D /Y /Q "%ROOT%\models\kkc_variants_clean.tsv" "%DIST%\" >nul
 rem voice input parts (optional, not in git): models\voice_trie.bin (辞書の読みの発音の木) and models\voice_e1.bin (音響モデル)
-if exist "%ROOT%\models\voice_trie.bin" xcopy /D /Y /Q "%ROOT%\models\voice_trie.bin" "%DIST%\" >nul
-if exist "%ROOT%\models\voice_e1.bin" xcopy /D /Y /Q "%ROOT%\models\voice_e1.bin" "%DIST%\" >nul
 rem 音声入力 (β、11/23): E2plus2 の音素 (voice_e2ph.bin)・音素の辞書 (voice_lex_ph.bin)・XS2L (voice_xs2l.bin)・聞き間違いの表・表記ゆれの表
-if exist "%ROOT%\models\voice_e2ph.bin" xcopy /D /Y /Q "%ROOT%\models\voice_e2ph.bin" "%DIST%\" >nul
-if exist "%ROOT%\models\voice_lex_ph.bin" xcopy /D /Y /Q "%ROOT%\models\voice_lex_ph.bin" "%DIST%\" >nul
-if exist "%ROOT%\models\voice_xs2l.bin" xcopy /D /Y /Q "%ROOT%\models\voice_xs2l.bin" "%DIST%\" >nul
 if exist "%ROOT%\models\voice_hear_ops.tsv" xcopy /D /Y /Q "%ROOT%\models\voice_hear_ops.tsv" "%DIST%\" >nul
 if exist "%ROOT%\models\voice_variants.tsv" xcopy /D /Y /Q "%ROOT%\models\voice_variants.tsv" "%DIST%\" >nul
 rem 声の入力 (12/01): E3b の音素とキメラ音素 (voice_e3.bin)・XS3L0 (voice_xs3l0.bin)。あれば文節ツリーの画面 (辞書と表は上と同じ)
+rem 12/09: voice input uses only voice_e3.bin (ES4, int8) + voice_xs3l0.bin (XS4L BD). voice_lex_ph.bin is built from kkc_lex.bin on first use
 if exist "%ROOT%\models\voice_e3.bin" xcopy /D /Y /Q "%ROOT%\models\voice_e3.bin" "%DIST%\" >nul
 if exist "%ROOT%\models\voice_xs3l0.bin" xcopy /D /Y /Q "%ROOT%\models\voice_xs3l0.bin" "%DIST%\" >nul
 copy /Y "%HERE%install.ps1" "%DIST%\" >nul

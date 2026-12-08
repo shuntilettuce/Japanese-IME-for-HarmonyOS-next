@@ -726,6 +726,7 @@ TextService::Action TextService::classify(WPARAM vk, LPARAM lp, KeyEvent& ev, IT
         if (sc.second == "open_dict") return Action::OpenDict;
         if (sc.second == "model_toggle") return Action::ModelToggle;
         if (sc.second == "clip_history") return Action::ClipHistory;
+        if (sc.second == "voice_input") { if (voice_available()) return Action::VoiceInput; continue; }
     }
     if (!composing && (!ctx || keyboard_disabled(ctx))) return Action::None;
     if (open && layout_.loaded() && !ctrl && !alt && !read_only_context(ctx)) {
@@ -895,6 +896,28 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* ctx, WPARAM wp, LPARAM lp, BOOL*
         case Action::ClipHistory:
             // ショートカットキー「クリップボードの履歴」: 履歴の窓を出す (選ぶと今の入力欄に貼る)
             open_clip_history();
+            break;
+        case Action::VoiceInput:
+            // ショートカットキー「声の入力」: 入力欄のカーソルのすぐ下に小さい窓を出す。開いていれば録音の開始・停止
+            {
+                RECT rc = {};
+                HWND hwnd = nullptr;
+                bool ok = false;
+                if (ctx) edit(ctx, TF_ES_SYNC | TF_ES_READ, [&](TfEditCookie ec) {
+                    ComPtr<ITfContextView> view;
+                    TF_SELECTION sel = {};
+                    ULONG n = 0;
+                    BOOL clipped = FALSE;
+                    if (SUCCEEDED(ctx->GetActiveView(&view)) && SUCCEEDED(ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &n)) && n == 1) {
+                        ok = view->GetTextExt(ec, sel.range, &rc, &clipped) == S_OK && (rc.right > rc.left || rc.bottom > rc.top);
+                        view->GetWnd(&hwnd);
+                        sel.range->Release();
+                    }
+                });
+                if (!hwnd) hwnd = GetFocus();
+                place_fallback(ok, rc, hwnd);
+                open_voice(true, &rc);
+            }
             break;
         case Action::OpenDict: {
             // ショートカットキー「ユーザー辞書を開く」: 設定を --dict で起動し、辞書の欄を開く

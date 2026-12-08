@@ -53,6 +53,12 @@ public:
     // その読みではその表記を候補に出さない (Ctrl+Delete。MS-IME と同じ。回数 -1 として覚える。選び直すと戻る)
     void hide(const u16& reading, const u16& surface, bool keep_recent = true);
     bool hidden(const u16& reading, const u16& surface);
+    // 12/09 削除した候補の一覧 (設定アプリ): 消した (読み, 表記)。読みが空 = 読みに関係なく、その表記を含む候補を出さない
+    std::vector<std::pair<u16, u16>> hidden_list();
+    void unhide(const u16& reading, const u16& surface);   // 戻す
+    void unhide_all();
+    // 設定アプリで自分で足す。reading が空なら読みに関係なく隠す。足せなければ理由 (UTF-8)
+    std::string hide_manual(const u16& reading, const u16& surface);
     // 選んだことのある表記を回数の多い順に前へ (他の並びはそのまま)
     std::vector<u16> apply_order(const u16& reading, const std::vector<u16>& cands);
     // 予測: 読みが prefix で始まる、より長い読みで選んだ表記 (選んだ回数の多い順)

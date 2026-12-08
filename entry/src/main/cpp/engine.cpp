@@ -87,7 +87,7 @@ static_assert(sizeof(Ent) == 16, "Ent");
 struct PEnt { uint16_t a, b, lid, rid; int16_t cost; };
 static_assert(sizeof(PEnt) == 10, "PEnt");
 
-struct Edge { int s, e; ustr surf; int32_t lid, rid, cost; Kind kind; int mark = 0; };   // mark: M5 のマーク (ユーザー + 32 × 書き方)
+struct Edge { int s, e; ustr surf; int32_t lid, rid, cost; Kind kind; int mark = 0; int16_t hop = -1, hop2 = -1; };   // mark: M5 のマーク (ユーザー + 32 × 書き方)。hop・hop2: 声の聞き間違いの直しのエッジを作った操作の番号 (12/09 声の学習)
 
 // 英単語の一覧の項目 (Lex::latin_words)。小文字の綴り -> 表記・品詞・コスト
 struct LatinWord { ustr surf; int32_t lid, rid, cost; };
@@ -2258,6 +2258,7 @@ struct Model {
     // 迷いの入口 (12/01、声の入力の XS3L0): 区分の上位のビットの特徴 (確かさ・高低・2 位の段階・2 位の音素) の埋め込み。
     // モデルの最後の 'SAU1' の印の後ろ。無ければ nullptr (上位のビットは捨てる)
     const float *s_conf = nullptr, *s_hl = nullptr, *s_p2 = nullptr, *s_gate = nullptr;
+    const float *s_gap = nullptr, *s_hlc = nullptr;   // 12/09 XS4L: 間の段階・高低の確かさ ('SAU2'、無ければ nullptr)
     int vid(char32_t c) const { auto it = vocab.find(c); return it == vocab.end() ? UNK : it->second; }
 };
 
@@ -2493,6 +2494,128 @@ void layernorm(const float* x, int T, int d, const float* w, const float* b, flo
 }
 
 #include "voice_ph.inc"   // 音声入力 (β) の音素の入口 (kkc_convert_phones)
+#include "pos_voice.h"
+// 12/09: 音素の辞書 (voice_lex_ph.bin) を普通の辞書 (kkc_lex.bin、版 1) から作る。shuntllim の make_lex_ph.py と同じ結果 (バイト単位で一致)。
+// 読みを語ごとに発音の正規のかなに直し (phon.py の spoken・g2p・p2k)、新しい読みの順に並べ替える。語・表記・コスト・接続の表は元のまま
+namespace vph {
+inline ustr spoken_of(ustr r, int pc) {   // phon.py の spoken。pc = POS_VOICE の分類
+    for (auto& c : r) if (c >= U'ァ' && c <= U'ヶ') c -= 0x60;
+    if (pc == 1 && r.size() == 1 && (r[0] == U'は' || r[0] == U'へ' || r[0] == U'を'))
+        return ustr(1, r[0] == U'は' ? U'わ' : r[0] == U'へ' ? U'え' : U'お');
+    for (auto& c : r) { if (c == U'ぢ') c = U'じ'; else if (c == U'づ') c = U'ず'; }
+    if (pc == 2) {
+        static const char32_t* LONG[] = {U"おう", U"こう", U"そう", U"とう", U"のう", U"ほう", U"もう", U"よう", U"ろう", U"ごう", U"ぞう", U"どう", U"ぼう", U"ぽう", U"ょう",
+                                         U"えい", U"けい", U"せい", U"てい", U"ねい", U"へい", U"めい", U"れい", U"げい", U"ぜい", U"でい", U"べい", U"ぺい"};
+        for (const char32_t* a : LONG) {   // Python の str.replace と同じ (左から重ならずに置き換え)
+            ustr o;
+            for (size_t i = 0; i < r.size();) {
+                if (i + 1 < r.size() && r[i] == a[0] && r[i + 1] == a[1]) { o += a[0]; o += U'ー'; i += 2; }
+                else o += r[i++];
+            }
+            r.swap(o);
+        }
+    }
+    return r;
+}
+}  // namespace vph
+
+KKC_API uint8_t* kkc_make_lex_ph(const uint8_t* b, size_t size, size_t* out_size) {
+    if (out_size) *out_size = 0;
+    if (!b || size < 72 || memcmp(b, "KKL2", 4)) return nullptr;
+    int32_t ints[13]; memcpy(ints, b + 4, sizeof ints);
+    if (ints[0] != 1) return nullptr;
+    int64_t nr16, ns16; memcpy(&nr16, b + 56, 8); memcpy(&ns16, b + 64, 8);
+    const int64_t nconn = ints[9], conn16 = ints[10], nread = ints[11], nent = ints[12];
+    size_t off = 72;
+    auto arr = [&](size_t bytes) -> const uint8_t* { off = (off + 7) & ~size_t(7); const uint8_t* p = b + off; off += bytes; return off <= size ? p : nullptr; };
+    const size_t conn_b = size_t(nconn * nconn) * (conn16 ? 2 : 4);
+    const uint8_t* conn = arr(conn_b);
+    const uint32_t* r_off = (const uint32_t*)arr(size_t(nread + 1) * 4);
+    const uint32_t* e_first = (const uint32_t*)arr(size_t(nread + 1) * 4);
+    const uint8_t* ent = arr(size_t(nent) * 16);
+    const uint16_t* r_blob = (const uint16_t*)arr(size_t(nr16) * 2);
+    const uint8_t* s_blob = arr(size_t(ns16) * 2);
+    if (!conn || !r_off || !e_first || !ent || !r_blob || !s_blob) return nullptr;
+    vph::build_mora();
+    struct UH { size_t operator()(const ustr& x) const { size_t h = 1469598103934665603ull; for (char32_t c : x) h = (h ^ c) * 1099511628211ull; return h; } };
+    std::unordered_map<ustr, int, UH> kid;   // 新しい読み -> 番号
+    std::vector<ustr> keys;
+    std::unordered_map<ustr, int, UH> cache;  // 読み + 分類 -> 新しい読みの番号 (-1 = 音素にできない)
+    std::vector<std::pair<int, uint32_t>> ej;  // (新しい読みの番号, 語の番号)。語の番号の順に積む
+    ej.reserve(size_t(nent));
+    ustr r, ck;
+    for (int64_t i = 0; i < nread; i++) {
+        r.clear();
+        for (uint32_t k = r_off[i]; k < r_off[i + 1]; k++) {
+            char32_t c = r_blob[k];
+            if (c >= 0xD800 && c < 0xDC00 && k + 1 < r_off[i + 1]) { c = 0x10000 + ((c - 0xD800) << 10) + (r_blob[k + 1] - 0xDC00); k++; }
+            r.push_back(c);
+        }
+        for (uint32_t j = e_first[i]; j < e_first[i + 1]; j++) {
+            uint16_t lid; memcpy(&lid, ent + size_t(j) * 16 + 6, 2);
+            const int pc = lid < vph::POS_VOICE_COUNT ? vph::POS_VOICE[lid] - '0' : 0;
+            ck = r; ck.push_back(char32_t(pc));
+            auto it = cache.find(ck);
+            if (it == cache.end()) {
+                const auto P = vph::g2p(vph::spoken_of(r, pc));
+                ustr K; std::vector<int> st;
+                int id = -1;
+                if (!P.empty() && vph::p2k(P, K, st)) {
+                    auto kt = kid.find(K);
+                    if (kt == kid.end()) { kt = kid.emplace(K, int(keys.size())).first; keys.push_back(K); }
+                    id = kt->second;
+                }
+                it = cache.emplace(ck, id).first;
+            }
+            if (it->second >= 0) ej.push_back({it->second, j});
+        }
+    }
+    std::vector<int> rank(keys.size());
+    {
+        std::vector<int> ix(keys.size());
+        for (size_t k = 0; k < ix.size(); k++) ix[k] = int(k);
+        std::sort(ix.begin(), ix.end(), [&](int x, int y) { return keys[size_t(x)] < keys[size_t(y)]; });
+        for (size_t k = 0; k < ix.size(); k++) rank[size_t(ix[k])] = int(k);
+        std::vector<ustr> sk(keys.size());
+        for (size_t k = 0; k < ix.size(); k++) sk[k].swap(keys[size_t(ix[k])]);
+        keys.swap(sk);
+    }
+    std::stable_sort(ej.begin(), ej.end(), [&](const std::pair<int, uint32_t>& x, const std::pair<int, uint32_t>& y) { return rank[size_t(x.first)] < rank[size_t(y.first)]; });
+    std::vector<uint16_t> rb; std::vector<uint32_t> noff{0}, nfirst{0}, order;
+    order.reserve(ej.size());
+    size_t q = 0;
+    for (size_t k = 0; k < keys.size(); k++) {
+        for (char32_t c : keys[k]) {
+            if (c >= 0x10000) { c -= 0x10000; rb.push_back(uint16_t(0xD800 + (c >> 10))); rb.push_back(uint16_t(0xDC00 + (c & 1023))); }
+            else rb.push_back(uint16_t(c));
+        }
+        noff.push_back(uint32_t(rb.size()));
+        while (q < ej.size() && rank[size_t(ej[q].first)] == int(k)) order.push_back(ej[q++].second);
+        nfirst.push_back(uint32_t(order.size()));
+    }
+    const size_t ngroups = keys.size();
+    std::vector<uint8_t> o;
+    auto put = [&](const void* p, size_t n) { o.resize((o.size() + 7) & ~size_t(7), 0); const uint8_t* q = (const uint8_t*)p; o.insert(o.end(), q, q + n); };
+    int32_t ints2[13]; memcpy(ints2, ints, sizeof ints2); ints2[11] = int32_t(ngroups); ints2[12] = int32_t(order.size());
+    const int64_t r2 = int64_t(rb.size());
+    o.insert(o.end(), b, b + 4);
+    o.insert(o.end(), (const uint8_t*)ints2, (const uint8_t*)ints2 + 52);
+    o.insert(o.end(), (const uint8_t*)&r2, (const uint8_t*)&r2 + 8);
+    o.insert(o.end(), (const uint8_t*)&ns16, (const uint8_t*)&ns16 + 8);
+    put(conn, conn_b);
+    put(noff.data(), noff.size() * 4);
+    put(nfirst.data(), nfirst.size() * 4);
+    { std::vector<uint8_t> e2(order.size() * 16); for (size_t k = 0; k < order.size(); k++) memcpy(&e2[k * 16], ent + size_t(order[k]) * 16, 16); put(e2.data(), e2.size()); }
+    put(rb.data(), rb.size() * 2);
+    put(s_blob, size_t(ns16) * 2);
+    uint8_t* res = (uint8_t*)malloc(o.size());
+    if (!res) return nullptr;
+    memcpy(res, o.data(), o.size());
+    if (out_size) *out_size = o.size();
+    return res;
+}
+KKC_API void kkc_free_buf(void* p) { free(p); }
+
 }  // namespace
 
 // ユーザーごとに育つ小さいモデル (版 7 のモデル)。本体は固めたまま、確定した文から次の 3 つを動かす:
@@ -2595,6 +2718,7 @@ struct kkc_engine {
     std::unordered_map<ustr, int> kcache;
     std::vector<float> K;
     std::vector<float> last_u;
+    std::vector<uint8_t> heard_gap, heard_hlc;   // 12/09 次の kkc_convert_heard の間の段階・高低の確かさ (kkc_set_heard_extra)
     std::vector<Edge> ph_E;           // 直前の声の変換 (kkc_convert_phones・kkc_convert_heard) のラティス (スパンは音素の位置) と音素の数
     int ph_n = 0;
     std::vector<SegInfo> last_segs;   // 直前の変換の 1 位の語の区切り
@@ -2718,6 +2842,11 @@ bool load_model(Model& M, const void* data, size_t size) {
             r.off = o + 4;
             M.s_conf = r.arr<float>(size_t(10) * d); M.s_hl = r.arr<float>(size_t(3) * d); M.s_p2 = r.arr<float>(size_t(4) * d);
             M.s_gate = r.arr<float>(4);
+            const size_t o2 = (r.off + 7) & ~size_t(7);
+            if (r.ok && o2 + 4 <= size && !memcmp(r.p + o2, "SAU2", 4)) {
+                r.off = o2 + 4;
+                M.s_gap = r.arr<float>(size_t(4) * d); M.s_hlc = r.arr<float>(size_t(4) * d);
+            }
         }
     }
     return r.ok;
@@ -2743,6 +2872,10 @@ void encode(kkc_engine* E, const std::vector<int>& tok, const std::vector<int>& 
             const float gt = M.s_gate[p2];
             const float* ae = M.emb.row(alt, abuf.data());
             for (int i = 0; i < d; i++) xt[i] += sc[i] + sh[i] + sp[i] + gt * ae[i];
+            if (M.s_gap) {   // model.py encode: s_gap((f >> 8) & 3) + s_hlc((f >> 10) & 3)
+                const float *sg2 = M.s_gap + size_t((f >> 8) & 3) * d, *sl = M.s_hlc + size_t((f >> 10) & 3) * d;
+                for (int i = 0; i < d; i++) xt[i] += sg2[i] + sl[i];
+            }
         }
     }
     OPC(OP_ENC, 1); OPC(OP_TOK, T);
@@ -4632,6 +4765,15 @@ KKC_API int kkc_convert_phones(kkc_engine* e, const uint8_t* ids, int nids, int 
     return put16(res, out, cap);
 }
 
+// 12/09 XS4L: 次の kkc_convert_heard の聞いた音素ごとの間の段階 (0〜3) と高低の確かさ (0〜3)。モデルに 'SAU2' がある時だけ使う。n = 0 で消す
+KKC_API void kkc_set_heard_extra(kkc_engine* e, const uint8_t* gap, const uint8_t* hlc, int n) {
+    if (!e) return;
+    if (n <= 0 || !gap || !hlc) { e->heard_gap.clear(); e->heard_hlc.clear(); return; }
+    e->heard_gap.assign(gap, gap + n); e->heard_hlc.assign(hlc, hlc + n);
+}
+// 12/09: モデルが間の段階・高低の確かさを使うか (1 = 使う)
+KKC_API int kkc_heard_v2(kkc_engine* e) { return e && e->m.s_gap ? 1 : 0; }
+
 // 迷いつきの声の変換 (12/01、学習の kkn_add_heard と同じ入口。XS3L0 のように迷いの入口を学んだモデル用)。
 // 聞いた音素 i ごとに ids[i] (1〜42)・q1 = 1 位の −log p × 16・alt = 2 位の音素 (0 = 無し)・q2 = その −log p × 16・hl = 高低 (0 不明・1 L・2 H)。
 // 極太の直し (xs が null でなければ): xs[i*4..] = 置き換えの候補 (1〜42、255 = 消す、0 = 終わり) と xc = コスト ×16、
@@ -4659,8 +4801,10 @@ KKC_API int kkc_convert_heard(kkc_engine* e, const uint8_t* ids, const uint8_t* 
     };
     auto p2_of_q = [](int q) { const double p = std::exp(-q / 16.0); return p < 0.05 ? 0 : p < 0.15 ? 1 : p < 0.3 ? 2 : 3; };
     const Model& M = e->m;
-    auto pack = [&](int conf, int h, int p2, int a) {   // 学習の pack_feat と同じ (確かさは 1 から、0 = 特徴なし)
+    const bool hx = M.s_gap && int(e->heard_gap.size()) == n && int(e->heard_hlc.size()) == n;
+    auto pack = [&](int conf, int h, int p2, int a, int gap = 0, int hlc = 0) {   // 学習の pack_feat と同じ (確かさは 1 から、0 = 特徴なし)
         int v = ((conf + 1) << 4) | (h << 8);
+        if (M.s_gap) v |= ((gap & 3) << 12) | ((hlc & 3) << 14);
         if (p2 > 0 && a > 0) v |= (p2 << 10) | (M.vid(char32_t(0xE000 + a)) << 16);
         return v;
     };
@@ -4675,13 +4819,18 @@ KKC_API int kkc_convert_heard(kkc_engine* e, const uint8_t* ids, const uint8_t* 
         const int a = alt[i] >= 1 && alt[i] <= 42 && alt[i] != c ? alt[i] : 0;
         hmap[size_t(i)] = int(P.size());
         P.push_back(low_id(c));
-        F.push_back(pack(conf_of_q(q1[i]), hl[i] <= 2 ? hl[i] : 0, a ? p2_of_q(q2[i]) : 0, a ? low_id(uint8_t(a)) : 0));
+        F.push_back(pack(conf_of_q(q1[i]), hl[i] <= 2 ? hl[i] : 0, a ? p2_of_q(q2[i]) : 0, a ? low_id(uint8_t(a)) : 0,
+                         hx ? e->heard_gap[size_t(i)] : 0, hx ? e->heard_hlc[size_t(i)] : 0));
         if (!isv(c) && c != N_ && c != CL) {   // 母音の抜けた子音に母音を補う (確かさ 8)
             int k = i + 1;
             while (k < n && (ids[k] < 1 || ids[k] > 42)) k++;
             const bool nextv = k < n && isv(ids[k]);
             const bool glide = k < n && (ids[k] == Y || ids[k] == W);
-            if (!nextv && !glide) { P.push_back(c == SH || c == CH || c == J ? I_ : U_); F.push_back(pack(8, 0, 0, 0)); }
+            if (!nextv && !glide) {   // 補った母音に子音の後ろの間を移す (学習の kkn_add_heard と同じ)
+                const int gp = hx ? e->heard_gap[size_t(i)] : 0;
+                if (gp) F.back() &= ~(3 << 12);
+                P.push_back(c == SH || c == CH || c == J ? I_ : U_); F.push_back(pack(8, 0, 0, 0, gp, 0));
+            }
         }
     }
     while (!P.empty() && P.back() == CL) { P.pop_back(); F.pop_back(); }
@@ -4761,6 +4910,19 @@ KKC_API int kkc_ph_edges(kkc_engine* e, int32_t* s, int32_t* en, double* marg, d
     }
     return Mn;
 }
+
+// 12/09 声の学習: 直前の声の変換のエッジごとに、作った聞き間違いの操作の番号 2 つ (無ければ -1)。並びは kkc_ph_edges と同じ
+KKC_API int kkc_ph_edge_ops(kkc_engine* e, int32_t* ops2, int ecap) {
+    if (!e) return -2;
+    const auto& E = e->ph_E;
+    if (int(E.size()) > ecap) return -1;
+    for (size_t i = 0; i < E.size(); i++) { ops2[2 * i] = E[i].hop; ops2[2 * i + 1] = E[i].hop2; }
+    return int(E.size());
+}
+// 操作の番号 -> "CS	b	m" の形の名前 (聞き間違いの表 hear_ops.tsv の行の頭と同じ)。返り値は字数 (無ければ -1)
+KKC_API int kkc_voice_op_name(int i, char* out, int cap) { return vph::op_name(i, out, cap); }
+// 使う人ごとの操作のコストの足し引き (12/09 声の学習)。tsv の行 = 種類 TAB 正解の音 TAB 聞いた音 TAB 足すコスト (負で出やすく)。空で消す
+KKC_API int kkc_voice_op_bias(const char* tsv) { return vph::set_op_bias(tsv); }
 
 // 直前の kkc_convert の提案 (kkc_set_suggest がオンのとき)。表記を 0 区切りで out に、種類を kinds に。返り値は数 (out が足りなければ -1)
 KKC_API void kkc_set_typo_promote(kkc_engine* e, double per_char) { if (e) e->typo_promote = per_char; }

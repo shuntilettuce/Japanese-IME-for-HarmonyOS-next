@@ -97,6 +97,11 @@ function Invoke-AdminPart {
         Remove-OrRetire $to
         Rename-Item -LiteralPath "$to.new" -NewName $f -Force
     }
+    # 前の版の音声入力の部品 (0.8.4 で使わなくなった。音素の辞書は初回に作る)。配布物に無ければ消す
+    foreach ($f in @('voice_trie.bin', 'voice_e1.bin', 'voice_e2ph.bin', 'voice_lex_ph.bin', 'voice_xs2l.bin')) {
+        $to = Join-Path $Dest $f
+        if (($Copy -notcontains $f) -and (Test-Path -LiteralPath $to)) { Remove-OrRetire $to }
+    }
     foreach ($pair in (Get-Pairs)) {
         $p = Start-Process $pair.Reg -ArgumentList @('/s', "`"$(Join-Path $Dest $pair.Dll)`"") -Wait -PassThru
         if ($p.ExitCode -ne 0) { throw "登録に失敗しました ($($pair.Dll): $($p.ExitCode))" }

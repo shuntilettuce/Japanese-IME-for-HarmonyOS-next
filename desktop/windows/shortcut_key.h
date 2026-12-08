@@ -154,6 +154,7 @@ inline const std::vector<ShortcutFunc>& shortcut_funcs() {
         {"open_dict", L"ユーザー辞書を開く", false},
         {"model_toggle", L"変換モデルの切り替え", false},
         {"clip_history", L"クリップボードの履歴", false},
+        {"voice_input", L"声の入力 (開く・録音の開始と停止)", false},
     };
     return f;
 }

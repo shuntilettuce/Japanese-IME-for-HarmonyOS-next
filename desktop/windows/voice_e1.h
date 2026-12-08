@@ -3,6 +3,7 @@
 // 重みは voice_e1.bin (float16)。メルの表と窓も同じファイルに入っている
 // SHE2 (12/01、E3b の voice_e3.bin): 2 つ目の頭 (キメラ音素、nk2 列) と列ごとの高低も持つ。run の lc に 2 つ目の頭の対数確率
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -25,8 +26,61 @@ struct E1 {
         else f = (s << 31) | ((e + 112) << 23) | (m << 13);
         float v; std::memcpy(&v, &f, 4); return v;
     }
+    // 重みを読む順 (take の順)。行列 (int8 にする全結合の重みと 2 つ目の畳み込み) は rows > 0、それ以外は rows = 0 で cols 個
+    struct Seg { size_t rows, cols; };
+    static std::vector<Seg> plan(int d, int L, int K, int nk, int nk2, int nm) {
+        std::vector<Seg> v;
+        const int ch = 128, F2 = ((nm - 3) / 2 + 1 - 3) / 2 + 1;
+        auto vec = [&](size_t k) { v.push_back({0, k}); };
+        auto lin = [&](int out, int in) { v.push_back({size_t(out), size_t(in)}); vec(size_t(out)); };
+        auto ln = [&]() { vec(size_t(d)); vec(size_t(d)); };
+        vec(size_t(ch) * 9); vec(size_t(ch)); v.push_back({size_t(ch), size_t(ch) * 9}); vec(size_t(ch));
+        lin(d, ch * F2);
+        for (int l = 0; l < L; l++) {
+            ln(); lin(4 * d, d); lin(d, 4 * d);
+            ln(); lin(4 * d, d); lin(d, 4 * d);
+            ln(); lin(3 * d, d); lin(d, d);
+            ln(); lin(2 * d, d); vec(size_t(d) * K); vec(size_t(d));
+            vec(size_t(d)); vec(size_t(d)); vec(size_t(d)); vec(size_t(d));
+            lin(d, d); ln();
+        }
+        lin(nk, d);
+        if (nk2) lin(nk2, d);
+        return v;
+    }
+    // SHE2 (float16) -> SHE3 (行列は行ごとの対称 int8 = float32 の尺度 + int8、そのほかは float16)。12/09 ES4 を 38MB -> 約 19MB に
+    static std::vector<uint8_t> quantize(const uint8_t* p, size_t n) {
+        E1 e;
+        if (n < 44 || std::memcmp(p, "SHE2", 4) || !e.load(p, n)) return {};
+        size_t o = 4 + 40 + (e.win.size() + e.fb.size() + e.col.size() + e.hl2.size()) * 4;
+        std::vector<uint8_t> out(p, p + o);
+        std::memcpy(out.data(), "SHE3", 4);
+        size_t q = 0;
+        for (const Seg& g : plan(e.d, e.L, e.K, e.nk, e.nk2, e.nm)) {
+            if (!g.rows) {
+                out.insert(out.end(), p + o + q * 2, p + o + (q + g.cols) * 2);
+                q += g.cols;
+                continue;
+            }
+            std::vector<float> sc(g.rows);
+            std::vector<int8_t> w(g.rows * g.cols);
+            for (size_t r = 0; r < g.rows; r++) {
+                const float* row = e.W.data() + q + r * g.cols;
+                float m = 0;
+                for (size_t c = 0; c < g.cols; c++) m = std::max(m, std::fabs(row[c]));
+                sc[r] = m > 0 ? m / 127.0f : 1.0f;
+                for (size_t c = 0; c < g.cols; c++) w[r * g.cols + c] = int8_t(std::lround(std::max(-127.0f, std::min(127.0f, row[c] / sc[r]))));
+            }
+            const uint8_t* a = (const uint8_t*)sc.data();
+            out.insert(out.end(), a, a + sc.size() * 4);
+            out.insert(out.end(), (const uint8_t*)w.data(), (const uint8_t*)w.data() + w.size());
+            q += g.rows * g.cols;
+        }
+        return q == e.W.size() ? out : std::vector<uint8_t>();
+    }
     bool load(const uint8_t* p, size_t n) {
-        const bool v2 = n >= 44 && !std::memcmp(p, "SHE2", 4);
+        const bool v3 = n >= 44 && !std::memcmp(p, "SHE3", 4);
+        const bool v2 = v3 || (n >= 44 && !std::memcmp(p, "SHE2", 4));
         if (n < 40 || (!v2 && std::memcmp(p, "SHE1", 4))) return false;
         int32_t hd[10] = {}; std::memcpy(hd, p + 4, v2 ? 40 : 36);
         d = hd[0]; L = hd[1]; H = hd[2]; K = hd[3]; nk = hd[4]; nf = hd[5]; nm = hd[6]; nw = hd[7]; nc = hd[8]; nk2 = v2 ? hd[9] : 0;
@@ -35,9 +89,29 @@ struct E1 {
         fb.resize(size_t(nf) * nm); std::memcpy(fb.data(), p + o, fb.size() * 4); o += fb.size() * 4;
         col.resize(size_t(nc)); std::memcpy(col.data(), p + o, col.size() * 4); o += col.size() * 4;
         hl2.resize(size_t(nk2)); if (nk2) { std::memcpy(hl2.data(), p + o, hl2.size() * 4); o += hl2.size() * 4; }
-        const size_t nw16 = (n - o) / 2;
-        W.resize(nw16);
-        for (size_t i = 0; i < nw16; i++) { uint16_t h; std::memcpy(&h, p + o + 2 * i, 2); W[i] = h2f(h); }
+        if (v3) {   // 行列は int8 を戻し、そのほかは float16
+            W.clear();
+            for (const Seg& g : plan(d, L, K, nk, nk2, nm)) {
+                if (!g.rows) {
+                    if (o + g.cols * 2 > n) return false;
+                    for (size_t i = 0; i < g.cols; i++) { uint16_t h; std::memcpy(&h, p + o + 2 * i, 2); W.push_back(h2f(h)); }
+                    o += g.cols * 2;
+                    continue;
+                }
+                if (o + g.rows * 4 + g.rows * g.cols > n) return false;
+                const uint8_t* wq = p + o + g.rows * 4;
+                for (size_t r = 0; r < g.rows; r++) {
+                    float sc; std::memcpy(&sc, p + o + r * 4, 4);
+                    for (size_t c = 0; c < g.cols; c++) W.push_back(sc * float(int8_t(wq[r * g.cols + c])));
+                }
+                o += g.rows * 4 + g.rows * g.cols;
+            }
+            if (o != n) return false;
+        } else {
+            const size_t nw16 = (n - o) / 2;
+            W.resize(nw16);
+            for (size_t i = 0; i < nw16; i++) { uint16_t h; std::memcpy(&h, p + o + 2 * i, 2); W[i] = h2f(h); }
+        }
         size_t q = 0;
         auto take = [&](size_t k) { const float* r = W.data() + q; q += k; return r; };
         auto lin = [&](int out, int in) { Lin l; l.out = out; l.in = in; l.w = take(size_t(out) * in); l.b = take(size_t(out)); return l; };

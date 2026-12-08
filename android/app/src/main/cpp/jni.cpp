@@ -4,7 +4,11 @@
 #include <android/asset_manager_jni.h>
 #include <jni.h>
 
+#include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "ai_learn.h"
@@ -42,6 +46,22 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_shunti_japaneseime_Engine_nativeOpen
         return 0;
     }
     kkc_set_threads(h->e, threads);
+    // グライド入力の英語の語の一覧とキーの確率のネットワーク (HarmonyOS 版 napi_kkc.cpp と同じ。無くても動く。2026-12-08)
+    // どちらもエンジンの外の共通の表なので、エンジンを開き直しても 1 回だけ読む
+    static bool glide_loaded = false;
+    if (!glide_loaded) {
+        glide_loaded = true;
+        if (AAsset* a = AAssetManager_open(am, "glide_en.tsv", AASSET_MODE_BUFFER)) {
+            const void* b = AAsset_getBuffer(a);
+            if (b) kkc_glide_set_words(1, static_cast<const char*>(b), int(AAsset_getLength(a)));
+            AAsset_close(a);
+        }
+        if (AAsset* a = AAssetManager_open(am, "glide_nn.bin", AASSET_MODE_BUFFER)) {
+            const void* b = AAsset_getBuffer(a);
+            if (b) kkc_glide_set_net(b, int(AAsset_getLength(a)));
+            AAsset_close(a);
+        }
+    }
     return reinterpret_cast<jlong>(h);
 }
 
@@ -325,4 +345,120 @@ extern "C" JNIEXPORT jfloat JNICALL Java_com_shunti_japaneseime_Engine_nativeAiL
     auto* h = reinterpret_cast<Handle*>(p);
     if (!h) return -1;
     return kkc_ai::learn(h->ai, h->e, jstr16(env, ctx), jstr16(env, reading), jstr16(env, text));
+}
+
+// ---- グライド入力 (HarmonyOS 版 napi_kkc.cpp の GlideAsync・glide_rerank と同じ。2026-12-08) ----
+// Engine.kt はエンジンを 1 本の worker のスレッドからだけ呼ぶので、ここではロックしない
+namespace {
+// 変換の結果の覚え (左の文脈 + 0x1 + 読み -> パスのコストと 1 位)。なぞっている間の途中結果 (0.1 秒ごと) で同じ読みを何度も
+// 変換するので、覚えておいて指を離した時の選び直しを数十 ms にする
+std::unordered_map<std::u16string, std::pair<double, std::u16string>> g_rr_cache;
+
+// かなのなぞりの選び直し: 上位 10 個を「入力中の読みの後ろに足して変換したコスト + 800 × なぞりのコストの差」で選ぶ。
+// alts = 選ばなかった読みの変換の 1 位 (良い順、最大 5)。入力中の読みの全体を置き換える表記
+int glide_rerank(kkc_engine* e, const std::u16string& ctx, const std::u16string& prefix, const std::vector<std::u16string>& readings,
+                 const std::vector<float>& costs, std::vector<std::u16string>& alts) {
+    int pick = 0;
+    const int n = int(readings.size());
+    std::u16string pre = prefix.size() > 10 ? prefix.substr(prefix.size() - 10) : prefix;
+    std::vector<uint16_t> co(1 << 12);
+    double bs = 1e300;
+    std::vector<std::pair<double, std::u16string>> conv;   // (スコア, 変換の 1 位 + 読みの番号)
+    for (int i = 0; i < n && i < 10; i++) {   // 上位 10 (5 だと ふつうの が 5 位の外に落ちた)
+        const std::u16string kana = pre + readings[size_t(i)];
+        const std::u16string ck = ctx + u'\x01' + kana;
+        auto hit = g_rr_cache.find(ck);
+        if (hit == g_rr_cache.end()) {
+            std::pair<double, std::u16string> v(std::nan(""), std::u16string());
+            const int r = kkc_convert(e, reinterpret_cast<const uint16_t*>(ctx.data()), int(ctx.size()),
+                                      reinterpret_cast<const uint16_t*>(kana.data()), int(kana.size()), 1, 1, co.data(), int(co.size()));
+            double pc[1];
+            int32_t cnt[1], pe[256], pl[256];
+            uint16_t tx[1024];
+            if (r > 0 && kkc_last_paths(e, 1, pc, cnt, pe, pl, 256, tx, 1024) > 0) {
+                size_t k = 0;
+                while (k < co.size() && co[k]) k++;
+                v = {pc[0], std::u16string(reinterpret_cast<const char16_t*>(co.data()), k)};
+            }
+            if (g_rr_cache.size() > 4000) g_rr_cache.clear();
+            hit = g_rr_cache.emplace(ck, v).first;
+        }
+        if (std::isnan(hit->second.first)) continue;
+        const double sc = hit->second.first + 800.0 * (costs[size_t(i)] - costs[0]);
+        if (sc < bs) { bs = sc; pick = i; }
+        conv.emplace_back(sc, hit->second.second);
+        conv.back().second.push_back(char16_t(i));   // 読みの番号を後ろに付けておく (並べた後に選んだ読みを外す)
+    }
+    // 入力中の読みが長くて後ろの 10 字だけで変換したときは、全体を置き換える表記にならないので出さない
+    if (pre.size() == prefix.size()) {
+        std::sort(conv.begin(), conv.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        std::u16string top;
+        for (auto& c : conv) if (int(c.second.back()) == pick) top = c.second.substr(0, c.second.size() - 1);
+        for (auto& c : conv) {
+            if (int(c.second.back()) == pick) continue;
+            std::u16string t = c.second.substr(0, c.second.size() - 1);
+            if (t.empty() || t == top || std::find(alts.begin(), alts.end(), t) != alts.end()) continue;
+            alts.push_back(t);
+            if (alts.size() >= 5) break;
+        }
+    }
+    return pick;
+}
+
+jstring jstring16(JNIEnv* env, const std::u16string& s) { return env->NewString(reinterpret_cast<const jchar*>(s.data()), jsize(s.size())); }
+}  // namespace
+
+// 辞書の読みの木を作る (初めの 1 回は数百 ms)。mode 0 = かな、1 = 英字。返り値は木の節の数
+extern "C" JNIEXPORT jint JNICALL Java_com_shunti_japaneseime_Engine_nativeGlidePrepare(JNIEnv*, jclass, jlong p, jint mode) {
+    auto* h = reinterpret_cast<Handle*>(p);
+    return h ? kkc_glide_prepare(h->e, mode) : 0;
+}
+
+// なぞった軌跡から読み (mode 0) か英単語 (mode 1) の候補を出す。keys = キーの文字、kxy = キーの中心、pts = 軌跡
+// (どちらも x, y の並び。キーの横の間隔を 1 にした単位)。rerank = かなの選び直し (変換 10 回) をするか。
+// 返り値の並び: [pick, 候補の数 n, 読み × n, コスト × n, 時間 (ms), 選ばなかった読みの変換 …]
+extern "C" JNIEXPORT jobjectArray JNICALL Java_com_shunti_japaneseime_Engine_nativeGlide(JNIEnv* env, jclass, jlong p, jint mode,
+                                                                               jstring keys, jfloatArray kxy, jfloatArray pts,
+                                                                               jstring ctx, jstring prefix, jboolean rerank) {
+    auto* h = reinterpret_cast<Handle*>(p);
+    jclass str = env->FindClass("java/lang/String");
+    const auto t0 = std::chrono::steady_clock::now();
+    std::vector<std::u16string> readings, alts;
+    std::vector<float> costs;
+    int pick = 0;
+    const char* kc = env->GetStringUTFChars(keys, nullptr);
+    const std::string ks(kc);
+    env->ReleaseStringUTFChars(keys, kc);
+    std::vector<float> kv(size_t(env->GetArrayLength(kxy))), pv(size_t(env->GetArrayLength(pts)));
+    if (!kv.empty()) env->GetFloatArrayRegion(kxy, 0, jsize(kv.size()), kv.data());
+    if (!pv.empty()) env->GetFloatArrayRegion(pts, 0, jsize(pv.size()), pv.data());
+    const int nk = int(ks.size());
+    if (h && nk > 0 && int(kv.size()) == 2 * nk && pv.size() >= 4) {
+        std::vector<uint16_t> out(8192);
+        std::vector<float> cs(64);
+        const int n = kkc_glide_decode(h->e, mode, ks.data(), kv.data(), nk, pv.data(), int(pv.size() / 2), 10, out.data(), int(out.size()),
+                                       cs.data());
+        size_t st = 0;
+        for (int i = 0; i < n; i++) {
+            size_t e = st;
+            while (out[e]) e++;
+            readings.emplace_back(reinterpret_cast<const char16_t*>(out.data() + st), e - st);
+            costs.push_back(cs[size_t(i)]);
+            st = e + 1;
+        }
+        if (mode == 0 && n > 1 && rerank) pick = glide_rerank(h->e, jstr16(env, ctx), jstr16(env, prefix), readings, costs, alts);
+    }
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    const size_t n = readings.size();
+    jobjectArray arr = env->NewObjectArray(jsize(3 + 2 * n + alts.size()), str, nullptr);
+    auto put = [&](size_t i, jstring s) { env->SetObjectArrayElement(arr, jsize(i), s); env->DeleteLocalRef(s); };
+    put(0, env->NewStringUTF(std::to_string(pick).c_str()));
+    put(1, env->NewStringUTF(std::to_string(n).c_str()));
+    for (size_t i = 0; i < n; i++) {
+        put(2 + i, jstring16(env, readings[i]));
+        put(2 + n + i, env->NewStringUTF(std::to_string(costs[i]).c_str()));
+    }
+    put(2 + 2 * n, env->NewStringUTF(std::to_string(ms).c_str()));
+    for (size_t i = 0; i < alts.size(); i++) put(3 + 2 * n + i, jstring16(env, alts[i]));
+    return arr;
 }

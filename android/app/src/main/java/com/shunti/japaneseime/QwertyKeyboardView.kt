@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
@@ -44,6 +45,120 @@ class QwertyKeyboardView(
     private var repeating: Runnable? = null
 
     private val kana get() = h.inputMode == InputHandler.InputMode.HIRAGANA
+
+    // ---- グライド入力 (HarmonyOS 版 KeyboardView.ets の onGlideTouch と同じ。2026-12-08) ----
+    /** 設定のグライド入力 (既定オフ) */
+    var glide = false
+    private var gTrack = false       // 字のキーの上で押して、なぞりを集めている
+    private var gActive = false      // なぞりと決まった (このあと指を離してもキーの打鍵にしない)
+    private var gPts = ArrayList<Float>()   // 軌跡 (x, y の並び、この View の座標)
+    private var gX0 = 0f
+    private var gY0 = 0f
+    private var gBusy = false        // 途中結果を計算中 (重なったら次の分は飛ばす)
+    private var gPrevAt = 0L
+    private var gSeq = 0             // なぞりの番号 (前のなぞりの途中結果が遅れて届いたら捨てる)
+    private var glidePrev = ""       // 途中結果 (今指を離したら入る語)。指の上に浮かせる
+    private var glidePrevX = 0f
+    private var glidePrevY = 0f
+    private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val trailPath = Path()
+
+    /** なぞりで解くキー (かなは ー も)。英字の形では ー が無い */
+    private fun glideKeys() = if (kana) GLIDE_KEYS else GLIDE_KEYS.replace("-", "")
+
+    private fun glideRect(c: Char): RectF? = laidOut.firstOrNull { it.first.action == "char:$c" }?.second
+
+    /** キーの横の間隔 (q と w の中心の距離) */
+    private fun keyPitch(): Float {
+        val q = glideRect('q')
+        val w = glideRect('w')
+        return if (q != null && w != null) w.centerX() - q.centerX() else width / 10f
+    }
+
+    private fun onGlideKey(x: Float, y: Float): Boolean {
+        val k = keyAt(x, y) ?: return false
+        return k.action.startsWith("char:") && k.action.substring(5).let { it.length == 1 && it[0] in glideKeys() }
+    }
+
+    private fun resetGlide() {
+        gTrack = false
+        gActive = false
+        gSeq++
+        glidePrev = ""
+    }
+
+    /** キーの中心と軌跡を、キーの横の間隔を 1 にした単位にする。返り値 = (キーの文字, キーの中心, 軌跡) */
+    private fun glideArgs(): Triple<String, FloatArray, FloatArray> {
+        val p = keyPitch()
+        val ks = StringBuilder()
+        val kxy = ArrayList<Float>()
+        for (c in glideKeys()) {
+            val r = glideRect(c) ?: continue
+            ks.append(c)
+            kxy.add(r.centerX() / p)
+            kxy.add(r.centerY() / p)
+        }
+        return Triple(ks.toString(), kxy.toFloatArray(), FloatArray(gPts.size) { gPts[it] / p })
+    }
+
+    private fun caps() = if (shift == 2) 2 else if (shift == 1) 1 else 0
+
+    /** 途中結果: 0.1 秒ごとに、今までの軌跡で解いて指の上に出す。計算中なら飛ばす */
+    private fun updateGlidePreview() {
+        val now = System.currentTimeMillis()
+        if (gBusy || now - gPrevAt < 100 || gPts.size < 8) return
+        gBusy = true
+        gPrevAt = now
+        val seq = gSeq
+        val (ks, kxy, pts) = glideArgs()
+        val lx = gPts[gPts.size - 2]
+        val ly = gPts[gPts.size - 1]
+        h.glidePreview(ks, kxy, pts, caps()) { t ->
+            gBusy = false
+            if (seq != gSeq || !gActive) return@glidePreview
+            glidePrev = t
+            glidePrevX = maxOf(48 * dp, lx)
+            glidePrevY = maxOf(34 * dp, ly - 1.1f * keyPitch())   // 上の段でも欄の外に切れないように
+            invalidate()
+        }
+    }
+
+    private fun finishGlide() {
+        val (ks, kxy, pts) = glideArgs()
+        haptic()
+        // 英字の大文字: Shift なら頭だけ、Caps Lock なら全部 (Shift はキーを打った時と同じく 1 回で戻す)
+        val c = caps()
+        if (shift == 1) shift = 0
+        h.handleGlide(ks, kxy, pts, c)
+    }
+
+    private fun drawGlide(canvas: Canvas) {
+        if (!gActive || gPts.size < 4) return
+        trailPath.reset()
+        val from = maxOf(0, gPts.size - 120) and 1.inv()
+        trailPath.moveTo(gPts[from], gPts[from + 1])
+        var i = from + 2
+        while (i + 1 < gPts.size) { trailPath.lineTo(gPts[i], gPts[i + 1]); i += 2 }
+        trailPaint.color = theme.getValue("accent")
+        trailPaint.alpha = 153   // 0.6
+        trailPaint.strokeWidth = 5 * dp
+        canvas.drawPath(trailPath, trailPaint)
+        if (glidePrev.isEmpty()) return
+        text.textSize = 18 * dp
+        val tw = text.measureText(glidePrev)
+        val bh = 18 * dp + 8 * dp
+        rect.set(glidePrevX - tw / 2 - 12 * dp, glidePrevY - bh, glidePrevX + tw / 2 + 12 * dp, glidePrevY)
+        keyPaint.color = theme.getValue("candidateBg")
+        keyPaint.setShadowLayer(4 * dp, 0f, 1 * dp, theme.getValue("shadowColor"))
+        canvas.drawRoundRect(rect, 16 * dp, 16 * dp, keyPaint)
+        keyPaint.clearShadowLayer()
+        text.color = theme.getValue("textPrimary")
+        canvas.drawText(glidePrev, rect.centerX(), rect.centerY() - (text.descent() + text.ascent()) / 2, text)
+    }
 
     private fun rows(): List<List<Key>> {
         val r = tables.QWERTY_ROWS
@@ -109,6 +224,7 @@ class QwertyKeyboardView(
             }
         }
         laidOut = out
+        drawGlide(canvas)
     }
 
     private fun keyAt(x: Float, y: Float) = laidOut.firstOrNull { it.second.contains(x, y) }?.first
@@ -118,10 +234,22 @@ class QwertyKeyboardView(
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 // 2 本目の指が触れたら、前の指のキーをその時点で確定して、新しい指に移る (速く打つと指が重なる)
-                if (e.actionMasked == MotionEvent.ACTION_POINTER_DOWN) release()
+                if (e.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+                    // 2 本目の指 (速い打鍵) が来たらなぞりはやめる。なぞりと決まった後なら前の指は打鍵にしない
+                    if (gActive) pressed = null
+                    resetGlide()
+                    release()
+                }
                 val i = e.actionIndex
                 activeId = e.getPointerId(i)
                 pressed = keyAt(e.getX(i), e.getY(i))
+                if (e.actionMasked == MotionEvent.ACTION_DOWN && glide) {
+                    resetGlide()
+                    gTrack = onGlideKey(e.getX(i), e.getY(i))
+                    gPts = arrayListOf(e.getX(i), e.getY(i))
+                    gX0 = e.getX(i)
+                    gY0 = e.getY(i)
+                }
                 haptic()
                 longFired = false
                 when (pressed?.action) {
@@ -136,6 +264,22 @@ class QwertyKeyboardView(
             MotionEvent.ACTION_MOVE -> {
                 // 押したまま隣のキーへずらしたら、離した所のキーにする (打ち間違いを直せる)
                 val i = e.findPointerIndex(activeId)
+                if (gTrack && i >= 0) {
+                    // 途中の点 (履歴) も拾う (速くなぞると 1 回の MOVE に何点も入る)
+                    for (hh in 0 until e.historySize) { gPts.add(e.getHistoricalX(i, hh)); gPts.add(e.getHistoricalY(i, hh)) }
+                    gPts.add(e.getX(i))
+                    gPts.add(e.getY(i))
+                    if (!gActive && Math.hypot((e.getX(i) - gX0).toDouble(), (e.getY(i) - gY0).toDouble()) > GLIDE_START * keyPitch()) {
+                        gActive = true
+                        cancelLong()
+                        pressed = null
+                    }
+                    if (gActive) {
+                        updateGlidePreview()
+                        invalidate()
+                        return true
+                    }
+                }
                 val k = if (i >= 0) keyAt(e.getX(i), e.getY(i)) else null
                 if (k != null && k !== pressed && pressed?.action !in setOf("del", "left", "right")) {
                     cancelLong()
@@ -144,10 +288,22 @@ class QwertyKeyboardView(
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                if (gActive && e.getPointerId(e.actionIndex) == activeId) {   // なぞりの終わり: キーの打鍵にしない
+                    gPts.add(e.getX(e.actionIndex))
+                    gPts.add(e.getY(e.actionIndex))
+                    pressed = null
+                    release()
+                    finishGlide()
+                    resetGlide()
+                    invalidate()
+                    return true
+                }
+                gTrack = false
                 if (e.getPointerId(e.actionIndex) == activeId) release()   // 前の指が後から離れたときは確定済み
                 invalidate()
             }
             MotionEvent.ACTION_CANCEL -> {
+                resetGlide()
                 stopRepeat()
                 cancelLong()
                 pressed = null
@@ -228,5 +384,11 @@ class QwertyKeyboardView(
     private fun stopRepeat() {
         repeating?.let { timers.removeCallbacks(it) }
         repeating = null
+    }
+
+    companion object {
+        private const val GLIDE_KEYS = "qwertyuiopasdfghjkl-zxcvbnm"
+        // 押した所からキーの横の間隔のこの倍だけ動いたらなぞりとみなす (打鍵のずれでは届かない)
+        private const val GLIDE_START = 0.8
     }
 }

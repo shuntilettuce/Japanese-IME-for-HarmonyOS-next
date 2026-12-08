@@ -26,8 +26,8 @@ android {
         applicationId = "com.shunti.japaneseime.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 12
-        versionName = "1.3.7"
+        versionCode = 13
+        versionName = "1.3.8"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
     // リリースの署名: android/keystore.properties (git には入れない) があれば使う
@@ -58,7 +58,7 @@ android {
     }
     // 辞書とモデルは圧縮しない (端末でそのままメモリに写して使う)
     androidResources {
-        noCompress += listOf("bin", "ttf")
+        noCompress += listOf("bin", "ttf", "tsv")
     }
     packaging {
         jniLibs { useLegacyPackaging = false }
@@ -70,8 +70,10 @@ android {
 // libkkc.so (engine.cpp + jni.cpp) を NDK の clang で作る。CMake は使わない (入っていなくてよい)
 val buildKkc by tasks.registering(Exec::class) {
     val out = layout.buildDirectory.file("kkc/jniLibs/arm64-v8a/libkkc.so")
-    val sources = listOf(File(engineDir, "engine.cpp"), File(engineDir, "glide.cpp"), File(engineDir, "glide_nn.cpp"), file("src/main/cpp/jni.cpp"))
-    inputs.files(sources, File(engineDir, "engine.h"), File(engineDir, "glide.h"), File(engineDir, "glide_nn.h"), File(engineDir, "ai_learn.h"), File(engineDir, "phrase_ends.h"), File(engineDir, "../../../../desktop/core/pos_classes.h"))
+    val sources = listOf(File(engineDir, "engine.cpp"), File(engineDir, "glide.cpp"), File(engineDir, "glide_nn.cpp"), file("src/main/cpp/jni.cpp"), file("src/main/cpp/voice_jni.cpp"))
+    val voiceDir = File(repo, "desktop/windows")   // 声の入力の部品 (voice_heard_core.h ほか、Windows の声の窓と共通)
+    inputs.files(sources, File(engineDir, "engine.h"), File(engineDir, "glide.h"), File(engineDir, "glide_nn.h"), File(engineDir, "ai_learn.h"), File(engineDir, "phrase_ends.h"), File(engineDir, "../../../../desktop/core/pos_classes.h"), File(engineDir, "pos_voice.h"), File(engineDir, "voice_ph.inc"),
+        File(voiceDir, "voice_heard_core.h"), File(voiceDir, "voice_core.h"), File(voiceDir, "voice_e1.h"))
     outputs.file(out)
     val os = System.getProperty("os.name").lowercase()
     val host = when {
@@ -84,7 +86,7 @@ val buildKkc by tasks.registering(Exec::class) {
     executable = File(android.sdkDirectory, "ndk/$ndkVer/toolchains/llvm/prebuilt/$host/bin/$exe").path
     args(
         "--target=aarch64-linux-android26", "-O3", "-std=c++17", "-fPIC", "-ffp-contract=fast", "-fno-math-errno",
-        "-fvisibility=hidden", "-DNDEBUG", "-I", engineDir.path, "-shared", "-static-libstdc++",
+        "-fvisibility=hidden", "-DNDEBUG", "-I", engineDir.path, "-I", voiceDir.path, "-shared", "-static-libstdc++",
         *sources.map { it.path }.toTypedArray(),
         "-landroid", "-llog", "-Wl,--gc-sections", "-s", "-o", out.get().asFile.path,
     )
@@ -98,10 +100,14 @@ val copyAiAssets by tasks.registering(Copy::class) {
         if (missing.isNotEmpty()) throw GradleException("辞書とモデルがありません ($missing)。リポジトリの直下で python tools/fetch_ai_assets.py を実行してください")
     }
     from(rawfile) { include(names) }
+    // グライド入力 (英語の語の一覧・キーの確率のネットワーク。拼音の glide_zh.tsv は入れない。2026-12-08)
+    from(rawfile) { include("glide_en.tsv", "glide_nn.bin") }
     // キーボード・候補のフォント (HarmonyOS 版と同じ 2 本。tools/build_ud_font.py で作る。JpFont.kt)
     from(rawfile) { include("font/BIZUDPGothic-Regular.ttf", "font/NotoSansJP-Fallback.ttf") }
     // 軽量の変換モデル (設定で選ぶ。リポジトリの models/、tools/fetch_ai_assets.py で取得。無ければ標準だけ)
     from(File(repo, "models")) { include("kkc_model_light.bin") }
+    // 声の入力 (2026-12-09): ES4 int8・XS4L BD・聞き間違いの表・表記ゆれの表。音素の辞書は端末で kkc_lex.bin から作る (VoiceEngine)
+    from(File(repo, "models")) { include("voice_e3.bin", "voice_xs3l0.bin", "voice_hear_ops.tsv", "voice_variants.tsv") }
     into(layout.buildDirectory.dir("kkc/assets"))
 }
 

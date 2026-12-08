@@ -102,6 +102,19 @@ class Settings(context: Context) {
         get() = p.getBoolean("liveWait", false)
         set(v) = p.edit().putBoolean("liveWait", v).apply()
 
+    /** グライド入力 (既定オフ): QWERTY のキーをなぞって入力する (ローマ字・英語。HarmonyOS 版と同じ。2026-12-08) */
+    var glideEnabled: Boolean
+        get() = p.getBoolean("glideEnabled", false)
+        set(v) = p.edit().putBoolean("glideEnabled", v).apply()
+    /** 声の入力 (2026-12-09)。オンなら何も入力していない時に候補バーの左端にマイクのボタン */
+    /** 声の入力の学習 (β、12/09。既定はオフ) */
+    var voiceLearn: Boolean
+        get() = p.getBoolean("voiceLearn", false)
+        set(v) = p.edit().putBoolean("voiceLearn", v).apply()
+    var voiceEnabled: Boolean
+        get() = p.getBoolean("voiceEnabled", false)
+        set(v) = p.edit().putBoolean("voiceEnabled", v).apply()
+
     /** AI学習 (既定オフ): 確定した文から、変換の点に上乗せする小さいモデルを端末の中で育てる (PC 版と同じ) */
     var aiLearn: Boolean
         get() = p.getBoolean("aiLearn", false)

@@ -36,15 +36,21 @@ void open_hand() {
 
 // 声の入力の窓 (shunti_voice.exe)。録音も認識もこの PC の中だけ。窓はフォーカスを取らず、選んだ文を今の入力欄へ送る
 // 部品が揃っているときだけメニューに出す (声の部品は別に入れる。無い配布物ではメニューも出さない)
+}  // namespace
 bool voice_available() {
     std::error_code ec;
-    return std::filesystem::exists(module_dir() / L"shunti_voice.exe", ec) && std::filesystem::exists(module_dir() / L"voice_trie.bin", ec) &&
-           std::filesystem::exists(module_dir() / L"voice_e1.bin", ec);
+    return std::filesystem::exists(module_dir() / L"shunti_voice.exe", ec) && std::filesystem::exists(module_dir() / L"voice_e3.bin", ec) &&
+           std::filesystem::exists(module_dir() / L"voice_xs3l0.bin", ec);
 }
-void open_voice() {
+// toggle = ショートカットキーから: 窓が開いていれば録音の開始・停止、無ければ開く
+// at = 入力欄のカーソルの四角 (あれば、その近くに小さい窓で出す)
+void open_voice(bool toggle, const RECT* at) {
     std::wstring exe = (module_dir() / L"shunti_voice.exe").wstring();
-    ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, nullptr, SW_SHOWNOACTIVATE);
+    std::wstring args = toggle ? L"--toggle" : L"";
+    if (at) args += L" --at " + std::to_wstring(at->left) + L"," + std::to_wstring(at->top) + L"," + std::to_wstring(at->right) + L"," + std::to_wstring(at->bottom);
+    ShellExecuteW(nullptr, L"open", exe.c_str(), args.empty() ? nullptr : args.c_str(), nullptr, SW_SHOWNOACTIVATE);
 }
+namespace {
 }  // namespace
 
 

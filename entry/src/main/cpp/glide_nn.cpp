@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -41,15 +42,48 @@ void linear(const float* W, const float* b, const float* x, float* y, int in, in
 
 bool Net::load(const void* data, size_t n) {
     d_ = 0;
-    if (n < 8 || memcmp(data, "GNN1", 4) != 0) return false;
+    if (n < 8) return false;
+    const bool q8 = memcmp(data, "GNN2", 4) == 0;   // 12/08: 行列を行ごとの int8 にした形 (shuntllim/glide/nn/quantize.py)。読むときに float に戻す
+    if (!q8 && memcmp(data, "GNN1", 4) != 0) return false;
     int32_t d;
     memcpy(&d, static_cast<const char*>(data) + 4, 4);
+    if (d <= 0 || d % 8 != 0 || d > 4096) return false;
     const size_t D = size_t(d), H = 4 * D, S = D / 8;
     const size_t per_blk = D * 7 + D + D + D + H * D + H + D * H + D + S * D + S + D * S + D;
     const size_t total = D * 8 * 3 + D + 5 * per_blk + D * D * 2 + D + D + D + 65 * D + 65;
-    if (n != 8 + total * 4) return false;
-    w_.resize(total);
-    memcpy(w_.data(), static_cast<const char*>(data) + 8, total * 4);
+    if (!q8) {
+        if (n != 8 + total * 4) return false;
+        w_.resize(total);
+        memcpy(w_.data(), static_cast<const char*>(data) + 8, total * 4);
+    } else {
+        // 並びは GNN1 と同じ。行列は [float32 の倍率 × 行数][int8 × 行数 × 列数]、ほかは float32
+        struct Part { size_t rows, cols; };   // cols == 0 なら float32 のまま (rows 個)
+        std::vector<Part> plan = {{D * 8 * 3, 0}, {D, 0}};
+        for (int i = 0; i < 5; i++) {
+            const Part blk[] = {{D * 7, 0}, {D, 0}, {D, 0}, {D, 0}, {H, D}, {H, 0}, {D, H}, {D, 0}, {S, D}, {S, 0}, {D, S}, {D, 0}};
+            plan.insert(plan.end(), std::begin(blk), std::end(blk));
+        }
+        const Part tail[] = {{D, 2 * D}, {D, 0}, {D, 0}, {D, 0}, {65, D}, {65, 0}};
+        plan.insert(plan.end(), std::begin(tail), std::end(tail));
+        size_t need = 8;
+        for (const Part& pt : plan) need += pt.cols ? pt.rows * 4 + pt.rows * pt.cols : pt.rows * 4;
+        if (n != need) return false;
+        w_.resize(total);
+        const char* src = static_cast<const char*>(data) + 8;
+        float* dst = w_.data();
+        for (const Part& pt : plan) {
+            if (!pt.cols) { memcpy(dst, src, pt.rows * 4); src += pt.rows * 4; dst += pt.rows; continue; }
+            const char* qs = src + pt.rows * 4;
+            for (size_t r = 0; r < pt.rows; r++) {
+                float sc;
+                memcpy(&sc, src + r * 4, 4);
+                const int8_t* row = reinterpret_cast<const int8_t*>(qs + r * pt.cols);
+                for (size_t c = 0; c < pt.cols; c++) dst[c] = sc * float(row[c]);
+                dst += pt.cols;
+            }
+            src = qs + pt.rows * pt.cols;
+        }
+    }
     const float* p = w_.data();
     auto take = [&](size_t k) { const float* q = p; p += k; return q; };
     stem_ = take(D * 8 * 3); stemb_ = take(D);

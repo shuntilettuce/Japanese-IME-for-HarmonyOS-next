@@ -381,6 +381,31 @@ class AiConverter(private val engine: Engine, private val worker: ExecutorServic
 
     fun complete(prefix: String, max: Int) = engine.complete(prefix, max)
 
+    // ---- グライド入力 (HarmonyOS 版 AiConverter.glidePrepare・glide と同じ。2026-12-08) ----
+    private val glidePrepared = booleanArrayOf(false, false)
+
+    /** なぞりのかな (mode 0) の選ばなかった読みの変換。入力中の読みが glideAltComp のときだけ、提案として候補の帯に足す */
+    var glideAltComp = ""
+    var glideAlts: List<String> = emptyList()
+
+    /** 辞書の読みの木を裏で作っておく (初めの 1 回は数百 ms。なぞった時に無ければ作るが、待たせないように前もって) */
+    fun glidePrepare(mode: Int) {
+        if (glidePrepared[mode] || worker.isShutdown) return
+        glidePrepared[mode] = true
+        worker.execute { runCatching { engine.glidePrepare(mode) } }
+    }
+
+    /** なぞりを裏で解いて、結果を main のスレッドで done に渡す */
+    fun glide(mode: Int, keys: String, kxy: FloatArray, pts: FloatArray, ctx: String, prefix: String, rerank: Boolean,
+              done: (Engine.GlideResult) -> Unit) {
+        if (worker.isShutdown) return
+        glidePrepared[mode] = true
+        worker.execute {
+            val r = runCatching { engine.glide(mode, keys, kxy, pts, ctx, prefix, rerank) }.getOrNull() ?: return@execute
+            main.post { done(r) }
+        }
+    }
+
     /** AI学習のオン・オフ (path = 保存先、null ならオフ。変換と同じ作業用のスレッドで) */
     fun setAiLearn(path: String?) {
         if (!worker.isShutdown) worker.execute { runCatching { engine.setAiLearn(path) } }

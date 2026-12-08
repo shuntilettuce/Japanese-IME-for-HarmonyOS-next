@@ -32,10 +32,11 @@ import java.util.concurrent.Executors
  * 下にキーボード (フリック / QWERTY / 記号・絵文字の一覧 / メニュー のどれか)。
  * 置き方は 3 通り: 普通 (幅と左右の位置を設定で変えられる)・片手 (左か右に寄せる)・フローティング (画面の上の好きな所)。
  */
-class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host {
+class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePanel.Host {
     companion object {
         const val AI_LEARN_FILE = "ai_learn.bin"   // AI学習で育てた中身 (filesDir の中。学習のリセットで消す)
         private const val EXTRA_SENSITIVE = "android.content.extra.IS_SENSITIVE"   // ClipDescription.EXTRA_IS_SENSITIVE (API 33)
+        private const val MIC_MARK = "\u0001mic\u0001"   // 声の入力のマイクのチップ (絵文字は使わず、ic_mic を描く)
         private const val CLIP_PREFIX = "\u0001clip\u0001"   // 候補の帯の中で、貼り付けのチップを見分ける印 (表示はしない)
     }
 
@@ -66,6 +67,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host {
     private var palette: PaletteView? = null
     private var lastSub: InputHandler.SubMode? = null
     private var menu: MenuView? = null
+    private var voicePanel: VoicePanel? = null
     private var root: FrameLayout? = null
     private var block: LinearLayout? = null   // 候補の帯 + キーボード (片手・フローティングで動かす塊)
     private var theme: Map<String, Int> = emptyMap()
@@ -75,6 +77,12 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host {
     private lateinit var clipStore: ClipStore
     private val clipWorker = Executors.newSingleThreadExecutor()   // 画像・動画の写しを取る (変換の worker を待たせない)
     private var freshClip: ClipStore.Clip? = null
+    // 声の入力 (2026-12-09): 何も入力していない時に候補バーの左端にマイク。結果は候補バーに並べ、押すと確定
+    private var voice: VoiceEngine? = null
+    private var voiceCands: List<String> = emptyList()
+    // 声の入力の画面をキーボードの場所に出しているか (録音・変換中・結果)。取り消しか確定で false に戻る
+    private var voiceShowing = false
+    private var voiceLearn: VoiceLearn? = null
     private val thumbs = android.util.LruCache<Long, android.graphics.Bitmap>(40)
     private var clipboard: ClipboardManager? = null
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { readClip() }
@@ -90,6 +98,19 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host {
         settings = Settings(this)
         haptics = Haptics(this)
         recent = RecentSymbols(getSharedPreferences("shunti", MODE_PRIVATE), tables.DEFAULT_RECENT_SYMBOLS)
+        voiceLearn = VoiceLearn(this)
+        voice = VoiceEngine(this).also { v ->
+            v.onChange = { syncVoicePanel(); render() }
+            v.onLevels = { lv -> voicePanel?.setLevels(lv, v.recordedSec) }
+            v.onResult = { c ->
+                voiceCands = c
+                if (c.isEmpty()) {
+                    android.widget.Toast.makeText(this, "聞き取れませんでした", android.widget.Toast.LENGTH_SHORT).show()
+                    voiceShowing = false
+                } else voicePanel?.showResult(c, v.tree)
+                render()
+            }
+        }
         input = InputHandler(this, tables, learning, settings, UserDict.get(this))
         clipStore = ClipStore.get(this)
         clipboard = (getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager)?.also { it.addPrimaryClipChangedListener(clipListener) }
@@ -118,6 +139,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host {
                 // 品詞の記録の無い (前の版の) 学習の表記は、読みと表記だけで網をたどって品詞を決める (PC 版と同じ。2026-11-09)
                 learning.lidResolver = ai?.let { a -> { r: String, s: String -> a.resolveLid(r, s) } }
                 ai?.setAiLearn(aiLearnPath())
+                if (settings.glideEnabled) ai?.glidePrepare(0)   // グライド入力の辞書の木を前もって (なぞった時に待たせない)
                 userSynced = -1   // 新しいエンジンにユーザー辞書を入れ直す
                 sentForms = null
                 syncUserWords()
@@ -166,16 +188,18 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host {
             it.hints = settings.flickHints
             it.rowH = rowH
         }
-        val qw = QwertyKeyboardView(this, input, tables, ::tick, ::special).also { it.theme = theme; it.totalH = kbH }
+        val qw = QwertyKeyboardView(this, input, tables, ::tick, ::special).also { it.theme = theme; it.totalH = kbH; it.glide = settings.glideEnabled }
         val gd = GodanKeyboardView(this, input, tables, ::tick).also { it.theme = theme; it.totalH = kbH; it.mirror = settings.godanMirror }
         val pal = PaletteView(this, input, tables, recent, ::tick).also { it.theme = theme; it.totalH = kbH }
         val mv = MenuView(this, this, ::tick).also { it.theme = theme; it.totalH = kbH }
+        val vp = VoicePanel(this, ::tick).also { it.host = this; it.theme = theme; it.totalH = kbH; it.visibility = View.GONE; it.learn = voiceLearn }
         val frame = FrameLayout(this).apply {
             addView(kb)
             addView(qw)
             addView(gd)
             addView(pal)
             addView(mv)
+            addView(vp)
         }
         // 候補の帯 (横に動かせる) と、右端の ⚙
         val b = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -281,6 +305,8 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host {
         godan = gd
         palette = pal
         menu = mv
+        voicePanel = vp
+        if (voiceShowing && voiceCands.isNotEmpty()) vp.showResult(voiceCands, voice?.tree) else syncVoicePanel()
         block = blk
         root = r
         styleNavBar()
@@ -424,6 +450,10 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host {
         engine?.setSuggest(settings.separateSuggest)
         engine?.allowSlurs = settings.allowSlurs
         ai?.setAiLearn(aiLearnPath())   // 設定で変えた・学習のリセットで消された
+        qwerty?.glide = settings.glideEnabled   // グライド入力 (設定で変えた)
+        if (settings.glideEnabled) ai?.glidePrepare(0)
+        Suppressed.load(this)   // 設定の画面で戻した候補を読み直す
+        if (settings.voiceEnabled && hasMic()) voice?.prepare()   // 声の部品を前もって開く (初回は音素の辞書を作る)
         syncUserWords()
     }
 
@@ -462,6 +492,9 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host {
     /** キーボードだけを隠したとき (ナビゲーションバーの ∨ など)。標準の処理より先に、入力中の文字を確定して状態を空にする */
     override fun onFinishInputView(finishingInput: Boolean) {
         if (!finishingInput) input.onViewHidden()
+        voice?.cancel()
+        voiceCands = emptyList()
+        voiceShowing = false
         super.onFinishInputView(finishingInput)
     }
 
@@ -644,6 +677,52 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host {
      * 「貼り付け」と同じ)。アプリ自身がクリップボードを読むので、キーボードがクリップボードを読めないとき
      * (端末の設定や機種によって止められることがある) でも貼り付けられる。頼めない入力欄では、読めればキーボードから入れる
      */
+    private fun hasMic() = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    /** マイクを押した: 権限が無ければ設定の画面で求める。あれば録音の開始・停止 */
+    private fun onMic() {
+        if (!hasMic()) {
+            startActivity(Intent(this, MainActivity::class.java).putExtra("section", "mic").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        }
+        if (voice?.state == VoiceEngine.State.RECORDING) { voice?.toggle(); return }
+        voiceCands = emptyList()
+        voiceShowing = true
+        voice?.prepare { voiceLearn?.reload(settings.voiceLearn) }   // 設定と記録を読み直して、聞き間違いの癖をエンジンに当てる (部品を開いた後)
+        voice?.toggle()
+        syncVoicePanel()
+        render()
+    }
+
+    /** 声の画面を録音・変換の状態に合わせる (結果は onResult が出す) */
+    private fun syncVoicePanel() {
+        val p = voicePanel ?: return
+        when (voice?.state) {
+            VoiceEngine.State.RECORDING -> p.showRecording()
+            VoiceEngine.State.BUSY -> p.showBusy("変換中…")
+            VoiceEngine.State.LOADING -> p.showBusy("準備中… (初回は数十秒かかります)")
+            else -> {}
+        }
+    }
+
+    override fun voiceStop() {
+        if (voice?.state == VoiceEngine.State.RECORDING) voice?.toggle()
+    }
+
+    override fun voiceCancel() {
+        voice?.cancel()
+        voiceCands = emptyList()
+        voiceShowing = false
+        render()
+    }
+
+    override fun voiceCommit(text: String) {
+        currentInputConnection?.commitText(text, 1)
+        voiceCands = emptyList()
+        voiceShowing = false
+        render()
+    }
+
     private fun pasteFromClipboard() {
         input.commitShown()   // 入力中の残りは先に確定する (paste と同じ)
         // アプリが貼り付けた字は、取消キーで戻せるように後から記録する (記録していなくて戻せなかった。ユーザー 2026-11-03)
@@ -760,10 +839,12 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host {
             }
             else -> flick
         }
+        val shownV: View? = if (voiceShowing) voicePanel else shown
+        voicePanel?.visibility = if (voiceShowing) View.VISIBLE else View.GONE
         godan?.mirror = settings.godanMirror   // 設定の変更を毎回読む (キーボードを作り直さなくても効くように)
         for (v in listOf(flick, qwerty, godan, palette, menu)) {
-            v?.visibility = if (v === shown) View.VISIBLE else if (v === flick) View.INVISIBLE else View.GONE
-            if (v === shown) v?.invalidate()
+            v?.visibility = if (v === shownV) View.VISIBLE else if (v === flick) View.INVISIBLE else View.GONE
+            if (v === shownV) v?.invalidate()
         }
 
         // 候補の帯: 入力中は変換の候補。そうでなければ貼り付け (新しいコピー) と、確定の後の絵文字
@@ -772,6 +853,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host {
         val sel = if (input.inputState == InputHandler.InputState.SELECTING || inBunsetsu) input.selectedCandidateIndex else -1
 
         val chips = ArrayList<Pair<String, () -> Unit>>()
+        var micAt = -1
         val suggAt = HashSet<Int>()   // 提案のチップ (強調色に ✦)
         if (input.inputState != InputHandler.InputState.IDLE) {
             for ((i, s) in input.candidates.withIndex()) chips.add((if (s == input.typoTop) "“$s”" else s) to { input.commitCandidate(i) })
@@ -789,6 +871,17 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host {
                 }
             }
         } else {
+            // 声の入力: 左端にマイク (録音中は止めるボタン)。結果の文はその後ろに並べる
+            if (settings.voiceEnabled) {
+                val label = when (voice?.state) {
+                    VoiceEngine.State.RECORDING -> "止める"
+                    VoiceEngine.State.BUSY -> "変換中…"
+                    VoiceEngine.State.LOADING -> "準備中…"
+                    else -> MIC_MARK
+                }
+                chips.add(label to { onMic() })
+                micAt = chips.size - 1
+            }
             freshClip?.let { c ->
                 val preview = when (c.kind) {
                     0 -> c.text.replace('\n', ' ').let { if (it.length > 14) it.take(14) + "…" else it }
@@ -803,12 +896,20 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host {
             if (freshClip == null) chips.add(CLIP_PREFIX to { pasteFromClipboard() })
         }
         b.removeAllViews()
+        // 候補のチップ (提案を除く) が何番目の候補か。長押しの「候補から削除」用 (HarmonyOS 版と同じ)
+        val candAt = HashMap<Int, Int>()
+        if (input.inputState != InputHandler.InputState.IDLE) {
+            var k = 0
+            for (i in chips.indices) if (i !in suggAt) candAt[i] = k++
+        }
         for ((i, c) in chips.withIndex()) {
             val tv = TextView(this).apply {
-                text = if (c.first.startsWith(CLIP_PREFIX)) clipLabel(c.first.removePrefix(CLIP_PREFIX)) else c.first
+                text = if (c.first == MIC_MARK) "" else if (c.first.startsWith(CLIP_PREFIX)) clipLabel(c.first.removePrefix(CLIP_PREFIX)) else c.first
+                if (c.first == MIC_MARK) setCompoundDrawablesRelativeWithIntrinsicBounds(
+                    getDrawable(R.drawable.ic_mic)?.mutate()?.apply { setTint(theme.getValue("accent")) }, null, null, null)
                 typeface = JpFont.get(context)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-                setTextColor(theme.getValue(if (i == sel) "onAccent" else "textPrimary"))
+                setTextColor(theme.getValue(if (i == sel) "onAccent" else if (i == micAt) "accent" else "textPrimary"))
                 if (i == sel) setBackgroundColor(theme.getValue("accent"))
                 // 提案は青枠を残す (消すと余計に浮いた。ユーザー 2026-10-14)
                 else if (i in suggAt) background = android.graphics.drawable.InsetDrawable(android.graphics.drawable.GradientDrawable().apply {
@@ -820,6 +921,23 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host {
                 setOnClickListener {
                     tick()
                     c.second()
+                }
+                candAt[i]?.let { ci ->
+                    val cand = input.candidates.getOrNull(ci) ?: return@let
+                    setOnLongClickListener { v ->
+                        tick()
+                        android.widget.PopupMenu(this@KkcIme, v).apply {
+                            menu.add("「$cand」を候補から削除")
+                            setOnMenuItemClickListener {
+                                val removed = input.suppressCandidate(ci, cand, this@KkcIme)
+                                if (removed.isNotEmpty()) android.widget.Toast.makeText(this@KkcIme,
+                                    "「$removed」を候補から削除しました (設定の「削除した候補」から戻せます)", android.widget.Toast.LENGTH_SHORT).show()
+                                render()
+                                true
+                            }
+                        }.show()
+                        true
+                    }
                 }
             }
             b.addView(tv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (44 * dp).toInt()))

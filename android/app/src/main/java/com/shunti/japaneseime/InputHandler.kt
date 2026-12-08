@@ -594,6 +594,35 @@ class InputHandler(
         resetComposition()
     }
 
+    /**
+     * 候補の長押しの「候補から削除」(HarmonyOS 版 suppressCandidate と同じ)。その読みでその表記を出さないようにし、
+     * 学習の記録と、自分で登録した語からも外す。消した表記を返す (断ったら空)
+     */
+    fun suppressCandidate(index: Int, expected: String, ctx: android.content.Context): String {
+        val at = if (expected.isNotEmpty()) candidates.indexOf(expected) else index
+        if (at < 0 || at >= candidates.size) return ""
+        val surface = candidates[at]
+        val bunsetsu = inputState == InputState.BUNSETSU
+        val reading = if (bunsetsu) bSegs.getOrNull(bCur) ?: "" else conversionTarget()
+        if (reading.isEmpty() || surface.isEmpty()) return ""
+        if (!Suppressed.suppress(ctx, reading, surface)) return ""
+        learning.forgetChoice(reading, surface)
+        learning.save()
+        userDict.list().filter { it.reading == reading && it.word == surface }.forEach { userDict.remove(it) }
+        if (bunsetsu) {
+            // 文節の今の表記は候補の一覧とは別に持っているので、それを消したら残った候補の先頭に替える
+            if (bChosen[bCur] == surface) {
+                val left = Suppressed.filter(reading, bunsetsuCandidates(bCur).filter { it != surface })
+                bChosen[bCur] = left.firstOrNull() ?: reading
+            }
+            showBunsetsu()
+        } else {
+            selectedCandidateIndex = 0
+            updateCandidates()
+        }
+        return surface
+    }
+
     fun commitCandidate(index: Int) {
         if (dropIfTaken()) return
         if (livePending && inputState == InputState.COMPOSING) {   // 待っている間の候補は前の読みの変換: 今の読みで変換し直して、その 1 位で
@@ -658,8 +687,100 @@ class InputHandler(
         resetComposition()
     }
 
+    // ---------------------------------------------------------------- グライド入力 (HarmonyOS 版 KeyboardController と同じ。2026-12-08)
+    /** 英語のなぞりで入れた語 (cur)、候補の全部 (all)、帯に出しているもの (shown)、語の後ろに付けた字 (英語は空白) */
+    private class GlideRep(var cur: String, val all: List<String>, val suffix: String) {
+        var shown: List<String> = emptyList()
+    }
+
+    /** 英語のなぞりで入れた語と、確定の後の帯に出したほかの候補。帯の候補を押すと、入れた語をその候補に置き換える */
+    private var glideRep: GlideRep? = null
+
+    private fun glideContext(): String =
+        if (composingText.isNotEmpty()) ctx else host.ic?.getTextBeforeCursor(40, 0)?.toString() ?: ""
+
+    private fun glidePrefix(): String = if (inputState == InputState.COMPOSING) composingText else ""
+
+    private fun capWord(t: String, caps: Int): String =
+        if (caps == 2) t.uppercase() else if (caps == 1) t.replaceFirstChar { it.uppercaseChar() } else t
+
+    private fun showGlideAlts(rep: GlideRep) {
+        glideRep = rep
+        val shown = rep.all.filter { it != rep.cur }.take(12)
+        rep.shown = shown
+        // insertText の後の帯 (文の流れの続き) より後に出す
+        host.post {
+            if (glideRep !== rep) return@post
+            predictions = Suppressed.filterAny(shown)   // 読みを空けて削除に足した表記を含む予測は出さない
+            host.render()
+        }
+    }
+
+    /** 確定の後の帯のなぞりの候補を押した: 入れた語 (と後ろの空白) を消して、その候補を入れる */
+    private fun replaceGlide(rep: GlideRep, index: Int) {
+        val alt = rep.shown.getOrNull(index) ?: return
+        val old = rep.cur + rep.suffix
+        val ic = host.ic
+        val before = ic?.getTextBeforeCursor(old.length, 0)?.toString() ?: ""
+        if (ic == null || before != old) {
+            // 指でカーソルを動かした・アプリが書き換えたなど: ほかの字を消さないよう触らない
+            glideRep = null
+            predictions = emptyList()
+            host.render()
+            return
+        }
+        val at = cursor()
+        ic.deleteSurroundingText(old.length, 0)
+        at?.let { pushHostOp(false, old, it - old.length) }
+        insertText(alt + rep.suffix, raw = true)
+        rep.cur = alt
+        showGlideAlts(rep)
+    }
+
+    /** なぞっている間の途中結果: 今指を離したら入る語 (QwertyKeyboardView が 0.1 秒ごとに呼んで、軌跡の近くに浮かせる)。何も変えない */
+    fun glidePreview(keys: String, kxy: FloatArray, pts: FloatArray, caps: Int, done: (String) -> Unit) {
+        val ai = host.ai ?: return done("")
+        val gm = if (inputMode == InputMode.ALPHANUMERIC) 1 else 0
+        ai.glide(gm, keys, kxy, pts, glideContext(), glidePrefix(), true) { r ->
+            if (r.readings.isEmpty()) return@glide done("")
+            val w = r.readings[r.pick.coerceIn(0, r.readings.size - 1)]
+            done(if (gm == 1) capWord(w, caps) else w)
+        }
+    }
+
+    /**
+     * グライド入力: なぞった軌跡 (QwertyKeyboardView が集める) から読みか英単語を出して入れる。
+     * keys = キーの文字、kxy = キーの中心、pts = 軌跡 (どちらも x, y の並び。キーの横の間隔を 1 にした単位)
+     */
+    fun handleGlide(keys: String, kxy: FloatArray, pts: FloatArray, caps: Int) {
+        val ai = host.ai ?: return
+        val gm = if (inputMode == InputMode.ALPHANUMERIC) 1 else 0
+        val prefix = glidePrefix()
+        // かなの選び直しの変換は、なぞっている間の途中結果 (glidePreview) で済んでいて覚えてあるので、ここでは数十 ms
+        ai.glide(gm, keys, kxy, pts, glideContext(), prefix, true) { r ->
+            if (r.readings.isEmpty()) return@glide
+            val w = r.readings[r.pick.coerceIn(0, r.readings.size - 1)]
+            if (gm == 1) {
+                val word = capWord(w, caps)
+                commitPending()
+                insertText("$word ")
+                showGlideAlts(GlideRep(word, r.readings.map { capWord(it, caps) }, " "))
+                return@glide
+            }
+            // かな: 選ばなかった読みの変換を提案として帯に出す (入力中の読みがこのなぞりの直後のままの間だけ)
+            ai.glideAltComp = prefix + w
+            ai.glideAlts = r.alts
+            handleDirectKana(w)
+        }
+    }
+
     /** 確定の後の帯の候補をタップ */
     fun commitPrediction(index: Int) {
+        val gr = glideRep
+        if (gr != null && predictions == gr.shown) {
+            replaceGlide(gr, index)
+            return
+        }
         val text = predictions.getOrNull(index) ?: return
         insertText(text, raw = true)
         predictions = afterInsertStrip(emptyList())
@@ -838,7 +959,7 @@ class InputHandler(
     }
 
     private fun showBunsetsu() {
-        candidates = bunsetsuCandidates(bCur)
+        candidates = Suppressed.filter(bSegs[bCur], bunsetsuCandidates(bCur))   // 削除した候補を外す (HarmonyOS 版と同じ)
         selectedCandidateIndex = 0
         showComposing()
         host.render()
@@ -1304,9 +1425,14 @@ class InputHandler(
             val rest = cands.filter { it !in moved }
             if (rest.isNotEmpty()) cands = ArrayList(rest)
             // 選んだことのある提案を同じ種類の中で前に (括弧は人によって使う組が違う。HarmonyOS 版と同じ、2026-10-14)
+            // なぞりのかなの、ほかの読みの変換 (種類 10)。入力中の読みがなぞった直後のままのときだけ (HarmonyOS 版と同じ)
+            if (ai.glideAlts.isNotEmpty() && composingText == ai.glideAltComp) {
+                for (t in ai.glideAlts) if (t != cands.firstOrNull() && sg.none { it.second == t }) sg.add(10 to t)
+            }
             val kindOrder = sg.map { it.first }.distinct()
             val use = settings.suggestUse
-            suggestions = sg.filter { renderable(it.second) }.distinctBy { it.second }
+            val hidden = Suppressed.filterAny(sg.map { it.second }).toHashSet()
+            suggestions = sg.filter { renderable(it.second) && it.second in hidden }.distinctBy { it.second }
                 .sortedWith(compareBy<Pair<Int, String>>({ kindOrder.indexOf(it.first) }, { -(use[it.second] ?: 0) })).take(12)
         } else {
             suggestions = emptyList()
@@ -1321,7 +1447,7 @@ class InputHandler(
             cands.removeAt(kanaAt)
             cands.add(4, target)
         }
-        candidates = cands
+        candidates = Suppressed.filter(target, cands)   // 削除した候補を外す (HarmonyOS 版と同じ)
         if (inputState != InputState.SELECTING) selectedCandidateIndex = 0
         else selectedCandidateIndex = selectedCandidateIndex.coerceAtMost(cands.size - 1)
         showComposing()
