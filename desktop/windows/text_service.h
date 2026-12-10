@@ -129,6 +129,7 @@ private:
     void set_compartment(const GUID& g, DWORD v);
     DWORD get_compartment(const GUID& g, bool* ok = nullptr);
     void update_mode_ui();
+    void show_mode_tip(ITfContext* ctx);
 
     LONG refs_ = 1;
     ITfThreadMgr* tm_ = nullptr;

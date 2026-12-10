@@ -77,12 +77,13 @@ struct Settings {
     bool space_literal = false;      // 空白キーで変換しない (空白も読みに入れて変換を続ける。ComposerOptions::space_literal)
     bool punct_commit = false;       // 句読点 (、。！？) を打ったら確定する (ComposerOptions::punct_commit)
     bool voice_learn = false;        // 声の入力の学習 (β、12/09。候補の選び直しから語と聞き間違いの癖を覚える)。既定はオフ
+    bool mode_tip = true;            // かな・英数を切り替えた時にカーソルの下へ「あ」「A」を出す (12/10)
     bool voice_auto_commit = false;  // 音声入力終了の自動検知: 話した後 1 秒ほど黙ると録音を止めて変換する (12/09、既定はオフ)
     bool clip_history = true;        // クリップボードの履歴を残す (Windows: shunti_clip.exe が常駐して記録する。2026-11-05)
     bool ai_learn = false;           // AI学習: 確定した文から変換の点に上乗せする小さいモデルを育てる (Converter::set_ai_learn)。既定はオフ
     bool rephrase = true;            // 言い換え: 変換中の文節の候補に類義語を足す (2026-11-28)
     bool proofread = true;           // 校正: 二重敬語・慣用句の誤り・重言を直した文を候補に足す (2026-11-28)
-    bool cand_tree = false;          // 新デザインの候補バー (候補の木: 文節の札・強さの色・別の区切り)。既定はオフ
+    bool cand_tree = true;           // ツリー状の候補バー (文節の札・強さの色・別の区切り)。12/10 から既定はオン
     bool ctrl_space = false;         // Ctrl+Space でも日本語入力のオン・オフ (shortcuts に移した。古い設定の読み替え用)
     std::string model = "standard";  // 変換モデル: light (XS3・メモリの少ない PC 向け)・standard (S7)
     std::string dict = "standard";   // 辞書: standard・clean (Mozc + CC0 の語、2026-11-19。モデルとは別に選ぶ。pure のモデルはいつも clean)

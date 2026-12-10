@@ -1623,6 +1623,7 @@ std::vector<Composer::Seg> Composer::convert_phrases(const u16& ctx, const u16& 
 }
 
 void Composer::convert_all() {
+    pred_tab_.clear();   // 前に Tab で予測に入った時の位置が残ると、Tab がその位置の間だけを回って下の候補に行けなかった (12/10)
     flush_romaji();
     if (kana_.empty() && !unfreeze_last()) { to_idle(); return; }   // 読みを消し切って固定した文だけのときは、最後の文節を読みに戻す
     sync_user_dict();
@@ -1903,6 +1904,7 @@ void Composer::back_to_input() {
     whole_.clear();
     cand_open_ = false;
     state_ = State::Input;
+    pred_tab_.clear();
     live_key_.clear();
     prev_segs_.clear();
 }

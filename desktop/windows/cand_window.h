@@ -17,6 +17,8 @@ namespace win {
 class CandWindow {
 public:
     ~CandWindow();
+    // 重ねない四角 (打ったキーの帯。画面の座標、空なら無し)。窓が画面の下に入らず上に出す時に、帯とかぶっていた (12/10)
+    RECT avoid = {};
     // anchor = 選んでいる文節の字の画面上の四角。owner = 入力欄の窓
     // sugg = 提案 (候補の上の 1 行。空なら出さない)
     // sugg = 提案 (いちばん下の行の左に札で並べる)。sugg_sel = 選んでいる提案 (-1 = 提案の列に入っていない)
@@ -29,6 +31,7 @@ public:
     }
     void hide();
     void destroy();
+    RECT shown_rect() const { RECT r = {}; if (hwnd_ && IsWindowVisible(hwnd_)) GetWindowRect(hwnd_, &r); return r; }
     bool visible() const { return (hwnd_ && IsWindowVisible(hwnd_)) || (thwnd_ && IsWindowVisible(thwnd_)); }
     std::function<void(int)> on_click;   // 候補をマウスで選んだ (候補の番号)
     std::function<void(int)> on_sugg_click;   // 提案をマウスで選んだ (提案の番号)
@@ -89,6 +92,8 @@ public:
     ~KeyStrip();
     // mark = 字ごとに、打ち間違いの直しで直したキーか (その字だけ赤で描く。空なら全部ふつうの色)
     void show(const u16& typed, bool fixed, const std::vector<bool>& mark, const RECT& anchor, HWND owner);
+    RECT shown_rect() const;   // 出ている四角 (出ていなければ空)
+    void move_y(int y);        // 縦の位置だけ動かす (候補の窓とかぶらないように)
     void hide();
     void destroy();
     std::string theme = "auto";

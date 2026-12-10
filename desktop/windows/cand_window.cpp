@@ -274,6 +274,12 @@ void CandWindow::show(const std::vector<u16>& cands, int sel, const RECT& anchor
     if (y + height_ > wa.bottom) y = anchor.top - height_ - MulDiv(2, int(dpi_), 96);
     x = std::max(int(wa.left), std::min(x, int(wa.right) - width_));
     y = std::max(int(wa.top), y);
+    // 打ったキーの帯にかぶるなら、帯の外へずらす (上に出ているなら帯のさらに上、それ以外は帯の下)
+    if (tree_.empty() && avoid.right > avoid.left && x < avoid.right && x + width_ > avoid.left && y < avoid.bottom && y + height_ > avoid.top) {
+        const int gap = MulDiv(2, int(dpi_), 96);
+        if (y < anchor.top && avoid.top - height_ - gap >= wa.top) y = avoid.top - height_ - gap;
+        else y = avoid.bottom + gap;
+    }
     if (!tree_.empty()) {   // 候補の木は背景の無い窓で
         ShowWindow(hwnd_, SW_HIDE);
         present_tree(x, y);
@@ -1048,6 +1054,17 @@ void KeyStrip::show(const u16& typed, bool fixed, const std::vector<bool>& mark,
     const int x = anchor.left - px, y = anchor.top - h_ - MulDiv(1, int(dpi_), 96);
     SetWindowPos(hwnd_, HWND_TOPMOST, x, y, w_, h_, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+RECT KeyStrip::shown_rect() const {
+    RECT r = {};
+    if (hwnd_ && IsWindowVisible(hwnd_)) GetWindowRect(hwnd_, &r);
+    return r;
+}
+
+void KeyStrip::move_y(int y) {
+    RECT r = shown_rect();
+    if (r.right > r.left) SetWindowPos(hwnd_, HWND_TOPMOST, r.left, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
 void KeyStrip::paint(HDC dc) {

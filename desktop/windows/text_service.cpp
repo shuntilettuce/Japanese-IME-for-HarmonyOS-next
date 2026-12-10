@@ -1,4 +1,5 @@
 #include "text_service.h"
+#include "mode_tip.h"
 
 #include <inputscope.h>
 #include <chrono>
@@ -446,6 +447,23 @@ void TextService::set_open(bool open) {
     update_mode_ui();
 }
 
+// かな・英数を切り替えた時の「あ」「A」の表示。カーソルの四角が取れなければマウスの近くに出す
+void TextService::show_mode_tip(ITfContext* ctx) {
+    RECT rc = {};
+    bool ok = false;
+    if (ctx) edit(ctx, TF_ES_SYNC | TF_ES_READ, [&](TfEditCookie ec) {
+        ComPtr<ITfContextView> view;
+        TF_SELECTION sel = {};
+        ULONG n = 0;
+        BOOL clipped = FALSE;
+        if (SUCCEEDED(ctx->GetActiveView(&view)) && SUCCEEDED(ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &n)) && n == 1) {
+            ok = view->GetTextExt(ec, sel.range, &rc, &clipped) == S_OK && (rc.right > rc.left || rc.bottom > rc.top);
+            sel.range->Release();
+        }
+    });
+    if (user_settings().get().mode_tip) mode_tip::show(is_open(), ok ? &rc : nullptr);
+}
+
 void TextService::update_mode_ui() {
     if (is_open()) {
         // タスクバーの表示は変換モードも見る: ひらがな (全角・ローマ字)
@@ -764,9 +782,9 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* ctx, WPARAM wp, LPARAM lp, BOOL*
         if (composer_->view().post.empty()) cand_.hide();
     }
     switch (a) {
-        case Action::Open: set_open(true); remember_app_open(true); break;
-        case Action::Close: set_open(false); remember_app_open(false); break;
-        case Action::Toggle: set_open(!is_open()); remember_app_open(is_open()); break;
+        case Action::Open: set_open(true); remember_app_open(true); show_mode_tip(ctx); break;
+        case Action::Close: set_open(false); remember_app_open(false); show_mode_tip(ctx); break;
+        case Action::Toggle: set_open(!is_open()); remember_app_open(is_open()); show_mode_tip(ctx); break;
         case Action::Compose: {
             ComPtr<ITfContext> keep(ctx);
             perf_log("classify", perf_ms(perf_t0));
@@ -1074,7 +1092,7 @@ void TextService::layout_apply(ITfContext* ctx, const std::vector<shunti::Layout
         }
         apply(ec, keep.Get());
         for (WORD vk : to_app) {
-        if (vk == 0xFFFF) { set_open(false); remember_app_open(false); continue; }   // 親指の無変換を単独で: 日本語入力をオフ
+        if (vk == 0xFFFF) { set_open(false); remember_app_open(false); if (user_settings().get().mode_tip) mode_tip::show(false, nullptr); continue; }   // 親指の無変換を単独で: 日本語入力をオフ
         INPUT in[2] = {};
         in[0].type = in[1].type = INPUT_KEYBOARD;
         in[0].ki.wVk = in[1].ki.wVk = vk;
@@ -1085,9 +1103,10 @@ void TextService::layout_apply(ITfContext* ctx, const std::vector<shunti::Layout
 }
 
 
-STDMETHODIMP TextService::OnPreservedKey(ITfContext*, REFGUID, BOOL* eaten) {
+STDMETHODIMP TextService::OnPreservedKey(ITfContext* ctx, REFGUID, BOOL* eaten) {
     set_open(!is_open());
     remember_app_open(is_open());
+    show_mode_tip(ctx);
     *eaten = TRUE;
     return S_OK;
 }
@@ -1319,7 +1338,15 @@ void TextService::update_candidates(TfEditCookie ec, ITfContext* ctx, const View
     if (!hwnd) hwnd = GetFocus();
     place_fallback(ok, rc, hwnd);
     cand_.set_tree(v.tree, v.tree_rs, v.tree_re, v.cand_short, v.cand_scores, v.cand_fork);
+    cand_.avoid = strip_.shown_rect();
     cand_.show(v.cand_open ? v.cands : std::vector<u16>{}, v.cand_sel, rc, hwnd, v.sugg, v.sugg_sel, v.cand_notes);
+    // 候補の窓が打ったかなの帯を隠すなら、帯を窓の外 (窓が上なら窓のさらに上、下なら窓の下) へ動かす (12/10)
+    const RECT cw = cand_.shown_rect(), sw = strip_.shown_rect();
+    RECT both;
+    if (cw.right > cw.left && sw.right > sw.left && IntersectRect(&both, &cw, &sw)) {
+        const int h = sw.bottom - sw.top;
+        strip_.move_y(cw.top < rc.top ? cw.top - h - 2 : cw.bottom + 2);
+    }
 }
 
 void TextService::finish_composition(DWORD when) {

@@ -31,11 +31,11 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr wchar_t VERSION[] = L"0.8.4";
+constexpr wchar_t VERSION[] = L"0.8.5";
 
 enum Id {
     ID_PUNCT = 100, ID_SPACE, ID_DIGITS, ID_LIVE, ID_LIVEDISPLAY, ID_LIVECOMMIT, ID_SUGGEST,
-    ID_ADVANCED, ID_UPDATE, ID_RESET, ID_RECENT_SPAN, ID_RECENT_FORGET, ID_RECENT_SPAN_AI, ID_RECENT_FORGET_AI, ID_LEARN_LOG, ID_LEARN_CLEAR, ID_LICENSE, ID_GITHUB, ID_MODEL, ID_DICT, ID_CANDTREE, ID_SPACELIT, ID_LATIN, ID_CAPS, ID_TYPO, ID_PUNCTCOMMIT, ID_AILEARN, ID_CLIPHIST, ID_LOG_CUT, ID_DICTMGR, ID_REPHRASE, ID_PROOF, ID_SUPPRESSED, ID_VOICEAUTO, ID_VOICELEARN, ID_VOICERESET,
+    ID_ADVANCED, ID_UPDATE, ID_RESET, ID_RECENT_SPAN, ID_RECENT_FORGET, ID_RECENT_SPAN_AI, ID_RECENT_FORGET_AI, ID_LEARN_LOG, ID_LEARN_CLEAR, ID_LICENSE, ID_GITHUB, ID_MODEL, ID_DICT, ID_CANDTREE, ID_SPACELIT, ID_LATIN, ID_CAPS, ID_TYPO, ID_PUNCTCOMMIT, ID_AILEARN, ID_CLIPHIST, ID_LOG_CUT, ID_DICTMGR, ID_REPHRASE, ID_PROOF, ID_SUPPRESSED, ID_VOICEAUTO, ID_VOICELEARN, ID_VOICERESET, ID_MODETIP,
 };
 
 // 変換モデル (settings.json の model の値と、画面の表示)。名前は配布の呼び名 (開発名は出さない)
@@ -113,6 +113,7 @@ void save() {
     g_s.punct_commit = checked(ID_PUNCTCOMMIT);
     g_s.clip_history = checked(ID_CLIPHIST);
     g_s.voice_auto_commit = checked(ID_VOICEAUTO);
+    g_s.mode_tip = checked(ID_MODETIP);
     g_s.voice_learn = checked(ID_VOICELEARN);
     g_s.ai_learn = checked(ID_AILEARN);
     g_s.live_commit = checked(ID_LIVECOMMIT);
@@ -1531,7 +1532,7 @@ void build() {
     combo(200, y + 52, 250, ID_DICT, {T(281), T(282)});   // 辞書 (2026-11-19。クリーン (PureXS2) のモデルはいつもクリーン辞書)
     y += 97;
 
-    group(T(50), y, 460);
+    group(T(50), y, 485);
     make(L"STATIC", T(104), 0, 24, y + 27, 170, 20, 0);
     combo(200, y + 23, 120, ID_PUNCT, {T(105), T(106), T(107), T(108)});
     make(L"STATIC", T(112), 0, 24, y + 56, 170, 20, 0);
@@ -1552,7 +1553,8 @@ void build() {
     make(L"BUTTON", T(303), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 404, 430, 22, ID_VOICEAUTO);   // 声の入力: 無音で自動確定 (12/09)
     make(L"BUTTON", T(305), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 429, 300, 22, ID_VOICELEARN);   // 声の入力の学習 (β、12/09)
     make(L"BUTTON", T(306), BS_PUSHBUTTON | WS_TABSTOP, 330, y + 427, 140, 25, ID_VOICERESET);
-    y += 468;
+    make(L"BUTTON", T(308), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 456, 430, 22, ID_MODETIP);   // かな・英数の切り替えの表示 (12/10)
+    y += 493;
 
     // ユーザー辞書は「辞書の管理」の窓にまとめた (登録・ファイルから登録・パック。2026-11-18 ユーザー)
     group(T(13), y, 60);
@@ -1608,6 +1610,7 @@ void show_settings() {
     check(ID_PUNCTCOMMIT, g_s.punct_commit);
     check(ID_CLIPHIST, g_s.clip_history);
     check(ID_VOICEAUTO, g_s.voice_auto_commit);
+    check(ID_MODETIP, g_s.mode_tip);
     check(ID_VOICELEARN, g_s.voice_learn);
     check(ID_AILEARN, g_s.ai_learn && g_s.learn_log);
     check(ID_LIVECOMMIT, g_s.live_commit);
@@ -1628,7 +1631,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             int id = LOWORD(w), code = HIWORD(w);
             if ((id == ID_PUNCT || id == ID_MODEL || id == ID_DICT || id == ID_LIVEDISPLAY) && code == CBN_SELCHANGE) { save(); if (id == ID_MODEL) show_settings(); }
             else if (id == IDCANCEL) DestroyWindow(h);   // 「閉じる」と Esc
-            else if (((id >= ID_SPACE && id <= ID_LIVECOMMIT) || id == ID_CANDTREE || id == ID_SPACELIT || id == ID_LATIN || id == ID_CAPS || id == ID_TYPO || id == ID_PUNCTCOMMIT || id == ID_CLIPHIST || id == ID_VOICEAUTO || id == ID_VOICELEARN || id == ID_REPHRASE || id == ID_PROOF) && code == BN_CLICKED) save();
+            else if (((id >= ID_SPACE && id <= ID_LIVECOMMIT) || id == ID_CANDTREE || id == ID_SPACELIT || id == ID_LATIN || id == ID_CAPS || id == ID_TYPO || id == ID_PUNCTCOMMIT || id == ID_CLIPHIST || id == ID_VOICEAUTO || id == ID_MODETIP || id == ID_VOICELEARN || id == ID_REPHRASE || id == ID_PROOF) && code == BN_CLICKED) save();
             else if (id == ID_AILEARN && code == BN_CLICKED) toggle_ai_learn();
             else if (id == ID_DICTMGR) open_dict_manager();
             else if (id == ID_SUPPRESSED) open_suppressed();

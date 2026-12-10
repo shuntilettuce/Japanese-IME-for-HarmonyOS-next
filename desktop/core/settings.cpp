@@ -34,12 +34,15 @@ bool load_settings(const fs::path& p, Settings& s) {
     boolean("live_display", s.live_display);
     boolean("live_wait", s.live_wait);
     boolean("cand_tree", s.cand_tree);
+    // 12/10: ツリー状の候補バーを既定オンに。tree_v の無い古い設定は一度だけオンに書き換える (後でオフにした人はそのまま)
+    if (const json::Value* x = v.get("tree_v"); !x || x->type != json::Value::Number || int(x->num) < 1) s.cand_tree = true;
     boolean("rephrase", s.rephrase);
     boolean("proofread", s.proofread);
     boolean("space_literal", s.space_literal);
     boolean("punct_commit", s.punct_commit);
     boolean("clip_history", s.clip_history);
     boolean("voice_auto_commit", s.voice_auto_commit);
+    boolean("mode_tip", s.mode_tip);
     boolean("voice_learn", s.voice_learn);
     boolean("ai_learn", s.ai_learn);
     boolean("latin_auto", s.latin_auto);
@@ -126,6 +129,7 @@ std::string settings_json(const Settings& s) {
     o += std::string("  \"punct_commit\": ") + b(s.punct_commit) + ",\n";
     o += std::string("  \"clip_history\": ") + b(s.clip_history) + ",\n";
     o += std::string("  \"voice_auto_commit\": ") + b(s.voice_auto_commit) + ",\n";
+    o += std::string("  \"mode_tip\": ") + b(s.mode_tip) + ",\n";
     o += std::string("  \"voice_learn\": ") + b(s.voice_learn) + ",\n";
     o += std::string("  \"ai_learn\": ") + b(s.ai_learn) + ",\n";
     o += std::string("  \"latin_auto\": ") + b(s.latin_auto) + ",\n";
@@ -153,6 +157,7 @@ std::string settings_json(const Settings& s) {
     o += std::string("  \"layout_thumb_tap\": ") + b(s.layout_thumb_tap) + ",\n";
     o += std::string("  \"layout_repeat\": ") + b(s.layout_repeat) + ",\n";
     o += "  \"shortcuts_v\": 3,\n";
+    o += "  \"tree_v\": 1,\n";
     o += "  \"shortcuts\": [";
     for (size_t i = 0; i < s.shortcuts.size(); i++) {
         if (i) o += ", ";

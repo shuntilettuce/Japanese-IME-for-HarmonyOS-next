@@ -42,3 +42,4 @@ oh_modules/
 
 # 軽量・高精度の変換モデル (PC・Android。tools/fetch_ai_assets.py で取得)
 models/
+desktop/tests/*.obj
