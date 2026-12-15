@@ -1013,7 +1013,8 @@ LRESULT CALLBACK KeyStrip::proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 
-void KeyStrip::show(const u16& typed, bool fixed, const std::vector<bool>& mark, const RECT& anchor, HWND owner) {
+void KeyStrip::show(const u16& typed, bool fixed, const std::vector<bool>& mark, const RECT& anchor, HWND owner,
+                    const std::vector<float>& heat) {
     if (typed.empty()) { hide(); return; }
     if (!hwnd_) {
         static bool reg = false;
@@ -1040,6 +1041,7 @@ void KeyStrip::show(const u16& typed, bool fixed, const std::vector<bool>& mark,
     text_ = typed;
     fixed_ = fixed;
     mark_ = mark;
+    heat_ = heat;
     HDC dc = GetDC(hwnd_);
     HGDIOBJ old = SelectObject(dc, font_);
     SIZE sz = {};
@@ -1084,11 +1086,22 @@ void KeyStrip::paint(HDC dc) {
     GetTextMetricsW(dc, &tm);
     int x = MulDiv(5, int(dpi_), 96);
     const int y = (h_ - tm.tmHeight) / 2;
+    // ふりがなの熱: 熱いほど青に寄せる (熱 100 でいちばん濃い青)。直した字の赤より優先しない
+    const float hk = 1.f;   // 冷ますのは打った数で (composer)。窓では冷まさない
+    auto heat_color = [&](size_t i, COLORREF base) {
+        const float t = std::min(1.f, (i < heat_.size() ? heat_[i] * hk : 0.f) / 100.f);
+        if (t <= 0.02f) return base;
+        // 打ち間違いの直しの赤・橙と見分けるため、熱は青に寄せる。マゼンタは色覚の多様性で赤と見分けにくい (12/15 ユーザー)。
+        // 赤・橙と青は、1 型・2 型の色覚でも明るさと色みの両方で分かれる
+        const int r = int(GetRValue(base) + (20 - GetRValue(base)) * t), g = int(GetGValue(base) + (100 - GetGValue(base)) * t),
+                  b = int(GetBValue(base) + (235 - GetBValue(base)) * t);
+        return RGB(r, g, b);
+    };
     for (size_t i = 0; i < text_.size();) {
         const bool m = i < mark_.size() && mark_[i];
         size_t j = i + 1;
-        while (j < text_.size() && (j < mark_.size() && mark_[j]) == m) j++;
-        SetTextColor(dc, m ? RGB(220, 40, 40) : (fixed_ && !any) ? RGB(230, 90, 30) : c.sub);
+        if (heat_.empty()) while (j < text_.size() && (j < mark_.size() && mark_[j]) == m) j++;
+        SetTextColor(dc, m ? RGB(220, 40, 40) : (fixed_ && !any) ? RGB(230, 90, 30) : heat_color(i, c.sub));
         TextOutW(dc, x, y, W(text_) + i, int(j - i));
         SIZE sz = {};
         GetTextExtentPoint32W(dc, W(text_) + i, int(j - i), &sz);

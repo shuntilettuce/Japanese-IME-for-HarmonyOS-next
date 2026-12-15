@@ -91,7 +91,8 @@ class KeyStrip {
 public:
     ~KeyStrip();
     // mark = 字ごとに、打ち間違いの直しで直したキーか (その字だけ赤で描く。空なら全部ふつうの色)
-    void show(const u16& typed, bool fixed, const std::vector<bool>& mark, const RECT& anchor, HWND owner);
+    void show(const u16& typed, bool fixed, const std::vector<bool>& mark, const RECT& anchor, HWND owner,
+              const std::vector<float>& heat = {});
     RECT shown_rect() const;   // 出ている四角 (出ていなければ空)
     void move_y(int y);        // 縦の位置だけ動かす (候補の窓とかぶらないように)
     void hide();
@@ -107,6 +108,7 @@ private:
     u16 text_;
     bool fixed_ = false;
     std::vector<bool> mark_;
+    std::vector<float> heat_;          // 字ごとの熱 (0〜100)
     int w_ = 0, h_ = 0;
 };
 

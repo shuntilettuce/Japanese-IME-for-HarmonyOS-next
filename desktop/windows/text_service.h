@@ -104,6 +104,12 @@ private:
     void live_arm(ITfContext* ctx);
     void live_stop();
     static void CALLBACK live_timer_proc(HWND, UINT, UINT_PTR, DWORD);
+    // 配置待ち (GetTextExt が TS_E_NOLAYOUT) のとき、少し待って窓の位置を取り直す (12/15 Discord の新しいクライアント)
+    UINT_PTR pos_timer_ = 0;
+    int pos_tries_ = 0;
+    Microsoft::WRL::ComPtr<ITfContext> pos_ctx_;
+    void pos_retry(ITfContext* ctx);
+    static void CALLBACK pos_timer_proc(HWND, UINT, UINT_PTR, DWORD);
     void apply_settings();
     void begin_input(TfEditCookie ec, ITfContext* ctx);
     bool keyboard_disabled(ITfContext* ctx);

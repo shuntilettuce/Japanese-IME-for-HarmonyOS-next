@@ -1,6 +1,11 @@
 #include "text_service.h"
 #include "mode_tip.h"
 
+#include <oleacc.h>
+#pragma comment(lib, "oleacc.lib")
+#include <imm.h>
+#pragma comment(lib, "imm32.lib")
+
 #include <inputscope.h>
 #include <chrono>
 #include <shellapi.h>
@@ -1029,6 +1034,29 @@ void TextService::live_arm(ITfContext* ctx) {
     live_timer_ = SetTimer(nullptr, live_timer_, LIVE_WAIT_MS, live_timer_proc);
 }
 
+static thread_local TextService* g_pos_owner = nullptr;
+
+void TextService::pos_retry(ITfContext* ctx) {
+    if (pos_tries_ >= 20 || !ctx) return;   // 1 回の打鍵につき最大 20 回 (約 0.6 秒)
+    pos_tries_++;
+    g_pos_owner = this;
+    pos_ctx_ = ctx;
+    pos_timer_ = SetTimer(nullptr, pos_timer_, 30, pos_timer_proc);
+}
+
+void CALLBACK TextService::pos_timer_proc(HWND, UINT, UINT_PTR id, DWORD) {
+    KillTimer(nullptr, id);
+    TextService* self = g_pos_owner;
+    if (!self) return;
+    self->pos_timer_ = 0;
+    ComPtr<ITfContext> keep = self->pos_ctx_;
+    self->pos_ctx_.Reset();
+    if (!keep || !self->composer_ || !self->comp_) return;
+    self->edit(keep.Get(), TF_ES_ASYNCDONTCARE | TF_ES_READ, [self, keep](TfEditCookie ec) {
+        if (self->composer_ && self->comp_) self->update_candidates(ec, keep.Get(), self->composer_->view());
+    });
+}
+
 void TextService::live_stop() {
     if (live_timer_) KillTimer(nullptr, live_timer_);
     live_timer_ = 0;
@@ -1244,6 +1272,7 @@ void TextService::apply(TfEditCookie ec, ITfContext* ctx) {
         if (SUCCEEDED(comp_->GetRange(&r))) r->SetText(ec, 0, L"", 0);
         end_composition(ec, ctx);
     }
+    pos_tries_ = 0;   // 打鍵ごとに配置待ちの取り直しを数え直す
     update_candidates(ec, ctx, v);
     if (composer_->live_waiting()) live_arm(ctx);
 }
@@ -1261,6 +1290,55 @@ void TextService::place_fallback(bool ok, RECT& rc, HWND hwnd) {
         rc = gi.rcCaret;
         MapWindowPoints(gi.hwndCaret, nullptr, reinterpret_cast<POINT*>(&rc), 2);
         return;
+    }
+    // IMM32 の候補窓・入力窓の位置 (アプリが ImmSetCandidateWindow・ImmSetCompositionWindow で決めたもの)。Zed の GPUI で作った
+    // アプリ (Discord の新しいクライアント phoenix。窓のクラス Zed::Window) は TSF で位置を教えず、ここにだけ置く (12/15。MS-IME はこれで正しく出る)
+    {
+        HWND fw = gi.hwndFocus ? gi.hwndFocus : (hwnd ? hwnd : GetFocus());
+        if (HIMC himc = fw ? ImmGetContext(fw) : nullptr) {
+            bool got = false;
+            CANDIDATEFORM cf = {};
+            if (ImmGetCandidateWindow(himc, 0, &cf) && (cf.dwStyle & (CFS_CANDIDATEPOS | CFS_EXCLUDE))) {
+                if ((cf.dwStyle & CFS_EXCLUDE) && cf.rcArea.bottom > cf.rcArea.top) rc = cf.rcArea;
+                else rc = {cf.ptCurrentPos.x, cf.ptCurrentPos.y - 20, cf.ptCurrentPos.x + 1, cf.ptCurrentPos.y};
+                got = true;
+            } else {
+                COMPOSITIONFORM co = {};
+                if (ImmGetCompositionWindow(himc, &co) && co.dwStyle != CFS_DEFAULT) {
+                    rc = {co.ptCurrentPos.x, co.ptCurrentPos.y, co.ptCurrentPos.x + 1, co.ptCurrentPos.y + 20};
+                    if ((co.dwStyle & CFS_RECT) == 0 || co.rcArea.bottom <= co.rcArea.top) {}
+                    got = true;
+                }
+            }
+            ImmReleaseContext(fw, himc);
+            if (got && (rc.left != 0 || rc.top != 0)) {
+                MapWindowPoints(fw, nullptr, reinterpret_cast<POINT*>(&rc), 2);
+                last_rc_ = rc;
+                last_rc_root_ = GetAncestor(fw, GA_ROOT);
+                return;
+            }
+        }
+    }
+    // アクセシビリティのキャレット (MSAA の OBJID_CARET)。Chromium・Electron のアプリ (Discord など) は TSF で位置を教えず、
+    // Win32 のキャレットも持たないが、ここでは文字を打つ位置を教える (12/15 Discord で窓が画面の左下に出た)
+    {
+        HWND fw = gi.hwndFocus ? gi.hwndFocus : (hwnd ? hwnd : GetFocus());
+        IAccessible* acc = nullptr;
+        if (fw && SUCCEEDED(AccessibleObjectFromWindow(fw, DWORD(OBJID_CARET), IID_IAccessible, reinterpret_cast<void**>(&acc))) && acc) {
+            long x = 0, y = 0, w = 0, h = 0;
+            VARIANT self;
+            VariantInit(&self);
+            self.vt = VT_I4;
+            self.lVal = CHILDID_SELF;
+            const bool got = SUCCEEDED(acc->accLocation(&x, &y, &w, &h, self)) && (w > 0 || h > 0) && (x != 0 || y != 0);
+            acc->Release();
+            if (got) {
+                rc = {x, y, x + std::max(1L, w), y + h};
+                last_rc_ = rc;
+                last_rc_root_ = GetAncestor(fw, GA_ROOT);
+                return;
+            }
+        }
     }
     HWND root = GetAncestor(hwnd ? hwnd : GetForegroundWindow(), GA_ROOT);
     if (root && root == last_rc_root_ && (last_rc_.left != 0 || last_rc_.top != 0)) { rc = last_rc_; return; }
@@ -1289,7 +1367,7 @@ void TextService::update_strip(TfEditCookie ec, ITfContext* ctx, const View& v) 
     }
     if (!hwnd) hwnd = GetFocus();
     place_fallback(ok, rc, hwnd);
-    strip_.show(v.typed, v.typed_fixed, v.typed_mark, rc, hwnd);
+    strip_.show(v.typed, v.typed_fixed, v.typed_mark, rc, hwnd, v.typed_heat);
 }
 
 void TextService::update_candidates(TfEditCookie ec, ITfContext* ctx, const View& v) {
@@ -1332,8 +1410,18 @@ void TextService::update_candidates(TfEditCookie ec, ITfContext* ctx, const View
         a->Collapse(ec, TF_ANCHOR_START);
         a->ShiftEnd(ec, at + 1, &moved, nullptr);
         a->ShiftStart(ec, at, &moved, nullptr);
-        ok = view->GetTextExt(ec, a.Get(), &rc, &clipped) == S_OK && (rc.right > rc.left || rc.bottom > rc.top);
+        const HRESULT hr1 = view->GetTextExt(ec, a.Get(), &rc, &clipped);
+        ok = hr1 == S_OK && (rc.right > rc.left || rc.bottom > rc.top);
         view->GetWnd(&hwnd);
+        // 配置がまだ決まっていない (TS_E_NOLAYOUT): 少し待って取り直す。取れるまでは最後に取れた位置などで出しておく
+        if (hr1 == TS_E_NOLAYOUT) pos_retry(ctx);
+        else pos_tries_ = 0;
+        // この窓でまだ一度も位置が取れていなければ、取り直しを待つ間は出さない (最初の 1 回だけ画面の左下に出た。12/15)
+        if (hr1 == TS_E_NOLAYOUT && pos_tries_ < 20 && hwnd && GetAncestor(hwnd, GA_ROOT) != last_rc_root_) {
+            cand_.hide();
+            strip_.hide();
+            return;
+        }
     }
     if (!hwnd) hwnd = GetFocus();
     place_fallback(ok, rc, hwnd);

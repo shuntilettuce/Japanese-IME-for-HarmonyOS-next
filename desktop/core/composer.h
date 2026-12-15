@@ -51,7 +51,8 @@ struct View {
     // 打ったままの読み (入力中はいつも)。typed_fixed = 打ち間違いを直した変換を見せている
     u16 typed;
     bool typed_fixed = false;
-    std::vector<bool> typed_mark;   // typed の字ごとに、打ち間違いの直しで直した字か
+    std::vector<bool> typed_mark;
+    std::vector<float> typed_heat;   // typed の字ごとの熱 (ライブ変換で表記・区切りが変わった回数を、時間で冷ましたもの。12/15)   // typed の字ごとに、打ち間違いの直しで直した字か
     int caret = 0;
     int anchor = 0;               // 候補の窓をこの字の下に出す
     bool cand_open = false;
@@ -352,6 +353,11 @@ private:
     std::string marks_app_;
     bool marks_on_ = false;
     int tree_off_ = 0;               // 木の読みの位置 0 が kana_ のどこか (固定した前の方の読みの長さ)
+    // ふりがなの熱 (12/15): ライブ変換の 1 位の語が、前の変換から表記か区切りが変わった読みの字に熱を足す。打つたびに冷ます
+    std::vector<float> heat_;
+    std::vector<Word> heat_prev_;
+    int heat_quiet_ = 0;   // Backspace の後、この回数の変換は熱を足さない (打ち間違いの打ち直しで変換が変わるのは迷いではない)
+    void heat_update(const Conversion& c);
     std::vector<Word> live_words_;   // 直前の打っている間の変換の 1 位の語の区切り (固定オフのとき、前の方を使い回す)
     std::vector<int> pred_tab_;      // Tab で予測の候補に入ったとき、候補の中の予測の位置 (Tab はこの中だけを回る)
     std::string first_via_;          // どうやって変換を始めたか (space・live・fkey。記録用)

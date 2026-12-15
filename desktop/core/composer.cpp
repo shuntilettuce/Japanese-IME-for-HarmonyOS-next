@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <ctime>
 
 #include "datetime.h"
@@ -476,6 +477,7 @@ bool Composer::press_input(const KeyEvent& ev) {
             if (!cancel_reconvert()) to_idle();
             return true;
         case Key::Backspace:
+            heat_quiet_ = 4;   // 打ち間違いを消して打ち直す間は熱を足さない (12/15 ユーザー「タイポして打ち直すと超加熱される」)
             if (romaji_.pending().empty() && caret_ == 0) unfreeze_last();   // 固定した所を消す: 最後の文節を読みに戻す
             // 最後に打ったキーを取り消す: 打ったキー (raw_) から 1 キー抜いて、ローマ字を打ち直した形にする。キーの並びを使い続けられる
             // (英字の打ち分け・ローマ字の打ち間違いの直し)。以前は消すとキーの並びを捨てていて、それ以降英字が出なくなった。
@@ -975,7 +977,16 @@ void Composer::update_live() {
     apply_learned_words(c, conv_ctx());
     perf_mark("live_learned");
     live_words_ = c.words;
+    heat_update(c);
     if (options.live_commit && caret_ == kana_.size() && !alpha_run_ && live_commit(c)) {
+        // ふりがなの熱も、固定した前の方の分だけ前を削ってそろえる。そろえないと、字の位置がずれて後ろの字ばかり熱くなった (12/15)
+        heat_.erase(heat_.begin(), heat_.begin() + long(std::min(heat_.size(), froze_r_)));
+        {
+            std::vector<Word> rest;
+            size_t r = 0;
+            for (const Word& w : heat_prev_) { if (r >= froze_r_) rest.push_back(w); r += w.reading.size(); }
+            heat_prev_.swap(rest);
+        }
         // 前の方を固定した: 残りは今の変換の後ろをそのまま見せる。前は残りを変換し直していて、固定する打鍵だけ
         // 変換 2 回分 (32 字で 70〜100ms) かかった。固定した文を文脈にした変換は次の打鍵で行う
         if (!tail_after_freeze(c)) {
@@ -1110,6 +1121,11 @@ void Composer::update_live() {
             u16 w = conv_->latin_word(k);
             // 記号を含む語 (Node.js・C++・user_id。12/06) も。打ったキーに記号があるので日本語の読みとはぶつからない
             if (camel(w) || w.find_first_of(u"/*@:;,\\_|!\"#$%&'.-+・･") != u16::npos) hit = w;
+            // 小文字だけの英単語 (banana・openai など綴りが全部かなに読める語) も、読みのカタカナが辞書に語として無ければ 2 番目に
+            // (neko -> ネコ・banana -> バナナ は辞書にあるので出さない。12/15 ユーザー「読み方がカタカナと被る単語を除外すればいい」)
+            if (hit.empty() && !w.empty() && k.size() >= 4 && !kana_.empty() &&
+                std::none_of(kana_.begin(), kana_.end(), [](char16_t c) { return c < 0x80; }) && !conv_->has_word(kana_, to_katakana(kana_)))
+                hit = w;
             // 大文字を混ぜて打った語 (Revolution・GitHub) は、辞書にある英単語なら打った大文字小文字のまま 2 番目に (12/06 ユーザー
             // 「大文字小文字の情報は引き継ぐようにして」)。大文字を打つのは英語のつもりの印なので、日本語の読みとはぶつからない
             if (!w.empty() && std::any_of(raw_.begin(), raw_.end(), [](char16_t c) { return c >= u'A' && c <= u'Z'; }) &&
@@ -1127,7 +1143,19 @@ void Composer::update_live() {
                 hit = typed;
             }
         }
-        if (!hit.empty() && !contains(cands, hit)) cands.insert(cands.begin() + long(std::min<size_t>(1, cands.size())), hit);
+        if (!hit.empty()) {
+            // もう候補の下の方にあれば引き上げる (OpenAI がエンジンの英字のエッジから 5 番目に出ていて、2 番目に上がらなかった。12/15)
+            auto it = std::find(cands.begin(), cands.end(), hit);
+            if (it != cands.end()) cands.erase(it);
+            // 大文字を混ぜて打ち、辞書の語と大文字小文字まで同じ (OpenAI と打った) なら 1 番に。英語のつもりの印がいちばん強い
+            u16 keys;
+            for (char16_t c : raw_) if (c != u' ') keys += c;
+            u16 bare;
+            for (char16_t c : hit) if (c != u' ') bare += c;
+            const bool exact = keys == bare && std::any_of(keys.begin(), keys.end(), [](char16_t c) { return c >= u'A' && c <= u'Z'; });
+            cands.insert(cands.begin() + long(std::min<size_t>(exact ? 0 : 1, cands.size())), hit);
+            if (exact) live_top_ = hit;   // リアルタイム変換の見え方も
+        }
     }
     live_cands_ = std::move(cands);
 }
@@ -2183,7 +2211,51 @@ void Composer::passthrough(const KeyEvent& ev) {
     rebuild_view();
 }
 
+void Composer::heat_update(const Conversion& c) {
+    const std::vector<Word>& words = c.words;
+    // 冷め方は時間でなく打った数で (12/15 ユーザー「入力速度に合わせて冷えた方が良い」)。1 打ごとに残す割合は、その字の所の
+    // モデルの迷いで決める (同じ日「迷ってるならずっと暖かく、確信を得たなら一気に冷める」):
+    // 確信 = 候補の木の 1 位の語の強さ (区切りで迷う所はその確率も) 。1.0 なら 0.5 倍、0.5 以下なら 0.99 倍。木が無ければ 0.95 倍
+    heat_.resize(kana_.size(), 0.f);
+    std::vector<float> conf(heat_.size(), -1.f);
+    for (const TreeNode& n : c.tree)
+        for (const TreeWord& w : n.main) {
+            const float s = n.fork.empty() ? w.s : std::min(w.s, n.p);
+            for (int i = std::max(0, w.rs); i < w.re && size_t(i) < conf.size(); i++) conf[size_t(i)] = s;
+        }
+    for (size_t i = 0; i < heat_.size(); i++) {
+        const float keep = conf[i] < 0 ? 0.95f : 0.5f + 0.49f * std::clamp((1.f - conf[i]) / 0.5f, 0.f, 1.f);
+        heat_[i] *= keep;
+    }
+    // 比べるのは前の変換の最後の語より前だけ (打っている最中の語は、打つたびに伸びて変わるのが普通なので数えない)
+    size_t prev_len = 0;
+    for (const Word& w : heat_prev_) prev_len += w.reading.size();
+    if (!heat_prev_.empty()) prev_len -= heat_prev_.back().reading.size();
+    // 前の変換の語 (読みの始め・終わり・表記)
+    std::vector<std::tuple<size_t, size_t, u16>> prev;
+    {
+        size_t q = 0;
+        for (const Word& w : heat_prev_) { prev.emplace_back(q, q + w.reading.size(), w.surface); q += w.reading.size(); }
+    }
+    size_t p = 0;
+    const bool quiet = heat_quiet_ > 0;
+    if (quiet) heat_quiet_--;
+    for (const Word& w : words) {
+        if (quiet) break;
+        const size_t s = p, e = p + w.reading.size();
+        p = e;
+        if (s >= prev_len) break;   // 新しく打った所は「変わった」に数えない
+        bool same = false;
+        for (auto& [ps, pe, sf] : prev) if (ps == s && pe == e && sf == w.surface) { same = true; break; }
+        if (same) continue;
+        for (size_t i = s; i < std::min({e, prev_len, heat_.size()}); i++) heat_[i] += 34.f;   // 熱は 0〜100 の目盛り (3 回変わると約 100。12/15)
+    }
+    heat_prev_ = words;
+}
+
 void Composer::to_idle() {
+    heat_.clear();
+    heat_prev_.clear();
     state_ = State::Idle;
     restore_.clear();
     pred_tab_.clear();
@@ -2409,6 +2481,11 @@ void Composer::rebuild_view() {
                 off = sim.size() - tail.size();
                 v.typed.insert(0, sim, 0, off);
             }
+        }
+        // ふりがなの熱: 読みの字に合わせて置く (打ちかけの字は 0)
+        if (!heat_.empty()) {
+            v.typed_heat.assign(v.typed.size(), 0.f);
+            for (size_t i = 0; i < heat_.size() && off + i < v.typed_heat.size(); i++) v.typed_heat[off + i] = heat_[i];
         }
         // 直した字: 直した所の読みの区間
         if (v.typed_fixed && !typo_spans_.empty()) {

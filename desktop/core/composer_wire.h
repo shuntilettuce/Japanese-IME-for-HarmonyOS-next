@@ -140,6 +140,8 @@ inline void put(Writer& w, const View& v) {
     w.u32(uint32_t(v.cand_scores.size()));
     for (float f : v.cand_scores) w.f32(f);
     w.i32(v.cand_fork);
+    w.u32(uint32_t(v.typed_heat.size()));   // ふりがなの熱 (12/15)
+    for (float f : v.typed_heat) w.f32(f);
 }
 inline View get_view(Reader& r) {
     View v;
@@ -162,6 +164,8 @@ inline View get_view(Reader& r) {
     v.cand_scores.resize(r.count(4));
     for (auto& f : v.cand_scores) f = r.f32();
     v.cand_fork = r.i32();
+    v.typed_heat.resize(r.count(4));
+    for (auto& f : v.typed_heat) f = r.f32();
     return v;
 }
 
