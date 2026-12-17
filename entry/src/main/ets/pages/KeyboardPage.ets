@@ -4,6 +4,7 @@ import { InputHandler, InputState, InputMode, applyKeyboardWidthsForVp } from '.
 import { CandidateBar } from '../components/CandidateBar';
 import { PredictionBar } from '../components/PredictionBar';
 import { KeyboardView } from '../components/KeyboardView';
+import { GodanKeyboardView } from '../components/GodanKeyboardView';
 import { FlickKeyboardView } from '../components/FlickKeyboardView';
 import { AlphabetFlickKeyboardView } from '../components/AlphabetFlickKeyboardView';
 import { SymbolView } from '../components/SymbolView';
@@ -238,6 +239,7 @@ struct KeyboardPage {
       console.info('shuntiIME KeyboardPage settings reload applied', JSON.stringify(s));
       AppStorage.setOrCreate('kanaKeyboardLayout', s.kanaKeyboardLayout);
       AppStorage.setOrCreate('alphabetKeyboardLayout', s.alphabetKeyboardLayout);
+      AppStorage.setOrCreate('godanMirror', s.godanMirror);
       AppStorage.setOrCreate('oneHandedMode', s.oneHandedMode);
       AppStorage.setOrCreate('oneHandedSide', s.oneHandedSide);
       AppStorage.setOrCreate('numericPadEnabled', s.numericPadEnabled);
@@ -290,6 +292,9 @@ struct KeyboardPage {
           inputMode: this.inputMode,
           isLandscape: this.isLandscape
         })
+          .hitTestBehavior(this.keyboardSubMode === 'layoutAdjust' ? HitTestMode.None : HitTestMode.Default)
+      } else if (this.kanaKeyboardLayout === 'GODAN' && this.inputMode !== InputMode.ALPHANUMERIC) {
+        GodanKeyboardView()
           .hitTestBehavior(this.keyboardSubMode === 'layoutAdjust' ? HitTestMode.None : HitTestMode.Default)
       } else if (this.kanaKeyboardLayout === 'FLICK' && this.inputMode !== InputMode.ALPHANUMERIC) {
         FlickKeyboardView({

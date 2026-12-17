@@ -987,6 +987,7 @@ export class InputHandler {
         console.info('shuntiIME reloadSettings applied', JSON.stringify(s));
         AppStorage.setOrCreate('kanaKeyboardLayout', s.kanaKeyboardLayout);
         AppStorage.setOrCreate('alphabetKeyboardLayout', s.alphabetKeyboardLayout);
+        AppStorage.setOrCreate('godanMirror', s.godanMirror);
         AppStorage.setOrCreate('oneHandedMode', s.oneHandedMode);
         AppStorage.setOrCreate('oneHandedSide', s.oneHandedSide);
         AppStorage.setOrCreate('conversionEngine', s.conversionEngine);
@@ -1104,6 +1105,14 @@ export class InputHandler {
     AppStorage.setOrCreate('alphabetKeyboardLayout', layout);
     if (this.imeContext) {
       SettingsStore.saveAlphabetKeyboardLayout(this.imeContext, layout);
+    }
+  }
+
+  // GODAN の左右反転。同じプロセス内のキーボードへ即時に効く
+  setGodanMirror(enabled: boolean): void {
+    AppStorage.setOrCreate('godanMirror', enabled);
+    if (this.imeContext) {
+      SettingsStore.saveGodanMirror(this.imeContext, enabled);
     }
   }
 

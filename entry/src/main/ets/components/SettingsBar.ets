@@ -48,6 +48,7 @@ export struct SettingsBar {
   @StorageLink('oneHandedMode') oneHandedMode: boolean = false;
   @StorageLink('oneHandedSide') oneHandedSide: string = 'right';
   @StorageLink('kanaKeyboardLayout') kanaKeyboardLayout: string = 'QWERTY';
+  @StorageLink('godanMirror') godanMirror: boolean = false;
   @StorageLink('alphabetKeyboardLayout') alphabetKeyboardLayout: string = 'QWERTY';
   @StorageLink('numericPadEnabled') numericPadEnabled: boolean = false;
   @StorageLink('aiLearn') aiLearn: boolean = false;
@@ -478,6 +479,16 @@ export struct SettingsBar {
             .backgroundColor(this.kanaKeyboardLayout === 'FLICK' ? kbTheme(this.isDark).accent : 'transparent')
             .fontColor(this.kanaKeyboardLayout === 'FLICK' ? kbTheme(this.isDark).onAccent : kbTheme(this.isDark).textSecondary)
             .onClick(() => { InputHandler.getInstance().setKanaKeyboardLayout('FLICK'); })
+
+          Text('GODAN')
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .borderRadius(PILL_RADIUS)
+            .backgroundColor(this.kanaKeyboardLayout === 'GODAN' ? kbTheme(this.isDark).accent : 'transparent')
+            .fontColor(this.kanaKeyboardLayout === 'GODAN' ? kbTheme(this.isDark).onAccent : kbTheme(this.isDark).textSecondary)
+            .onClick(() => { InputHandler.getInstance().setKanaKeyboardLayout('GODAN'); })
         }
         .backgroundColor(kbTheme(this.isDark).funcBg)
         .borderRadius(TRACK_RADIUS)
@@ -485,6 +496,32 @@ export struct SettingsBar {
       }
       .width('100%')
       .padding({ top: 14, bottom: 14 })
+
+      // GODAN を左右反転 (Android 版と同じく、かなレイアウトの下に置く)
+      Row() {
+        Column({ space: 2 }) {
+          Text('GODAN を左右反転')
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(14)
+            .fontColor(kbTheme(this.isDark).textPrimary)
+          Text('GODAN の字の並びを左右に反転します（機能キーの列はそのまま）')
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(10)
+            .fontColor(kbTheme(this.isDark).textSecondary)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+
+        Toggle({ type: ToggleType.Switch, isOn: this.godanMirror })
+          .width(44)
+          .height(26)
+          .selectedColor(kbTheme(this.isDark).accent)
+          .onChange((isOn: boolean) => {
+            InputHandler.getInstance().setGodanMirror(isOn);
+          })
+      }
+      .width('100%')
+      .padding({ top: 0, bottom: 12 })
 
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
         Text('アルファベット入力レイアウト')

@@ -12,6 +12,8 @@ export interface KeyboardSettings {
   // QWERTY or FLICK independently -- see load()'s legacyLayout migration note.
   kanaKeyboardLayout: string;
   alphabetKeyboardLayout: string;
+  // GODAN の左右反転 (字の 3 列だけ逆にする)
+  godanMirror: boolean;
   oneHandedMode: boolean;
   oneHandedSide: string;
   // 変換は AI (shuntelligence、AiConverter) だけ。前に保存した値に関わらず 'ai' (mozc・hybrid・独自辞書は 1.6.2 で撤去)
@@ -102,6 +104,7 @@ export interface KeyboardSettings {
 const DEFAULTS: KeyboardSettings = {
   kanaKeyboardLayout: 'QWERTY',
   alphabetKeyboardLayout: 'QWERTY',
+  godanMirror: false,
   oneHandedMode: false,
   oneHandedSide: 'right',
   conversionEngine: 'ai',
@@ -152,6 +155,7 @@ export class SettingsStore {
       const legacyLayout = await prefs.get('keyboardLayout', DEFAULTS.kanaKeyboardLayout);
       const kanaLayout = await prefs.get('kanaKeyboardLayout', legacyLayout);
       const alphabetLayout = await prefs.get('alphabetKeyboardLayout', legacyLayout);
+      const godanMirror = await prefs.get('godanMirror', DEFAULTS.godanMirror);
       const oneHanded = await prefs.get('oneHandedMode', DEFAULTS.oneHandedMode);
       const side = await prefs.get('oneHandedSide', DEFAULTS.oneHandedSide);
       const numericPad = await prefs.get('numericPadEnabled', DEFAULTS.numericPadEnabled);
@@ -187,6 +191,7 @@ export class SettingsStore {
       return {
         kanaKeyboardLayout: String(await prefs.get('kanaKeyboardLayout', kanaLayout)),
         alphabetKeyboardLayout: String(alphabetLayout),
+        godanMirror: godanMirror === true,
         oneHandedMode: oneHanded === true,
         oneHandedSide: String(side),
         // 変換方式は AI だけ (独自辞書・統計データ・ハイブリッドの旧エンジンは 1.6.1 の次で外した)。前に別のものを選んで
@@ -224,6 +229,7 @@ export class SettingsStore {
       return {
         kanaKeyboardLayout: DEFAULTS.kanaKeyboardLayout,
         alphabetKeyboardLayout: DEFAULTS.alphabetKeyboardLayout,
+        godanMirror: DEFAULTS.godanMirror,
         oneHandedMode: DEFAULTS.oneHandedMode,
         oneHandedSide: DEFAULTS.oneHandedSide,
         conversionEngine: DEFAULTS.conversionEngine,
@@ -278,6 +284,18 @@ export class SettingsStore {
       console.info('shuntiIME SettingsStore.saveAlphabetKeyboardLayout ok', layout);
     } catch (e) {
       console.error('shuntiIME SettingsStore.saveAlphabetKeyboardLayout error', JSON.stringify(e));
+    }
+  }
+
+  static async saveGodanMirror(context: common.Context, enabled: boolean): Promise<void> {
+    InputLog.recordSetting('godanMirror', String(enabled));
+    try {
+      const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
+      await prefs.put('godanMirror', enabled);
+      await prefs.flush();
+      console.info('shuntiIME SettingsStore.saveGodanMirror ok', enabled);
+    } catch (e) {
+      console.error('shuntiIME SettingsStore.saveGodanMirror error', JSON.stringify(e));
     }
   }
 
