@@ -652,12 +652,12 @@ export struct SettingsBar {
       .opacity(this.hapticUnavailable ? 0.4 : 1)
 
       // 振動の強さ (Android 版と同じ 弱・中・強、既定は弱)。選ぶと一度鳴らす。
-      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
+      Column({ space: 6 }) {
         Text('強さ')
           .fontFamily(JP_FONT_FAMILY)
           .fontSize(14)
           .fontColor(kbTheme(this.isDark).textPrimary)
-          .flexGrow(1)
+          .width('100%')
 
         Row({ space: 2 }) {
           Text('弱')
@@ -704,6 +704,7 @@ export struct SettingsBar {
         .padding(2)
       }
       .width('100%')
+      .alignItems(HorizontalAlign.Start)
       .padding({ top: 4, bottom: 4 })
       .opacity(this.hapticEnabled && !this.hapticUnavailable ? 1 : 0.4)
 
@@ -1156,12 +1157,12 @@ export struct SettingsBar {
 
       Divider().color(kbTheme(this.isDark).divider)
 
-      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
+      Column({ space: 6 }) {
         Text('外観')
           .fontFamily(JP_FONT_FAMILY)
           .fontSize(14)
           .fontColor(kbTheme(this.isDark).textPrimary)
-          .flexGrow(1)
+          .width('100%')
 
         Row({ space: 2 }) {
           Text('自動')
@@ -1199,6 +1200,7 @@ export struct SettingsBar {
         .padding(3)
       }
       .width('100%')
+      .alignItems(HorizontalAlign.Start)
       .padding({ top: 14, bottom: 14 })
 
       Divider().color(kbTheme(this.isDark).divider)
