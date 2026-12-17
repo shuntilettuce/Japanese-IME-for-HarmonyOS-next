@@ -11,6 +11,7 @@ import { DEBUG_INPUT_LOG } from './InputLog';
 import type { UserPosEntry } from './ConjugationEngine';
 import { KanaKanjiConverter } from './KanaKanjiConverter';
 import { Pos, PosWord } from './Pos';
+import { SuppressedCandidates } from './SuppressedCandidates';
 
 // 長い入力で固定した前の方の 1 か所 (読みと、選び直せる候補。cands[0] が今の表記)
 interface FrozenChunk {
@@ -756,6 +757,19 @@ export class AiConverter {
       for (const b of bracketVariants(AiConverter.lastTarget)) {
         if (list.indexOf(b) < 0) { list.push(b); kinds.push(7); }
       }
+    }
+    // 読みを空けて削除に足した表記を含む提案は出さない (Android 版 InputHandler と同じ)
+    if (list.length > 0) {
+      const keptList: string[] = [];
+      const keptKinds: number[] = [];
+      for (let i = 0; i < list.length; i++) {
+        if (SuppressedCandidates.filterAny([list[i]]).length > 0) {
+          keptList.push(list[i]);
+          keptKinds.push(kinds[i]);
+        }
+      }
+      list.splice(0, list.length, ...keptList);
+      kinds.splice(0, kinds.length, ...keptKinds);
     }
     // 選んだことのある提案を、同じ種類の中で前に (括弧は人によって使う組が違う。ユーザー 2026-10-13)
     const firstOfKind = (kd: number): number => kinds.indexOf(kd);

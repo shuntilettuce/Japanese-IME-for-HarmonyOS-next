@@ -142,7 +142,15 @@ export function applyKeyboardWidthsForVp(rawScreenVp: number, isTabletClass: boo
   // してある (既定 1.0 = 従来どおり MAX_KB_VP=620vp)。通常のスマホでは
   // isTabletClass が false になるのでこの値自体が一切効かない。
   const widthScale = isTabletClass ? Math.min(1.6, Math.max(0.5, AppStorage.get<number>('keyboardWidthScale') ?? 1.0)) : 1.0;
-  const screenVp = isTabletClass ? Math.min(rawScreenVp, MAX_KB_VP * widthScale) : rawScreenVp;
+  // スマホの固定キーボードは「キーボードの幅」の割合でキーを狭める。フローティング中は
+  // 窓の大きさに従うので掛けない (Android 版もフローティングでは幅の設定を使わない)。
+  const floating = AppStorage.get<boolean>('floatingMode') ?? false;
+  const phoneWidthPercent = (isTabletClass || floating)
+    ? 100
+    : Math.min(100, Math.max(60, Number(AppStorage.get<number>('keyboardWidthPercent') ?? 100)));
+  const screenVp = isTabletClass
+    ? Math.min(rawScreenVp, MAX_KB_VP * widthScale)
+    : rawScreenVp * phoneWidthPercent / 100;
   AppStorage.setOrCreate('keyboardContentVp', screenVp);
   // キーボード幅の上限スライダーのライブ反映 (applyKeyboardWidthScaleLive) が
   // 上限を引き上げたときに実際に広がれるよう、キャップ適用前の生の値も
@@ -1015,6 +1023,7 @@ export class InputHandler {
         AppStorage.setOrCreate('alphaCompose', s.alphaCompose);
         AiConverter.setSuggestMode(s.separateSuggest);
         AppStorage.setOrCreate('hapticEnabled', s.hapticEnabled);
+        AppStorage.setOrCreate('hapticStrength', s.hapticStrength);
         AppStorage.setOrCreate('themeMode', s.themeMode);
         AppStorage.setOrCreate('keyChromeEnabled', s.keyChromeEnabled);
         AppStorage.setOrCreate('glideEnabled', s.glideEnabled);
@@ -1027,6 +1036,7 @@ export class InputHandler {
         AppStorage.setOrCreate('bracketCloseMode', s.bracketCloseMode);
         this.applyComposingDisplay(s.composingInPanel, s.composingInField);
         this.hapticEnabled = s.hapticEnabled;
+        this.hapticStrength = s.hapticStrength;
         this.probeHapticSupportSilently();
         this.loadAiConverter();
         if (s.voiceEnabled) { this.voice?.prepare(); }   // 声の部品を前もって開く (初回は音素の辞書を作る)
@@ -1041,6 +1051,8 @@ export class InputHandler {
         AppStorage.setOrCreate('flickSideColumnRatioPortrait', s.flickSideColumnRatioPortrait);
         AppStorage.setOrCreate('flickSideColumnRatioLandscape', s.flickSideColumnRatioLandscape);
         AppStorage.setOrCreate('keyboardWidthScale', s.keyboardWidthScale);
+        AppStorage.setOrCreate('keyboardWidthPercent', s.keyboardWidthPercent);
+        AppStorage.setOrCreate('bottomExtraDp', s.bottomExtraDp);
         AppStorage.setOrCreate('keyboardHorizontalOffset', s.keyboardHorizontalOffset);
         this.syncFloatingFromSettings(s);
       });
@@ -1138,6 +1150,9 @@ export class InputHandler {
   // 実際に振動させるかは毎回 AppStorage を読まず、この場に控えた値で判断する。
   // 打鍵ごとに走る経路なので、余計な読み出しを挟まない。
   private hapticEnabled: boolean = false;
+  // 振動の強さ: 0 弱, 1 中, 2 強 (既定は弱)
+  private hapticStrength: number = 0;
+  private hapticPresetOk: Record<string, boolean> = {};
 
   setHapticEnabled(enabled: boolean): void {
     // 使えないと分かっている端末ではオンにしない (トグルはグレーアウトしてあるが、念のためここでも止める)
@@ -1153,6 +1168,43 @@ export class InputHandler {
     // 切り替えた手応えとして一度鳴らす。オンにしたことがその場で分かる。
     // ここで方式の判定も走る。
     if (enabled) { this.hapticMode = 0; this.hapticTick(); }
+  }
+
+  // 振動の強さを変える。選んだ強さで一度鳴らして、その場で手応えを確かめられるようにする。
+  setHapticStrength(strength: number): void {
+    const v = Math.min(2, Math.max(0, Math.round(strength)));
+    this.hapticStrength = v;
+    AppStorage.setOrCreate('hapticStrength', v);
+    if (this.imeContext) {
+      SettingsStore.saveHapticStrength(this.imeContext, v);
+    }
+    if (this.hapticEnabled) { this.hapticTick(); }
+  }
+
+  // 強さごとのプリセット効果。弱は今までのカチッと音の効果のまま。
+  private hapticPresetEffectId(): string {
+    if (this.hapticStrength === 2) { return 'haptic.effect.hard'; }
+    if (this.hapticStrength === 1) { return 'haptic.effect.sharp'; }
+    return 'haptic.clock.timer';
+  }
+
+  // 時間指定で鳴らすときの長さ (ミリ秒)。Android 版の弱・中・強と同じ。
+  private hapticDurationMs(): number {
+    return [10, 20, 35][Math.min(2, Math.max(0, this.hapticStrength))] ?? 10;
+  }
+
+  private hapticEffectSupported(effectId: string): boolean {
+    if (effectId === 'haptic.clock.timer') { return true; }
+    const cached = this.hapticPresetOk[effectId];
+    if (cached !== undefined) { return cached; }
+    let ok = false;
+    try {
+      ok = vibrator.isSupportEffectSync(effectId);
+    } catch (_e) {
+      ok = false;
+    }
+    this.hapticPresetOk[effectId] = ok;
+    return ok;
   }
 
   // 振動の鳴らし方。最初の1回で試して決める。
@@ -1218,7 +1270,7 @@ export class InputHandler {
     // 2) 時間指定 + usage:'touch'。物理フィードバック扱いを避ける。
     const tryTime = (): void => {
       try {
-        vibrator.startVibration({ type: 'time', duration: 30 }, { id: 0, usage: 'touch' })
+        vibrator.startVibration({ type: 'time', duration: this.hapticDurationMs() }, { id: 0, usage: 'touch' })
           .then(() => { this.hapticMode = 2; })
           .catch((_e2: ESObject) => { this.markHapticUnavailable(); });
       } catch (_e) {
@@ -1226,14 +1278,26 @@ export class InputHandler {
       }
     };
     // 1) プリセット効果。端末が用意している「カチッ」を借りる方式。
-    try {
-      vibrator.startVibration({ type: 'preset', effectId: 'haptic.clock.timer', count: 1 },
-        { id: 0, usage: 'physicalFeedback' })
-        .then(() => { this.hapticMode = 1; })
-        .catch((_e1: ESObject) => { tryTime(); });
-    } catch (_e) {
-      tryTime();
-    }
+    // 強さに合う効果が無い端末では、今までの haptic.clock.timer に落とす。
+    const tryPreset = (effectId: string, onFail: () => void): void => {
+      try {
+        vibrator.startVibration({ type: 'preset', effectId: effectId, count: 1 },
+          { id: 0, usage: 'physicalFeedback' })
+          .then(() => { this.hapticMode = 1; })
+          .catch((_e1: ESObject) => { onFail(); });
+      } catch (_e) {
+        onFail();
+      }
+    };
+    const primary = this.hapticPresetEffectId();
+    const fallback = (): void => {
+      if (primary !== 'haptic.clock.timer') {
+        tryPreset('haptic.clock.timer', tryTime);
+      } else {
+        tryTime();
+      }
+    };
+    tryPreset(primary, fallback);
   }
 
   // どの方式でも鳴らせなかった。
@@ -1254,12 +1318,20 @@ export class InputHandler {
     if (!this.hapticEnabled) { return; }
     if (this.hapticMode === -1) { return; }
     if (this.hapticMode === 0) { this.probeHaptic(); return; }
-    const effect: ESObject = this.hapticMode === 1
-      ? { type: 'preset', effectId: 'haptic.clock.timer', count: 1 }
-      : { type: 'time', duration: 30 };
-    const usage: string = this.hapticMode === 1 ? 'physicalFeedback' : 'touch';
+    const presetId = this.hapticPresetEffectId();
+    if (this.hapticMode === 1 && this.hapticEffectSupported(presetId)) {
+      try {
+        vibrator.startVibration({ type: 'preset', effectId: presetId, count: 1 } as ESObject,
+          { id: 0, usage: 'physicalFeedback' } as ESObject)
+          .catch((_e: ESObject) => {});
+      } catch (_e) {
+        // 非対応端末。鳴らないだけで害は無い。
+      }
+      return;
+    }
     try {
-      vibrator.startVibration(effect as ESObject, { id: 0, usage: usage } as ESObject)
+      vibrator.startVibration({ type: 'time', duration: this.hapticDurationMs() } as ESObject,
+        { id: 0, usage: 'touch' } as ESObject)
         .catch((_e: ESObject) => {});
     } catch (_e) {
       // 非対応端末。鳴らないだけで害は無い。
@@ -1346,7 +1418,7 @@ export class InputHandler {
 
   private showGlideAlts(rep: GlideRep): void {
     this.glideRep = rep;
-    const shown = rep.all.filter((t: string) => t !== rep.cur).slice(0, 12);
+    const shown = SuppressedCandidates.filterAny(rep.all.filter((t: string) => t !== rep.cur).slice(0, 12));
     rep.shown = shown;
     // insertText の後の予測 (showFlowPredictions、setTimeout 0) より後に出す
     setTimeout(() => {
@@ -1727,6 +1799,32 @@ export class InputHandler {
     }
   }
 
+  // スマホのキーボードの幅 (60〜100%)。タブレットでは使わない。
+  saveKeyboardWidthPercent(percent: number): void {
+    const v = Math.min(100, Math.max(60, Math.round(percent)));
+    AppStorage.setOrCreate('keyboardWidthPercent', v);
+    const rawVp = AppStorage.get<number>('keyboardRawContentVp') ?? 0;
+    if (rawVp > 0) {
+      const isTabletClass = AppStorage.get<boolean>('isTabletClass') ?? false;
+      const isLandscape = AppStorage.get<boolean>('isLandscape') ?? false;
+      applyKeyboardWidthsForVp(rawVp, isTabletClass, isLandscape);
+    }
+    if (this.imeContext) {
+      SettingsStore.saveKeyboardWidthPercent(this.imeContext, v);
+    }
+  }
+
+  // キーボードの下の余白 (dp)。パネルの高さを余白の分だけ伸ばし、
+  // キーの大きさは変えずに下を空ける (Android 版と同じ)。
+  saveBottomExtraDp(dp: number): void {
+    const v = Math.min(48, Math.max(0, Math.round(dp)));
+    AppStorage.setOrCreate('bottomExtraDp', v);
+    this.kbCtrlRef?.resizePanel();
+    if (this.imeContext) {
+      SettingsStore.saveBottomExtraDp(this.imeContext, v);
+    }
+  }
+
   // キーボード本体の左右寄せ (-1 = 左端、0 = 中央、+1 = 右端)。パネルの
   // 大きさもキーの幅も変わらず、余白のどちら側に寄せるかだけの話なので、
   // 実リサイズも幅の再計算も要らない -- AppStorage を書き換えれば
@@ -1750,6 +1848,8 @@ export class InputHandler {
     this.saveFlickSideRatio(1.0, false);
     this.saveFlickSideRatio(1.0, true);
     this.saveKeyboardWidthScale(1.0);
+    this.saveKeyboardWidthPercent(100);
+    this.saveBottomExtraDp(0);
     this.saveKeyboardHorizontalOffset(0);
   }
 
@@ -2078,14 +2178,21 @@ export class InputHandler {
     AppStorage.setOrCreate('dictCaptureTarget', '');
   }
 
+  private captureKey(target: string): string {
+    if (target === 'yomi') { return 'dictEditYomi'; }
+    if (target === 'word') { return 'dictEditWord'; }
+    if (target === 'supRead') { return 'suppressEditReading'; }
+    return 'suppressEditWord';
+  }
+
   private appendCaptured(text: string): void {
-    const key = this.captureTarget === 'yomi' ? 'dictEditYomi' : 'dictEditWord';
+    const key = this.captureKey(this.captureTarget);
     const cur = AppStorage.get<string>(key) ?? '';
     AppStorage.setOrCreate(key, cur + text);
   }
 
   private backspaceCaptured(): void {
-    const key = this.captureTarget === 'yomi' ? 'dictEditYomi' : 'dictEditWord';
+    const key = this.captureKey(this.captureTarget);
     const cur = AppStorage.get<string>(key) ?? '';
     if (cur.length === 0) { return; }
     // 絵文字など 2 単位の字は半分だけ消さない
@@ -2155,6 +2262,42 @@ export class InputHandler {
     }
     // 削除で候補から外れていた語をその場で戻す。
     this.updateCandidates();
+  }
+
+  // 設定の画面から手で足す。読みが空なら読みに関係なくその表記を隠す。
+  // 足せなかったときは画面に出す理由を返す (空なら成功)。
+  commitSuppressedEdit(): string {
+    const reading = AppStorage.get<string>('suppressEditReading') ?? '';
+    const surface = AppStorage.get<string>('suppressEditWord') ?? '';
+    const err = SuppressedCandidates.addManual(reading, surface);
+    if (err.length > 0) { return err; }
+    this.saveSuppressed();
+    this.publishSuppressedRows();
+    AppStorage.setOrCreate('suppressEditReading', '');
+    AppStorage.setOrCreate('suppressEditWord', '');
+    this.updateCandidates();
+    return '';
+  }
+
+  clearSuppressedEdit(): void {
+    AppStorage.setOrCreate('suppressEditReading', '');
+    AppStorage.setOrCreate('suppressEditWord', '');
+  }
+
+  // 削除した候補に手で足す欄を、辞書の登録欄 (DictEditBar) と同じく
+  // キーボードの上に出す。設定パネルはキーボードの代わりに全面を占有する
+  // ので、その中では打てないため。
+  beginSuppressAdd(): void {
+    this.clearSuppressedEdit();
+    AppStorage.setOrCreate('keyboardSubMode', 'kana');
+    AppStorage.setOrCreate('suppressAddMode', true);
+    this.startCapture('supRead');
+  }
+
+  endSuppressAdd(): void {
+    this.stopCapture();
+    AppStorage.setOrCreate('suppressAddMode', false);
+    this.clearSuppressedEdit();
   }
 
   clearAllSuppressed(): void {
@@ -5391,18 +5534,26 @@ export class KeyboardController {
     return Math.floor(base * scale);
   }
 
+  // キーボードの下の余白 (px)。設定の bottomExtraDp は dp (= vp) で持つ。
+  private bottomExtraPx(density: number): number {
+    const dp = Math.min(48, Math.max(0, Number(AppStorage.get<number>('bottomExtraDp') ?? 0)));
+    return Math.round(dp * density);
+  }
+
   private initPanel(): void {
     try {
       const dis = display.getDefaultDisplaySync();
       const isLandscape = dis.width > dis.height;
       const keyHeight = this.computeKeyHeight(dis, isLandscape);
+      const initDensity = dis.densityDPI > 0 ? dis.densityDPI / 160 : 3.0;
+      const panelHeight = keyHeight + this.bottomExtraPx(initDensity);
 
       AppStorage.setOrCreate('isLandscape', isLandscape);
-      AppStorage.setOrCreate('keyboardHeight', keyHeight);
+      AppStorage.setOrCreate('keyboardHeight', panelHeight);
       // 'keyboardHeight' は panel.resize() に渡す都合で px のまま。ArkUI側
       // (候補バー等の比率計算) が使うのは vp なので別キーで持つ
-      // (KeyboardPage.ets の keyboardHeightVp 参照)。
-      const initDensity = dis.densityDPI > 0 ? dis.densityDPI / 160 : 3.0;
+      // (KeyboardPage.ets の keyboardHeightVp 参照)。下の余白はキーの領域では
+      // ないので含めない。
       AppStorage.setOrCreate('keyboardHeightVp', keyHeight / initDensity);
       this.computeKeyWidths(dis);
 
@@ -5414,8 +5565,8 @@ export class KeyboardController {
       IMEAbility.createPanel(this.context, panelInfo)
         .then((panel: inputMethodEngine.Panel) => {
           this.panel = panel;
-          panel.resize(dis.width, keyHeight)
-            .then(() => panel.moveTo(0, dis.height - keyHeight))
+          panel.resize(dis.width, panelHeight)
+            .then(() => panel.moveTo(0, dis.height - panelHeight))
             .then(() => panel.setUiContent('pages/KeyboardPage'))
             .catch((err: Error) => console.error('shuntiIME panel init error', err));
         })
@@ -5533,13 +5684,14 @@ export class KeyboardController {
         }
       } else {
         const keyHeight = this.computeKeyHeight(dis, isLandscape);
-        AppStorage.setOrCreate('keyboardHeight', keyHeight);
         const fixedDensity = dis.densityDPI > 0 ? dis.densityDPI / 160 : 3.0;
+        const panelHeight = keyHeight + this.bottomExtraPx(fixedDensity);
+        AppStorage.setOrCreate('keyboardHeight', panelHeight);
         AppStorage.setOrCreate('keyboardHeightVp', keyHeight / fixedDensity);
         this.computeKeyWidths(dis);
 
-        this.panel?.resize(dis.width, keyHeight)
-          .then(() => this.panel?.moveTo(0, dis.height - keyHeight))
+        this.panel?.resize(dis.width, panelHeight)
+          .then(() => this.panel?.moveTo(0, dis.height - panelHeight))
           .catch((err: Error) => console.error('shuntiIME resizePanel resize/moveTo error', err));
       }
     } catch (err) {

@@ -1,5 +1,6 @@
 import { router } from '@kit.ArkUI';
 import dataPreferences from '@ohos.data.preferences';
+import bundleManager from '@ohos.bundle.bundleManager';
 import { common, abilityAccessCtrl, Permissions, PermissionRequestResult } from '@kit.AbilityKit';
 import { systemShare } from '@kit.ShareKit';
 import { uniformTypeDescriptor as utd } from '@kit.ArkData';
@@ -41,6 +42,8 @@ struct Index {
   // Set by EntryAbility.applyColorMode (OS color mode only -- no manual
   // override, see git history if that's ever wanted again).
   @StorageLink('isDark') isDark: boolean = false;
+  // アプリの版。下の表記に使う (Android 版の「バージョン」表示と同じ)。
+  @State versionName: string = '';
 
   // Set by EntryAbility (onCreate for a cold start, onNewWant for a
   // re-launch into an already-running instance -- see its own comment) when
@@ -84,9 +87,20 @@ struct Index {
     // aboutToAppear runs before this page's first build, so the very first
     // Text already measures with the Japanese font.
     registerJpFont(this.getUIContext());
+    try {
+      this.versionName = bundleManager.getBundleInfoForSelfSync(
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT).versionName;
+    } catch (_e) {
+      this.versionName = '';
+    }
     this.checkConsent();
     this.onPendingWebViewUrlChanged();
     this.onPendingShareUrlChanged();
+  }
+
+  private versionLabel(): string {
+    if (this.versionName.length === 0) { return ''; }
+    return getContext(this).resourceManager.getStringSync($r('app.string.version_label'), this.versionName);
   }
 
   private checkConsent(): void {
@@ -192,6 +206,32 @@ struct Index {
             .backgroundColor(kbTheme(this.isDark).cardBg)
             .borderRadius(CARD_RADIUS)
 
+            // 試し打ち (Android 版 MainActivity の入力欄と同じ)。ここをタップすると
+            // キーボードを出して、そのまま変換を試せる。
+            Column({ space: 8 }) {
+              Text($r('app.string.home_test_title'))
+                .fontFamily(JP_FONT_FAMILY)
+                .fontSize(16)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(kbTheme(this.isDark).textPrimary)
+                .width('100%')
+              TextArea({ placeholder: $r('app.string.home_test_hint') })
+                .fontFamily(JP_FONT_FAMILY)
+                .fontSize(15)
+                .fontColor(kbTheme(this.isDark).textPrimary)
+                .placeholderColor(kbTheme(this.isDark).textSecondary)
+                .backgroundColor(kbTheme(this.isDark).panelBg)
+                .borderRadius(10)
+                .border({ width: 1, color: kbTheme(this.isDark).divider })
+                .padding(12)
+                .width('100%')
+                .height(96)
+            }
+            .width('100%')
+            .padding(16)
+            .backgroundColor(kbTheme(this.isDark).cardBg)
+            .borderRadius(CARD_RADIUS)
+
             Text($r('app.string.privacy_policy'))
               .fontFamily(JP_FONT_FAMILY)
               .fontSize(16)
@@ -238,7 +278,7 @@ struct Index {
 
         // プライバシーポリシー/ライセンスへの導線は上のカードに集約したので
         // (PR #58)、ここはバージョン表記だけにする。
-        Text('v1.5.5')
+        Text(this.versionLabel())
           .fontFamily(JP_FONT_FAMILY)
           .fontSize(12)
           .fontColor(kbTheme(this.isDark).textSecondary)

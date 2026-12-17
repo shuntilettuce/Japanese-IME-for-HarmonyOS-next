@@ -81,10 +81,39 @@ export class SuppressedCandidates {
   // never reappear just because it happened to be the last one standing.
   static filter(reading: string, cands: string[]): string[] {
     const list = SuppressedCandidates.map[reading];
-    if (!Array.isArray(list) || list.length === 0) { return cands; }
-    const kept = cands.filter((c: string) => list.indexOf(c) < 0);
+    const any = SuppressedCandidates.map[''];
+    const hasList = Array.isArray(list) && list.length > 0;
+    const hasAny = Array.isArray(any) && any.length > 0;
+    if (!hasList && !hasAny) { return cands; }
+    const kept = cands.filter((c: string) =>
+      (!hasList || list.indexOf(c) < 0) &&
+      (!hasAny || any.every((s: string) => s.length === 0 || c.indexOf(s) < 0)));
     if (kept.length > 0) { return kept; }
     return [reading];
+  }
+
+  // 予測など読みの決まっていない並び: 読みを空けて足した表記を含むものだけ外す
+  static filterAny(xs: string[]): string[] {
+    const any = SuppressedCandidates.map[''];
+    if (!Array.isArray(any) || any.length === 0) { return xs; }
+    return xs.filter((c: string) => any.every((s: string) => s.length === 0 || c.indexOf(s) < 0));
+  }
+
+  // 設定の画面で自分で足す。reading が空なら読みに関係なく隠す。足せなければ理由を返す
+  static addManual(reading: string, surface: string): string {
+    const r = reading.trim();
+    const w = surface.trim();
+    if (w.length === 0) { return '表記を入れてください'; }
+    if (r.length > 0 && w === r) { return '読みと同じ表記は消せません'; }
+    let list = SuppressedCandidates.map[r];
+    if (!Array.isArray(list)) {
+      list = [];
+      SuppressedCandidates.map[r] = list;
+    }
+    if (list.indexOf(w) >= 0) { return 'もう入っています'; }
+    if (list.length >= (r.length === 0 ? 500 : MAX_PER_READING)) { return 'これ以上は足せません'; }
+    list.push(w);
+    return '';
   }
 
   // ---- plain-map helpers for the main app's 削除した候補 screen ----

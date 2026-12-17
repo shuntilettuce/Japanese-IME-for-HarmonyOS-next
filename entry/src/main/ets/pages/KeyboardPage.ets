@@ -15,6 +15,7 @@ import { ExpandedCandidateView } from '../components/ExpandedCandidateView';
 import { SettingsBar } from '../components/SettingsBar';
 import { LayoutAdjustBar } from '../components/LayoutAdjustBar';
 import { DictEditBar } from '../components/DictEditBar';
+import { SuppressedAddBar } from '../components/SuppressedAddBar';
 import { SettingsStore, KeyboardSettings } from '../ime/SettingsStore';
 import { InputLog, DEBUG_INPUT_LOG } from '../ime/InputLog';
 import { VoicePanel } from '../components/VoicePanel';
@@ -86,6 +87,10 @@ struct KeyboardPage {
   @StorageLink('bracketCloseMode') bracketCloseMode: string = 'pair';
   // 辞書の登録欄をキーボードの上に出しているか (DictEditBar 参照)。
   @StorageLink('dictEditMode') dictEditMode: boolean = false;
+  // 削除した候補に手で足す欄をキーボードの上に出しているか (SuppressedAddBar 参照)。
+  @StorageLink('suppressAddMode') suppressAddMode: boolean = false;
+  // キーボードの下の余白 (dp)。固定表示のときだけ下を空ける。
+  @StorageLink('bottomExtraDp') bottomExtraDp: number = 0;
   @StorageLink('bunsetsuTexts') bunsetsuTexts: string[] = [];
   @StorageLink('bunsetsuCurrent') bunsetsuCurrent: number = 0;
   @StorageLink('isDark') isDark: boolean = false;
@@ -258,6 +263,9 @@ struct KeyboardPage {
       AppStorage.setOrCreate('bracketCloseMode', s.bracketCloseMode);
       AppStorage.setOrCreate('voiceEnabled', s.voiceEnabled);
       AppStorage.setOrCreate('voiceLearn', s.voiceLearn);
+      AppStorage.setOrCreate('hapticStrength', s.hapticStrength);
+      AppStorage.setOrCreate('keyboardWidthPercent', s.keyboardWidthPercent);
+      AppStorage.setOrCreate('bottomExtraDp', s.bottomExtraDp);
       // かなの表示先は決め打ち (設定は廃止、2026-10-14)。入力欄の対応状況は InputHandler が混ぜる
       InputHandler.getInstance().applyComposingDisplay(false, true);
       InputHandler.getInstance().setThemeMode(s.themeMode);
@@ -563,6 +571,9 @@ struct KeyboardPage {
           if (this.dictEditMode) {
             DictEditBar()
           }
+          if (this.suppressAddMode) {
+            SuppressedAddBar()
+          }
           // Preview bar
           if (this.inputState === InputState.BUNSETSU) {
             // Two-row preview: segment chips on top, candidates below
@@ -848,6 +859,7 @@ struct KeyboardPage {
         x: this.floatingMode ? FLOATING_MARGIN_VP : 0,
         y: this.floatingMode ? FLOATING_MARGIN_VP : 0,
       })
+      .padding({ bottom: this.floatingMode ? 0 : Math.min(48, Math.max(0, this.bottomExtraDp)) })
       .backgroundColor(kbTheme(this.isDark).panelBg)
       // フローティング中だけ、画面下端に張り付いた通常のキーボードとは
       // 見た目でも区別が付くよう角丸+縁取り+影を付ける (「デザインが馴染

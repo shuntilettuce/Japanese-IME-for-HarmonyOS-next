@@ -55,6 +55,7 @@ export struct SettingsBar {
   @StorageLink('voiceEnabled') voiceEnabled: boolean = false;
   @StorageLink('voiceLearn') voiceLearn: boolean = false;
   @StorageLink('hapticEnabled') hapticEnabled: boolean = false;
+  @StorageLink('hapticStrength') hapticStrength: number = 0;
   // キーボードのライト／ダーク。'system' = 端末に合わせる。
   @StorageLink('themeMode') themeMode: string = 'system';
   @StorageLink('keyChromeEnabled') keyChromeEnabled: boolean = true;
@@ -69,6 +70,8 @@ export struct SettingsBar {
   // 区分のときだけ出す。
   @StorageLink('isTabletClass') isTabletClass: boolean = false;
   @StorageLink('keyboardWidthScale') keyboardWidthScale: number = 1.0;
+  @StorageLink('keyboardWidthPercent') keyboardWidthPercent: number = 100;
+  @StorageLink('bottomExtraDp') bottomExtraDp: number = 0;
   @StorageLink('keyboardHorizontalOffset') keyboardHorizontalOffset: number = 0;
   @StorageLink('floatingMode') floatingMode: boolean = false;
   // 入力中のかなの表示先 (独立した2トグル、組み合わせは4通り)。
@@ -642,11 +645,74 @@ export struct SettingsBar {
           })
       }
       .width('100%')
-      .padding({ top: 12, bottom: 12 })
+      .padding({ top: 12, bottom: 8 })
       // 非対応端末では触れないようにグレーアウトする。説明文 (上の
       // hapticUnavailable 分岐) だけだと、触れてしまうぶん「効かない設定」に
       // 見えて紛らわしかった。
       .opacity(this.hapticUnavailable ? 0.4 : 1)
+
+      // 振動の強さ (Android 版と同じ 弱・中・強、既定は弱)。選ぶと一度鳴らす。
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
+        Text('強さ')
+          .fontFamily(JP_FONT_FAMILY)
+          .fontSize(14)
+          .fontColor(kbTheme(this.isDark).textPrimary)
+          .flexGrow(1)
+
+        Row({ space: 2 }) {
+          Text('弱')
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .borderRadius(PILL_RADIUS)
+            .backgroundColor(this.hapticStrength === 0 ? kbTheme(this.isDark).accent : 'transparent')
+            .fontColor(this.hapticStrength === 0 ? kbTheme(this.isDark).onAccent : kbTheme(this.isDark).textSecondary)
+            .onClick(() => {
+              if (!this.hapticEnabled || this.hapticUnavailable) { return; }
+              InputHandler.getInstance().setHapticStrength(0);
+            })
+
+          Text('中')
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .borderRadius(PILL_RADIUS)
+            .backgroundColor(this.hapticStrength === 1 ? kbTheme(this.isDark).accent : 'transparent')
+            .fontColor(this.hapticStrength === 1 ? kbTheme(this.isDark).onAccent : kbTheme(this.isDark).textSecondary)
+            .onClick(() => {
+              if (!this.hapticEnabled || this.hapticUnavailable) { return; }
+              InputHandler.getInstance().setHapticStrength(1);
+            })
+
+          Text('強')
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .borderRadius(PILL_RADIUS)
+            .backgroundColor(this.hapticStrength === 2 ? kbTheme(this.isDark).accent : 'transparent')
+            .fontColor(this.hapticStrength === 2 ? kbTheme(this.isDark).onAccent : kbTheme(this.isDark).textSecondary)
+            .onClick(() => {
+              if (!this.hapticEnabled || this.hapticUnavailable) { return; }
+              InputHandler.getInstance().setHapticStrength(2);
+            })
+        }
+        .backgroundColor(kbTheme(this.isDark).funcBg)
+        .borderRadius(TRACK_RADIUS)
+        .padding(2)
+      }
+      .width('100%')
+      .padding({ top: 4, bottom: 4 })
+      .opacity(this.hapticEnabled && !this.hapticUnavailable ? 1 : 0.4)
+
+      Text('端末の「タッチ時の振動」の設定に関係なく鳴ります')
+        .fontFamily(JP_FONT_FAMILY)
+        .fontSize(10)
+        .fontColor(kbTheme(this.isDark).textSecondary)
+        .width('100%')
+        .padding({ bottom: 12 })
 
       Divider().color(kbTheme(this.isDark).divider)
 
@@ -971,6 +1037,122 @@ export struct SettingsBar {
       }
       .width('100%')
       .padding({ top: 13, bottom: 13 })
+
+      Divider().color(kbTheme(this.isDark).divider)
+
+      // キーボードの下の余白。画面下のボタンとキーが重なる端末で足す (Android 版と同じ)。
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
+        Column({ space: 2 }) {
+          Text('キーボードの下の余白')
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(14)
+            .fontColor(kbTheme(this.isDark).textPrimary)
+          Text('画面下のボタンと重なるときに足します')
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(11)
+            .fontColor(kbTheme(this.isDark).textSecondary)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .flexGrow(1)
+
+        Row({ space: 10 }) {
+          Text('−')
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(kbTheme(this.isDark).textPrimary)
+            .width(28).height(28)
+            .textAlign(TextAlign.Center)
+            .backgroundColor(kbTheme(this.isDark).funcBg)
+            .borderRadius(14)
+            .onClick(() => {
+              const next = Math.max(0, this.bottomExtraDp - 4);
+              InputHandler.getInstance().saveBottomExtraDp(next);
+            })
+
+          Text(`${this.bottomExtraDp}dp`)
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(13)
+            .fontColor(kbTheme(this.isDark).textSecondary)
+            .width(44)
+            .textAlign(TextAlign.Center)
+
+          Text('＋')
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(kbTheme(this.isDark).textPrimary)
+            .width(28).height(28)
+            .textAlign(TextAlign.Center)
+            .backgroundColor(kbTheme(this.isDark).funcBg)
+            .borderRadius(14)
+            .onClick(() => {
+              const next = Math.min(48, this.bottomExtraDp + 4);
+              InputHandler.getInstance().saveBottomExtraDp(next);
+            })
+        }
+      }
+      .width('100%')
+      .padding({ top: 13, bottom: 13 })
+
+      if (!this.isTabletClass) {
+        Divider().color(kbTheme(this.isDark).divider)
+
+        // スマホのキーボードの幅 (Android 版と同じ 60〜100%、既定 100% = 画面いっぱい)。
+        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
+          Column({ space: 2 }) {
+            Text('キーボードの幅')
+              .fontFamily(JP_FONT_FAMILY)
+              .fontSize(14)
+              .fontColor(kbTheme(this.isDark).textPrimary)
+            Text('キーボードの幅を画面に対する割合で調整します')
+              .fontFamily(JP_FONT_FAMILY)
+              .fontSize(11)
+              .fontColor(kbTheme(this.isDark).textSecondary)
+          }
+          .alignItems(HorizontalAlign.Start)
+          .flexGrow(1)
+
+          Row({ space: 10 }) {
+            Text('−')
+              .fontFamily(JP_FONT_FAMILY)
+              .fontSize(16)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(kbTheme(this.isDark).textPrimary)
+              .width(28).height(28)
+              .textAlign(TextAlign.Center)
+              .backgroundColor(kbTheme(this.isDark).funcBg)
+              .borderRadius(14)
+              .onClick(() => {
+                const next = Math.max(60, this.keyboardWidthPercent - 5);
+                InputHandler.getInstance().saveKeyboardWidthPercent(next);
+              })
+
+            Text(`${this.keyboardWidthPercent}%`)
+              .fontFamily(JP_FONT_FAMILY)
+              .fontSize(13)
+              .fontColor(kbTheme(this.isDark).textSecondary)
+              .width(44)
+              .textAlign(TextAlign.Center)
+
+            Text('＋')
+              .fontFamily(JP_FONT_FAMILY)
+              .fontSize(16)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(kbTheme(this.isDark).textPrimary)
+              .width(28).height(28)
+              .textAlign(TextAlign.Center)
+              .backgroundColor(kbTheme(this.isDark).funcBg)
+              .borderRadius(14)
+              .onClick(() => {
+                const next = Math.min(100, this.keyboardWidthPercent + 5);
+                InputHandler.getInstance().saveKeyboardWidthPercent(next);
+              })
+          }
+        }
+        .width('100%')
+        .padding({ top: 13, bottom: 13 })
+      }
 
       Divider().color(kbTheme(this.isDark).divider)
 
@@ -1930,6 +2112,33 @@ export struct SettingsBar {
     .padding({ bottom: 8 })
     .alignItems(VerticalAlign.Center)
 
+    // 手で足す入口。読みと表記はキーボードの上の欄で打つ (SuppressedAddBar)。
+    Row() {
+      Column({ space: 2 }) {
+        Text('候補を足す')
+          .fontFamily(JP_FONT_FAMILY)
+          .fontSize(14)
+          .fontColor(kbTheme(this.isDark).textPrimary)
+          .width('100%')
+        Text('読みを空けると、読みに関係なくその表記を含む候補を出しません')
+          .fontFamily(JP_FONT_FAMILY)
+          .fontSize(10)
+          .fontColor(kbTheme(this.isDark).textSecondary)
+          .width('100%')
+      }
+      .layoutWeight(1)
+      Text('›')
+        .fontFamily(JP_FONT_FAMILY)
+        .fontSize(14)
+        .fontColor(kbTheme(this.isDark).textSecondary)
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+    .backgroundColor(kbTheme(this.isDark).cardBg)
+    .borderRadius(CARD_RADIUS)
+    .margin({ bottom: 12 })
+    .onClick(() => { InputHandler.getInstance().beginSuppressAdd(); })
+
     if (this.suppressedRows.length === 0) {
       Text('ありません\n候補を長押しして削除すると、ここに出ます')
         .fontFamily(JP_FONT_FAMILY)
@@ -1948,7 +2157,7 @@ export struct SettingsBar {
                 .fontSize(16)
                 .fontColor(kbTheme(this.isDark).textPrimary)
                 .width('100%')
-              Text(row.split('\t')[0])
+              Text(row.split('\t')[0].length > 0 ? row.split('\t')[0] : '(すべての読み)')
                 .fontFamily(JP_FONT_FAMILY)
                 .fontSize(10)
                 .fontColor(kbTheme(this.isDark).textSecondary)

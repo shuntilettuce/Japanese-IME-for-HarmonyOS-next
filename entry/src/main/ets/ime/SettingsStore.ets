@@ -31,6 +31,8 @@ export interface KeyboardSettings {
   voiceLearn: boolean;
   // キーを押したときに短く振動させるか。
   hapticEnabled: boolean;
+  // 振動の強さ: 0 弱, 1 中, 2 強
+  hapticStrength: number;
   // 長い入力の扱い。false = 保留 (既定。前の方は候補を持たせて入力中のまま)、true = オート確定 (Mac の IME のように前から確定)
   // 提案 (打ち間違いの直し・日付・住所) を候補の帯に混ぜず、ひらがなの帯に分けて出す (既定オン)
   separateSuggest: boolean;
@@ -76,6 +78,10 @@ export interface KeyboardSettings {
   // という声に対して、その場で自分で追い込めるようにするための調整項目。
   // 通常のスマホ (短辺600vp以下) では常に無効 (最大幅の制約自体が働かない)。
   keyboardWidthScale: number;
+  // スマホのキーボードの幅 (60〜100%、100 = 画面いっぱい)。タブレットでは使わない。
+  keyboardWidthPercent: number;
+  // キーボードの下の余白 (dp)。画面下のボタンとキーが重なるときに足す。
+  bottomExtraDp: number;
   // キーボード本体を左右どちらへ寄せるか。-1 = 左端いっぱい、0 = 中央
   // (従来どおり)、+1 = 右端いっぱい。幅の上限を絞って画面より狭くなった
   // ぶんの余白を、どちら側に寄せるかを決める。タブレット/フォルダブルの
@@ -117,6 +123,7 @@ const DEFAULTS: KeyboardSettings = {
   voiceEnabled: false,
   voiceLearn: false,
   hapticEnabled: false,
+  hapticStrength: 0,
   separateSuggest: true,
   alphaCompose: true,
   glideEnabled: false,
@@ -132,6 +139,8 @@ const DEFAULTS: KeyboardSettings = {
   flickSideColumnRatioPortrait: 1.0,
   flickSideColumnRatioLandscape: 1.0,
   keyboardWidthScale: 1.0,
+  keyboardWidthPercent: 100,
+  bottomExtraDp: 0,
   keyboardHorizontalOffset: 0,
   flickHintsEnabled: true,
   bracketCloseMode: 'pair',
@@ -169,6 +178,7 @@ export class SettingsStore {
       const voiceEnabled = await prefs.get('voiceEnabled', DEFAULTS.voiceEnabled);
       const voiceLearn = await prefs.get('voiceLearn', DEFAULTS.voiceLearn);
       const haptic = await prefs.get('hapticEnabled', DEFAULTS.hapticEnabled);
+      const hapticStrength = await prefs.get('hapticStrength', DEFAULTS.hapticStrength);
       const separateSuggest = await prefs.get('separateSuggest', DEFAULTS.separateSuggest);
       const alphaCompose = await prefs.get('alphaCompose', DEFAULTS.alphaCompose);
       const glide = await prefs.get('glideEnabled', DEFAULTS.glideEnabled);
@@ -187,6 +197,8 @@ export class SettingsStore {
       const flickRatioP = await prefs.get('flickSideColumnRatioPortrait', legacyFlickRatio);
       const flickRatioL = await prefs.get('flickSideColumnRatioLandscape', legacyFlickRatio);
       const widthScale = await prefs.get('keyboardWidthScale', DEFAULTS.keyboardWidthScale);
+      const widthPercent = await prefs.get('keyboardWidthPercent', DEFAULTS.keyboardWidthPercent);
+      const bottomExtra = await prefs.get('bottomExtraDp', DEFAULTS.bottomExtraDp);
       const hOffset = await prefs.get('keyboardHorizontalOffset', DEFAULTS.keyboardHorizontalOffset);
       const flickHints = await prefs.get('flickHintsEnabled', DEFAULTS.flickHintsEnabled);
       const bracketMode = await prefs.get('bracketCloseMode', DEFAULTS.bracketCloseMode);
@@ -210,6 +222,7 @@ export class SettingsStore {
         voiceEnabled: voiceEnabled === true,
         voiceLearn: voiceLearn === true,
         hapticEnabled: haptic === true,
+        hapticStrength: Math.min(2, Math.max(0, Math.round(Number(hapticStrength)))),
         separateSuggest: separateSuggest !== false,
         alphaCompose: alphaCompose !== false,
         glideEnabled: glide === true,
@@ -225,6 +238,8 @@ export class SettingsStore {
         flickSideColumnRatioPortrait: Number(flickRatioP),
         flickSideColumnRatioLandscape: Number(flickRatioL),
         keyboardWidthScale: Number(widthScale),
+        keyboardWidthPercent: Math.min(100, Math.max(60, Math.round(Number(widthPercent)))),
+        bottomExtraDp: Math.min(48, Math.max(0, Math.round(Number(bottomExtra)))),
         keyboardHorizontalOffset: Number(hOffset),
         flickHintsEnabled: flickHints !== false,
         bracketCloseMode: String(bracketMode),
@@ -248,6 +263,7 @@ export class SettingsStore {
         voiceEnabled: DEFAULTS.voiceEnabled,
         voiceLearn: DEFAULTS.voiceLearn,
         hapticEnabled: DEFAULTS.hapticEnabled,
+        hapticStrength: DEFAULTS.hapticStrength,
         separateSuggest: DEFAULTS.separateSuggest,
         alphaCompose: DEFAULTS.alphaCompose,
         glideEnabled: DEFAULTS.glideEnabled,
@@ -263,6 +279,8 @@ export class SettingsStore {
         flickSideColumnRatioPortrait: DEFAULTS.flickSideColumnRatioPortrait,
         flickSideColumnRatioLandscape: DEFAULTS.flickSideColumnRatioLandscape,
         keyboardWidthScale: DEFAULTS.keyboardWidthScale,
+        keyboardWidthPercent: DEFAULTS.keyboardWidthPercent,
+        bottomExtraDp: DEFAULTS.bottomExtraDp,
         keyboardHorizontalOffset: DEFAULTS.keyboardHorizontalOffset,
         flickHintsEnabled: DEFAULTS.flickHintsEnabled,
         bracketCloseMode: DEFAULTS.bracketCloseMode,
@@ -366,6 +384,15 @@ export class SettingsStore {
     } catch (_e) {}
   }
 
+  static async saveHapticStrength(context: common.Context, strength: number): Promise<void> {
+    InputLog.recordSetting('hapticStrength', String(strength));
+    try {
+      const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
+      await prefs.put('hapticStrength', Math.min(2, Math.max(0, Math.round(strength))));
+      await prefs.flush();
+    } catch (_e) {}
+  }
+
   static async saveGlideEnabled(context: common.Context, enabled: boolean): Promise<void> {
     InputLog.recordSetting('glideEnabled', String(enabled));
     try {
@@ -438,6 +465,24 @@ export class SettingsStore {
     try {
       const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
       await prefs.put('keyboardWidthScale', scale);
+      await prefs.flush();
+    } catch (_e) {}
+  }
+
+  static async saveKeyboardWidthPercent(context: common.Context, percent: number): Promise<void> {
+    InputLog.recordSetting('keyboardWidthPercent', String(percent));
+    try {
+      const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
+      await prefs.put('keyboardWidthPercent', Math.min(100, Math.max(60, Math.round(percent))));
+      await prefs.flush();
+    } catch (_e) {}
+  }
+
+  static async saveBottomExtraDp(context: common.Context, dp: number): Promise<void> {
+    InputLog.recordSetting('bottomExtraDp', String(dp));
+    try {
+      const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
+      await prefs.put('bottomExtraDp', Math.min(48, Math.max(0, Math.round(dp))));
       await prefs.flush();
     } catch (_e) {}
   }
