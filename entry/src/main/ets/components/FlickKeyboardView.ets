@@ -624,7 +624,7 @@ export struct FlickKeyboardView {
         } else if (st === 'SELECTING') {
           this.h().commitTopCandidate();
         } else if (st === 'COMPOSING') {
-          this.h().commitRaw();
+          this.h().commitComposingShown();
         } else {
           this.h().handleEnterKey();
         }

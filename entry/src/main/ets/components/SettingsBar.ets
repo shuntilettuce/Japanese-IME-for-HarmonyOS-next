@@ -59,6 +59,8 @@ export struct SettingsBar {
   @StorageLink('themeMode') themeMode: string = 'system';
   @StorageLink('keyChromeEnabled') keyChromeEnabled: boolean = true;
   @StorageLink('glideEnabled') glideEnabled: boolean = false;
+  @StorageLink('liveDisplay') liveDisplay: boolean = false;
+  @StorageLink('liveWait') liveWait: boolean = false;
   @StorageLink('zhGlide') zhGlide: boolean = false;
   @StorageLink('flickHintsEnabled') flickHintsEnabled: boolean = true;
   @StorageLink('bracketCloseMode') bracketCloseMode: string = 'pair';
@@ -556,6 +558,59 @@ export struct SettingsBar {
         .padding(2)
       }
       .width('100%')
+      .padding({ top: 12, bottom: 12 })
+
+      Divider().color(kbTheme(this.isDark).divider)
+
+      // ライブ変換 (入力中の文字も変換して表示): Android 版と同じ オフ・遅延 (打つ手が止まってから)・常時
+      Column({ space: 6 }) {
+        Text('ライブ変換 (入力中の文字も変換して表示)')
+          .fontFamily(JP_FONT_FAMILY)
+          .fontSize(14)
+          .fontColor(kbTheme(this.isDark).textPrimary)
+          .width('100%')
+        Row({ space: 2 }) {
+          Text('オフ')
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .borderRadius(PILL_RADIUS)
+            .backgroundColor(!this.liveDisplay ? kbTheme(this.isDark).accent : 'transparent')
+            .fontColor(!this.liveDisplay ? kbTheme(this.isDark).onAccent : kbTheme(this.isDark).textSecondary)
+            .onClick(() => { InputHandler.getInstance().setLiveConversion(false, false); })
+
+          Text('遅延')
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .borderRadius(PILL_RADIUS)
+            .backgroundColor(this.liveDisplay && this.liveWait ? kbTheme(this.isDark).accent : 'transparent')
+            .fontColor(this.liveDisplay && this.liveWait ? kbTheme(this.isDark).onAccent : kbTheme(this.isDark).textSecondary)
+            .onClick(() => { InputHandler.getInstance().setLiveConversion(true, true); })
+
+          Text('常時')
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .borderRadius(PILL_RADIUS)
+            .backgroundColor(this.liveDisplay && !this.liveWait ? kbTheme(this.isDark).accent : 'transparent')
+            .fontColor(this.liveDisplay && !this.liveWait ? kbTheme(this.isDark).onAccent : kbTheme(this.isDark).textSecondary)
+            .onClick(() => { InputHandler.getInstance().setLiveConversion(true, false); })
+        }
+        .backgroundColor(kbTheme(this.isDark).funcBg)
+        .borderRadius(TRACK_RADIUS)
+        .padding(2)
+        Text('遅延は、打つ手が止まってから変換します。')
+          .fontFamily(JP_FONT_FAMILY)
+          .fontSize(10)
+          .fontColor(kbTheme(this.isDark).textSecondary)
+          .width('100%')
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
       .padding({ top: 12, bottom: 12 })
 
       Divider().color(kbTheme(this.isDark).divider)
