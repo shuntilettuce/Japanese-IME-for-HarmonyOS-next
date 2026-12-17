@@ -24,10 +24,11 @@ export interface KkcResult {
   /** 提案の種類: 1 = 打ち間違いの直し、2 = 日付・時刻、3 = 住所 */
   suggKinds?: number[];
 }
-/** 変換 (呼んだスレッドで。時間の内訳は 0)。文節を選ぶとき・語を作れるかを確かめるときに */
-export const convert: (ctx: string, kana: string, max: number) => KkcResult;
-/** 変換 (裏のスレッドで。UI を止めない) */
-export const convertAsync: (ctx: string, kana: string, max: number) => Promise<KkcResult>;
+/** 変換 (呼んだスレッドで。時間の内訳は 0)。文節を選ぶとき・語を作れるかを確かめるときに。
+ * keys・span = 打ったキーと、読みの字ごとの「その字までのキーの数」(読みに英字が残るときだけ。kkc_set_keys) */
+export const convert: (ctx: string, kana: string, max: number, keys?: string, span?: number[]) => KkcResult;
+/** 変換 (裏のスレッドで。UI を止めない)。keys・span = 打ったキーと、読みの字ごとの「その字までのキーの数」(kkc_set_keys) */
+export const convertAsync: (ctx: string, kana: string, max: number, keys?: string, span?: number[]) => Promise<KkcResult>;
 /** 予測: 読みが prefix で始まり、あと maxExtra 字までの辞書の語を、よく使う順に最大 maxOut 個 */
 export const complete: (prefix: string, maxExtra: number, maxOut: number) => string[];
 /** ユーザー辞書を入れ直す。forms は [読み, 表記, 代表語の読み, 代表語の表記] を 4 つずつ並べたもの。入った形の数を返す。

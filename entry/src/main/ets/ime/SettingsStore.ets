@@ -36,6 +36,10 @@ export interface KeyboardSettings {
   alphaCompose: boolean;
   // グライド入力 (QWERTY のキーをなぞって入力する。既定オフ)
   glideEnabled: boolean;
+  // ライブ変換: 入力中の文字を、確定を押す前から AI の 1 位で見せる (Android 版と同じ、既定オフ)
+  liveDisplay: boolean;
+  // ライブ変換の遅延: 打つ手が止まってから変換する (Android 版の liveWait と同じ、既定オフ)
+  liveWait: boolean;
   // なぞりを中国語 (簡体字、拼音) で入れる (既定オフ。打つキーはそのまま)
   zhGlide: boolean;
   // 差別的・不適切な語も候補に出す (既定オン)
@@ -113,6 +117,8 @@ const DEFAULTS: KeyboardSettings = {
   separateSuggest: true,
   alphaCompose: true,
   glideEnabled: false,
+  liveDisplay: false,
+  liveWait: false,
   zhGlide: false,
   themeMode: 'system',
   keyChromeEnabled: true,
@@ -162,6 +168,8 @@ export class SettingsStore {
       const separateSuggest = await prefs.get('separateSuggest', DEFAULTS.separateSuggest);
       const alphaCompose = await prefs.get('alphaCompose', DEFAULTS.alphaCompose);
       const glide = await prefs.get('glideEnabled', DEFAULTS.glideEnabled);
+      const liveDisplay = await prefs.get('liveDisplay', DEFAULTS.liveDisplay);
+      const liveWait = await prefs.get('liveWait', DEFAULTS.liveWait);
       const themeMode = await prefs.get('themeMode', DEFAULTS.themeMode);
       const keyChrome = await prefs.get('keyChromeEnabled', DEFAULTS.keyChromeEnabled);
       const inPanel = await prefs.get('composingInPanel', DEFAULTS.composingInPanel);
@@ -200,6 +208,8 @@ export class SettingsStore {
         separateSuggest: separateSuggest !== false,
         alphaCompose: alphaCompose !== false,
         glideEnabled: glide === true,
+        liveDisplay: liveDisplay === true,
+        liveWait: liveWait === true,
         zhGlide: (await prefs.get('zhGlide', DEFAULTS.zhGlide)) === true,
         themeMode: String(themeMode),
         keyChromeEnabled: keyChrome !== false,
@@ -235,6 +245,8 @@ export class SettingsStore {
         separateSuggest: DEFAULTS.separateSuggest,
         alphaCompose: DEFAULTS.alphaCompose,
         glideEnabled: DEFAULTS.glideEnabled,
+        liveDisplay: DEFAULTS.liveDisplay,
+        liveWait: DEFAULTS.liveWait,
         zhGlide: DEFAULTS.zhGlide,
         themeMode: DEFAULTS.themeMode,
         keyChromeEnabled: DEFAULTS.keyChromeEnabled,
@@ -341,6 +353,16 @@ export class SettingsStore {
     try {
       const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
       await prefs.put('glideEnabled', enabled);
+      await prefs.flush();
+    } catch (_e) {}
+  }
+
+  static async saveLiveConversion(context: common.Context, display: boolean, wait: boolean): Promise<void> {
+    InputLog.recordSetting('liveConversion', JSON.stringify([display, wait]));
+    try {
+      const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
+      await prefs.put('liveDisplay', display);
+      await prefs.put('liveWait', wait);
       await prefs.flush();
     } catch (_e) {}
   }

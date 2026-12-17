@@ -61,6 +61,8 @@ struct KeyboardPage {
   @StorageLink('inputMode') inputMode: string = InputMode.HIRAGANA;
   @StorageLink('composingText') composingText: string = '';
   @StorageLink('pendingRomaji') pendingRomaji: string = '';
+  // ライブ変換で見せている候補 (空なら入力中の読みのまま)
+  @StorageLink('liveTopText') liveTopText: string = '';
   @StorageLink('showComposingPanel') showComposingPanel: boolean = true;
   @StorageLink('candidates') candidates: string[] = [];
   @StorageLink('predictions') predictions: string[] = [];
@@ -145,6 +147,11 @@ struct KeyboardPage {
   // HEIGHT_RATIO 参照。
   // 入力中の文字列の帯の幅 (vp)。長い入力を帯に収めるための字間の計算に使う
   @State composingStripWidthVp: number = 0;
+
+  // 入力中のかなの行に出す文字列 (ライブ変換で見せている候補があればそれ + 打ちかけのローマ字)
+  private composingDisplay(): string {
+    return (this.liveTopText.length > 0 ? this.liveTopText : this.composingText) + this.pendingRomaji;
+  }
 
   // 入力中の文字列が帯からはみ出すとき、文字の横幅を縮めて全体を収める (字は重ならない)。
   // 文字列の本来の幅 (vp) と、横の縮小率 (1 = 縮めない) を返す。縮めるのは 0.4 倍まで
@@ -243,6 +250,8 @@ struct KeyboardPage {
       AppStorage.setOrCreate('numericPadEnabled', s.numericPadEnabled);
       AppStorage.setOrCreate('themeMode', s.themeMode);
       AppStorage.setOrCreate('keyChromeEnabled', s.keyChromeEnabled);
+      AppStorage.setOrCreate('liveDisplay', s.liveDisplay);
+      AppStorage.setOrCreate('liveWait', s.liveWait);
       AppStorage.setOrCreate('flickHintsEnabled', s.flickHintsEnabled);
       AppStorage.setOrCreate('bracketCloseMode', s.bracketCloseMode);
       AppStorage.setOrCreate('voiceEnabled', s.voiceEnabled);
@@ -601,7 +610,7 @@ struct KeyboardPage {
                         .fontColor(kbTheme(this.isDark).textSecondary)
                         .maxLines(1)
                     } else {
-                      Text(this.composingText + this.pendingRomaji)
+                      Text(this.composingDisplay())
                         .fontFamily(JP_FONT_FAMILY)
                         .fontSize(this.isLandscape ? 12 : 16)
                         .fontWeight(FontWeight.Medium)
@@ -609,14 +618,14 @@ struct KeyboardPage {
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Clip })
                         .padding({ left: 12, right: 8 })
-                        .border((this.composingText + this.pendingRomaji).length > 0 ?
+                        .border(this.composingDisplay().length > 0 ?
                           { width: { bottom: 2 }, color: kbTheme(this.isDark).accent } :
                           { width: { bottom: 0 } })
                         // はみ出すときは本来の幅で並べてから横だけ縮める (左端を基準に)
-                        .width(this.composingFit(this.composingText + this.pendingRomaji)[1] < 1
-                          ? this.composingFit(this.composingText + this.pendingRomaji)[0] + 24 : '100%')
-                        .layoutWeight(this.composingFit(this.composingText + this.pendingRomaji)[1] < 1 ? 0 : 1)
-                        .scale({ x: this.composingFit(this.composingText + this.pendingRomaji)[1], y: 1, centerX: 0, centerY: '50%' })
+                        .width(this.composingFit(this.composingDisplay())[1] < 1
+                          ? this.composingFit(this.composingDisplay())[0] + 24 : '100%')
+                        .layoutWeight(this.composingFit(this.composingDisplay())[1] < 1 ? 0 : 1)
+                        .scale({ x: this.composingFit(this.composingDisplay())[1], y: 1, centerX: 0, centerY: '50%' })
                     }
                   }
                   Blank()

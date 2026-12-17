@@ -28,7 +28,7 @@ import { NumberFormatter } from './NumberFormatter';
 import { bracketVariants } from './Brackets';
 import { EmojiSuggest } from './EmojiSuggest';
 import { AppMaintenance } from './AppMaintenance';
-import { AiConverter } from './AiConverter';
+import { AiConverter, KeysSpan } from './AiConverter';
 import { Pos } from './Pos';
 import type { GlideResult } from 'libkkc.so';
 import { SentenceFlow } from './SentenceFlow';
@@ -319,6 +319,14 @@ export class InputHandler {
   // 終わりなので resetComposition で空にする(handleDirectKana 参照)。
   private composingUndoStack: string[] = [];
   private conversionEnd: number = 0;
+  // ライブ変換の遅延 (PC 版 live_wait と同じ。Android 版と同じ 2026-12-06)。打つ手が止まるのを待っている間の印
+  private livePending: boolean = false;
+  private liveGen: number = 0;
+  private liveTimer: number = -1;
+  // 打ったキー (QWERTY・GODAN のローマ字、フリックのかなはその字のまま)。エンジンに渡して英字の打ち分けや
+  // 打ち間違いの直しに使う (PC・Android と同じ)。途中を書き換えたら (消す・小゛゜) 使えない
+  private rawKeys: string = '';
+  private keysValid: boolean = true;
   // composingText の「今回の入力で一番長く伸びた時点」の値。updateCandidates
   // のたびに更新し (打っている間は常に候補が見えているので、これが伸びる=
   // 「変換候補を見た」の代わり)、消して空に戻ったときに
@@ -393,6 +401,7 @@ export class InputHandler {
   private static readonly MAX_HOST_UNDO = 100;
   private static readonly UNDO_MERGE_MS = 1500;
   private static readonly SELF_EDIT_MS = 400;
+  private static readonly LIVE_WAIT_MS = 200;
 
   // 入力欄のカーソルが動いた (指でタップ・◄►・文字を入れた)。HarmonyOS 7 では入力欄が知らせる位置が実際と合う
   // (2026-10-14 実機で確認) ので、取消キーの位置 (hostCursor) を入力欄の本当の位置に合わせる。
@@ -1009,6 +1018,8 @@ export class InputHandler {
         AppStorage.setOrCreate('keyChromeEnabled', s.keyChromeEnabled);
         AppStorage.setOrCreate('glideEnabled', s.glideEnabled);
         if (s.glideEnabled) { AiConverter.glidePrepare(0); }
+        AppStorage.setOrCreate('liveDisplay', s.liveDisplay);
+        AppStorage.setOrCreate('liveWait', s.liveWait);
         AppStorage.setOrCreate('zhGlide', s.zhGlide);
         if (s.zhGlide && this.imeContext) { AiConverter.glideLoadZh(this.imeContext); }
         AppStorage.setOrCreate('flickHintsEnabled', s.flickHintsEnabled);
@@ -1270,6 +1281,17 @@ export class InputHandler {
     if (this.imeContext) {
       SettingsStore.saveGlideEnabled(this.imeContext, enabled);
     }
+  }
+
+  // ライブ変換: オフ / 遅延 / 常時 (Android 版 Settings の liveDisplay・liveWait と同じ)
+  setLiveConversion(display: boolean, wait: boolean): void {
+    const w = display && wait;
+    AppStorage.setOrCreate('liveDisplay', display);
+    AppStorage.setOrCreate('liveWait', w);
+    if (!display || !w) { this.clearLiveWait(); }
+    if (this.imeContext) { SettingsStore.saveLiveConversion(this.imeContext, display, w); }
+    this.publishLiveTop();
+    this.syncPreviewText();
   }
 
   setZhGlide(enabled: boolean): void {
@@ -1635,6 +1657,7 @@ export class InputHandler {
   private kbCtrlRef: KeyboardController | undefined = undefined;
 
   setKeyboardControllerRef(ctrl: KeyboardController): void {
+    AiConverter.keysFor = (kana: string): KeysSpan | null => this.keysFor(kana);
     this.kbCtrlRef = ctrl;
   }
 
@@ -2615,6 +2638,10 @@ export class InputHandler {
         InputLog.setFieldPattern(0);
       });
     this.converter.reset();
+    this.rawKeys = '';
+    this.keysValid = true;
+    this.clearLiveWait();
+    AppStorage.setOrCreate('liveTopText', '');
     this.reloadUserDict();
     this.reloadSettings();
     this.reloadSuppressed();
@@ -2658,6 +2685,10 @@ export class InputHandler {
     this.kbController = undefined;
     this.inputClient = undefined;
     this.converter.reset();
+    this.rawKeys = '';
+    this.keysValid = true;
+    this.clearLiveWait();
+    AppStorage.setOrCreate('liveTopText', '');
     this.insertedBuffer = [];
     this.composingUndoStack = [];
     this.hostUndoStack = [];
@@ -2681,6 +2712,50 @@ export class InputHandler {
     this.flushPendingSaves();
     AppStorage.setOrCreate('inputState', InputState.IDLE);
     AppStorage.setOrCreate('convEnd', 0);
+  }
+
+  // 読み kana に合う打ったキーの並び (読みの字ごとの「その字までのキーの数」つき)。読みに英字が残るときだけ (Android 版 keysFor と同じ)
+  keysFor(kana: string): KeysSpan | null {
+    if (!this.keysValid || this.rawKeys.length === 0 || !/[a-zA-Z]/.test(kana)) { return null; }
+    const conv = new JapaneseConverter();
+    let sim = '';
+    const span: number[] = [];
+    let k = 0;
+    for (let i = 0; i < this.rawKeys.length; i++) {
+      const ch = this.rawKeys.charAt(i);
+      const lk = ch.toLowerCase();
+      if (/^[a-z'\-]$/.test(lk)) {
+        k++;
+        const r = conv.processKey(ch);
+        const end = r.pending.length === 0 ? k : k - 1;
+        for (let j = 0; j < r.committed.length; j++) { sim += r.committed.charAt(j); span.push(end); }
+      } else {
+        const fl = conv.flushPending();
+        for (let j = 0; j < fl.length; j++) { sim += fl.charAt(j); span.push(k); }
+        k++;
+        sim += ch;
+        span.push(k);
+      }
+    }
+    const fl = conv.flushPending();
+    for (let j = 0; j < fl.length; j++) { sim += fl.charAt(j); span.push(k); }
+    let off = -1;
+    if (sim.startsWith(kana)) { off = 0; } else if (sim.endsWith(kana)) { off = sim.length - kana.length; }
+    if (off < 0) { return null; }
+    const ks = off === 0 ? 0 : span[off - 1];
+    const ke = span[off + kana.length - 1];
+    const out: number[] = [];
+    for (let i = 0; i < kana.length; i++) { out.push(span[off + i] - ks); }
+    return { keys: this.rawKeys.slice(ks, ke), span: out } as KeysSpan;
+  }
+
+  // 新しい入力を始めるとき: 打ったキーも始めから (Android 版 beginIfIdle と同じ)
+  private beginKeysIfNewInput(): void {
+    if ((AppStorage.get<string>('composingText') ?? '').length === 0 &&
+      (AppStorage.get<string>('pendingRomaji') ?? '').length === 0) {
+      this.rawKeys = '';
+      this.keysValid = true;
+    }
   }
 
   private alphaComposeOn(): boolean {
@@ -2715,7 +2790,9 @@ export class InputHandler {
       this.commitTopCandidate();
     }
 
+    this.beginKeysIfNewInput();
     const result = this.converter.processKey(key);
+    this.rawKeys += key;
     InputLog.recordKey(key, result.committed, result.pending, mode);
 
     if (result.committed.length > 0) {
@@ -2726,7 +2803,6 @@ export class InputHandler {
       AppStorage.setOrCreate('composingText', current + kana);
       this.conversionEnd = (current + kana).length;   // appendRaw・handleDirectKana と同じ (2000 + en で「えん」が範囲の外に残った)
       AppStorage.setOrCreate('convEnd', this.conversionEnd);
-      this.updateCandidates();
     }
 
     AppStorage.setOrCreate('pendingRomaji', result.pending);
@@ -2738,9 +2814,13 @@ export class InputHandler {
     } else {
       AppStorage.setOrCreate('inputState', InputState.IDLE);
     }
+    if (result.committed.length > 0 || this.liveDisplayOn()) {
+      this.afterTyped();
+    }
   }
 
   handleSpaceKey(): void {
+    this.flushLiveNow();
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
     let composing = AppStorage.get<string>('composingText') ?? '';
     if (state !== InputState.SELECTING) {
@@ -2901,11 +2981,13 @@ export class InputHandler {
       const pending = AppStorage.get<string>('pendingRomaji') ?? '';
       if (pending.length > 0) {
         this.converter.backspace();
+        if (this.rawKeys.length > 0) { this.rawKeys = this.rawKeys.slice(0, -1); }
         AppStorage.setOrCreate('pendingRomaji', pending.slice(0, -1));
         InputLog.recordDeleteChar(pending.slice(-1), 'COMPOSING_ROMAJI');
       } else {
         const composing = AppStorage.get<string>('composingText') ?? '';
         if (composing.length > 0) {
+          this.keysValid = false;
           const ch = composing.slice(-1);
           this.composingUndoStack.push(ch);
           AppStorage.setOrCreate('composingText', composing.slice(0, -1));
@@ -2923,6 +3005,7 @@ export class InputHandler {
   }
 
   handleEnterKey(): void {
+    this.flushLiveNow();
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
     InputLog.recordEnter(state, AppStorage.get<string>('composingText') ?? '');
     if (state === InputState.BUNSETSU) {
@@ -2930,7 +3013,7 @@ export class InputHandler {
     } else if (state === InputState.SELECTING) {
       this.commitTopCandidate();
     } else if (state === InputState.COMPOSING) {
-      this.commitRaw();
+      this.commitComposingShown();
     } else if (this.captureTarget.length === 0) {   // 辞書の登録中はアプリへ送らない
       // 送信/改行してしまうと、保留中の閉じ括弧が出る機会は永遠に失われる
       // (手動モードでは ► を押すまで待ち続けるので、なおさら取り残されや
@@ -2952,13 +3035,14 @@ export class InputHandler {
   // (複数行の欄なのに送信に指定して、受け取っても何もしないアプリへの逃げ道)。
   // 入力中の文字があれば、先にふつうの Enter と同じく確定してから改行する。
   handleEnterLongPress(): void {
+    this.flushLiveNow();
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
     if (state === InputState.BUNSETSU) {
       this.commitBunsetsu();
     } else if (state === InputState.SELECTING) {
       this.commitTopCandidate();
     } else if (state === InputState.COMPOSING) {
-      this.commitRaw();
+      this.commitComposingShown();
     }
     if (this.captureTarget.length > 0) { return; }   // 辞書の登録中はアプリへ送らない
     this.inputClient?.insertText('\n');
@@ -3015,6 +3099,7 @@ export class InputHandler {
 
   // 提案 (ひらがなの帯の「提案: …」) をタップした: 変換する所をその表記で確定する。学習はしない (打ったとおりの変換ではないので)
   commitSuggestion(index: number = 0): void {
+    if (this.livePending) { return; }   // 待っている間の提案は今の読みと合わない (Android 版と同じ)
     const list = AppStorage.get<string[]>('suggestList') ?? [];
     let text = index < list.length ? list[index] : '';
     if (text.length === 0) { return; }
@@ -3041,6 +3126,10 @@ export class InputHandler {
 
   commitCandidate(index: number): void {
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
+    if (this.livePending && state === InputState.COMPOSING) {   // 待っている間の候補は前の読みの変換: 今の読みで変換し直して、その 1 位で
+      this.flushLiveNow();
+      if (index !== 0) { return; }
+    }
     if (state === InputState.BUNSETSU) {
       this.commitBunsetsuCandidate(index);
       return;
@@ -3280,6 +3369,9 @@ export class InputHandler {
     // (取消・欄の切り替えなど) でもここを通るので、消し忘れの受け皿になる。
     this.cancelPreviewText();
     this.converter.reset();
+    this.rawKeys = '';
+    this.keysValid = true;
+    this.clearLiveWait();
     this.bSegs = [];
     this.bChosen = [];
     this.bCur = 0;
@@ -3309,6 +3401,7 @@ export class InputHandler {
     AppStorage.setOrCreate('bunsetsuCurrent', 0);
     AppStorage.setOrCreate('inputState', InputState.IDLE);
     AppStorage.setOrCreate('convEnd', 0);
+    AppStorage.setOrCreate('liveTopText', '');
     this.refreshClipboardPreview();
   }
 
@@ -3960,12 +4053,90 @@ export class InputHandler {
     AppStorage.setOrCreate('previewSupportPending', this.previewSupportPending);
   }
 
+  // ---------------------------------------------------------------- ライブ変換 (Android 版と同じ。オフ・遅延・常時)
+  private liveDisplayOn(): boolean {
+    return AppStorage.get<boolean>('liveDisplay') === true;
+  }
+
+  private clearLiveWait(): void {
+    this.livePending = false;
+    this.liveGen++;
+    if (this.liveTimer >= 0) {
+      clearTimeout(this.liveTimer);
+      this.liveTimer = -1;
+    }
+  }
+
+  // ライブ変換で見せる 1 位 (読み全体を変換した候補があるとき)。無ければ undefined (かなのまま見せる)
+  private liveTop(): string | undefined {
+    if (!this.liveDisplayOn()) { return undefined; }
+    const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
+    if (state !== InputState.COMPOSING) { return undefined; }
+    const composing = AppStorage.get<string>('composingText') ?? '';
+    if (composing.length === 0 || this.isRangeShrunk(composing)) { return undefined; }
+    const cands = AppStorage.get<string[]>('candidates') ?? [];
+    if (cands.length === 0) { return undefined; }
+    const top = cands[0];
+    return top.length > 0 ? top : undefined;
+  }
+
+  private publishLiveTop(): void {
+    const live = this.liveTop();
+    AppStorage.setOrCreate('liveTopText', live !== undefined ? live : '');
+  }
+
+  // 入力中を見えている形で確定する: ライブ変換が見えていればその候補、無ければかなのまま (Android 版と同じ)
+  commitComposingShown(): void {
+    this.flushLiveNow();
+    const pending = AppStorage.get<string>('pendingRomaji') ?? '';
+    if (this.liveTop() !== undefined && pending.length === 0) {
+      this.commitTopCandidate();
+    } else {
+      this.commitRaw();
+    }
+  }
+
+  // 字を打っている間は変換を待ち、打つ手が LIVE_WAIT_MS 止まってから変換する。待っている間は、前の変換に後から打ったかなを
+  // つないで見せる。消す・動かすなどのキーでは、今までどおりその場で変換する (updateCandidates が待ちを取り消す)
+  private afterTyped(): void {
+    const liveWait = this.liveDisplayOn() && AppStorage.get<boolean>('liveWait') === true;
+    const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
+    const composing = AppStorage.get<string>('composingText') ?? '';
+    if (!liveWait || state !== InputState.COMPOSING || composing.length === 0) {
+      this.updateCandidates();
+      return;
+    }
+    const prov = AiConverter.provisional(this.conversionTarget());
+    const next: string[] = prov !== undefined ? prov : [];
+    AppStorage.setOrCreate('candidates', next);
+    AiConverter.clearSuggestion();
+    this.clearLiveWait();
+    this.livePending = true;
+    const g = this.liveGen;
+    this.liveTimer = setTimeout(() => {
+      if (g === this.liveGen && this.livePending) {
+        this.liveTimer = -1;
+        this.updateCandidates();
+      }
+    }, InputHandler.LIVE_WAIT_MS);
+    this.publishLiveTop();
+    this.syncPreviewText();
+  }
+
+  // 待っている変換を今すぐ行う (確定・変換・候補を押したとき)
+  private flushLiveNow(): void {
+    if (!this.livePending) { return; }
+    AiConverter.prime(KanaKanjiConverter.recentContext(), this.conversionTarget());
+    this.updateCandidates();
+  }
+
   // 入力中のかなをホストアプリの入力欄へ反映する。composing が空になったら
   // プレビューを終了する。updateCandidates の入口/出口から呼ぶので、
   // composing を変える経路すべてがここを通る。
   private syncPreviewText(): void {
     if (!this.fieldPreviewAvailable() || !this.composingInField) { return; }
-    const text = (AppStorage.get<string>('composingText') ?? '')
+    const live = this.liveTop();
+    const text = (live !== undefined ? live : (AppStorage.get<string>('composingText') ?? ''))
       + (AppStorage.get<string>('pendingRomaji') ?? '');
     if (text.length === 0) {
       this.cancelPreviewText();
@@ -4116,6 +4287,7 @@ export class InputHandler {
   // 変換1回の所要時間を debug ビルドだけ集計する (InputLog の perf 行)。
   // リリースでは DEBUG_INPUT_LOG が false なので、そのまま中身を呼ぶだけ。
   private updateCandidates(): void {
+    this.clearLiveWait();
     // 入力中の文字が無くなったら提案も消す (み を消したあとに提案だけ残っていた)
     if ((AppStorage.get<string>('composingText') ?? '').length === 0) {
       AppStorage.setOrCreate('suggestList', [] as string[]);
@@ -4123,15 +4295,23 @@ export class InputHandler {
     }
     if (!DEBUG_INPUT_LOG) {
       this.updateCandidatesInner();
+      this.afterCandidatesUpdated();
       return;
     }
     const t0 = Date.now();
     this.updateCandidatesInner();
+    this.afterCandidatesUpdated();
     const ms = Date.now() - t0;
     InputLog.notePerf(this.enrichRun ? 'enrich' : 'conv', ms);
     if (AppStorage.get<string>('conversionEngine') === 'ai') {
       console.info(`shuntiIME updateCandidates ${(AppStorage.get<string>('composingText') ?? '').length}字 ${ms}ms`);
     }
+  }
+
+  // 候補を更新した後: ライブ変換の見せる候補を配り直し、入力欄のプレビューも新しくする
+  private afterCandidatesUpdated(): void {
+    this.publishLiveTop();
+    if (this.liveDisplayOn()) { this.syncPreviewText(); }
   }
 
   private updateCandidatesInner(): void {
@@ -4392,6 +4572,7 @@ export class InputHandler {
   private enrichCandidates(reading: string): void {
     if (!this.enrichPending) { return; }
     this.enrichPending = false;
+    if (this.livePending) { return; }   // ライブ変換の遅延で待っている間は先に変換しない
     // 打ち続けて読みが変わっていたら、その読みの更新がもう走っている。
     if ((AppStorage.get<string>('composingText') ?? '') !== reading) { return; }
     if ((AppStorage.get<string>('inputState') ?? InputState.IDLE) !== InputState.COMPOSING) { return; }
@@ -4406,6 +4587,7 @@ export class InputHandler {
   }
 
   handleVariantCycle(): void {
+    this.keysValid = false;
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
     if (state !== InputState.COMPOSING) { return; }
     const composing = AppStorage.get<string>('composingText') ?? '';
@@ -4422,6 +4604,7 @@ export class InputHandler {
   // 小゛゜ キーのフリック: 上 (゜) は半濁点、下 (小) は小さい字に、その場でする。もうその形なら元の字に戻す。
   // その形が無い字では何もしない (前はどの向きも切り替えを 1 つ進めるだけで、上に払っても「は」が「ば」になった)
   handleVariantTo(kind: string): void {
+    this.keysValid = false;
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
     if (state !== InputState.COMPOSING) { return; }
     const composing = AppStorage.get<string>('composingText') ?? '';
@@ -4517,6 +4700,7 @@ export class InputHandler {
       this.insertText(ch, { raw: true } as InsertTextOptions);
       return;
     }
+    this.beginKeysIfNewInput();
     this.appendPendingRomaji();
     const current = AppStorage.get<string>('composingText') ?? '';
     AppStorage.setOrCreate('composingText', current + ch);
@@ -4524,7 +4708,8 @@ export class InputHandler {
     AppStorage.setOrCreate('inputState', InputState.COMPOSING);
     this.conversionEnd = (current + ch).length;
     AppStorage.setOrCreate('convEnd', this.conversionEnd);
-    this.updateCandidates();
+    this.rawKeys += ch;
+    this.afterTyped();
   }
 
   handleDirectKana(kana: string): void {
@@ -4553,6 +4738,7 @@ export class InputHandler {
       this.commitTopCandidate();
     }
 
+    this.beginKeysIfNewInput();
     this.appendPendingRomaji();
     const current = AppStorage.get<string>('composingText') ?? '';
     AppStorage.setOrCreate('composingText', current + kana);
@@ -4560,15 +4746,17 @@ export class InputHandler {
     AppStorage.setOrCreate('inputState', InputState.COMPOSING);
     this.conversionEnd = (current + kana).length;
     AppStorage.setOrCreate('convEnd', this.conversionEnd);
+    this.rawKeys += kana;
     // composingUndoStack はここで消さない -- 「けす→ら足す→やっぱりさっき
     // 消した方を戻したい」のように、この回の組み立て中はbackspace履歴を
     // 保ったまま何度でも取消キーで遡れるようにする (resetComposition で
     // 確定したときだけ、その回の組み立ては終わりとして空にする)。
-    this.updateCandidates();
+    this.afterTyped();
   }
 
   // Enter bunsetsu mode: segment composing text and show first segment's candidates
   handleBunsetsu(): void {
+    this.flushLiveNow();
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
     if (state !== InputState.COMPOSING) { return; }
     this.appendPendingRomaji();
@@ -4583,7 +4771,7 @@ export class InputHandler {
   // 文節に分ける: 入力全体を AI 変換して、1 位の候補の語の区切りで分ける。かなだけの語 (助詞・助動詞・送り) は
   // 前の語につなげる (しゃしん|を|とっ|た -> 写真を|撮った)。区切りが取れなければ全体を 1 文節に
   private splitBunsetsu(composing: string): void {
-    const r = AiConverter.convertNow(KanaKanjiConverter.recentContext(), composing, 1);
+    const r = AiConverter.convertNow(KanaKanjiConverter.recentContext(), composing, 1, this.keysValid);
     const top = r.cands.length > 0 ? r.cands[0] : composing;
     this.bSegs = [];
     this.bChosen = [];
