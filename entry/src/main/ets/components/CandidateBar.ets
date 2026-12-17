@@ -3,6 +3,53 @@ import { kbTheme } from './Theme';
 import { JP_FONT_FAMILY } from './JpFont';
 import { promptAction } from '@kit.ArkUI';
 
+// 声の入力のマイクのチップ (Android 版 KkcIme の候補バーの左端)。絵文字は使わず、ベクターのマイクの絵を描く。
+// 録音中は「止める」、変換中は「変換中…」、読み込み中は「準備中…」の字に変わる
+@Component
+export struct VoiceChip {
+  @StorageLink('isDark') isDark: boolean = false;
+  @StorageLink('isLandscape') isLandscape: boolean = false;
+  @StorageLink('voiceState') voiceState: string = 'idle';
+  @Prop barHeightVp: number = 48;
+
+  private chipHeightVp(): number {
+    return Math.max(18, this.barHeightVp - 6);
+  }
+
+  private chipFontSize(): number {
+    return Math.max(10, Math.min(16, this.chipHeightVp() * 0.42));
+  }
+
+  private label(): string {
+    if (this.voiceState === 'recording') { return '止める'; }
+    if (this.voiceState === 'busy') { return '変換中…'; }
+    if (this.voiceState === 'loading') { return '準備中…'; }
+    return '';
+  }
+
+  build() {
+    Row() {
+      if (this.label().length > 0) {
+        Text(this.label())
+          .fontFamily(JP_FONT_FAMILY)
+          .fontSize(this.chipFontSize())
+          .fontColor(kbTheme(this.isDark).accent)
+      } else {
+        SymbolGlyph($r('sys.symbol.mic'))
+          .fontSize(Math.max(12, this.chipHeightVp() * 0.55))
+          .fontColor([kbTheme(this.isDark).accent])
+      }
+    }
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .height(this.chipHeightVp())
+    .padding({ left: this.isLandscape ? 10 : 14, right: this.isLandscape ? 10 : 14 })
+    .borderRadius(this.chipHeightVp() / 2)
+    .backgroundColor(kbTheme(this.isDark).candidateBg)
+    .onClick(() => { InputHandler.getInstance().onMic(); })
+  }
+}
+
 @Component
 export struct CandidateBar {
   @Prop candidates: string[] = [];

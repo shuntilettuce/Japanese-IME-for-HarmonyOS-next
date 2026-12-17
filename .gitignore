@@ -43,3 +43,7 @@ oh_modules/
 # 軽量・高精度の変換モデル (PC・Android。tools/fetch_ai_assets.py で取得)
 models/
 desktop/tests/*.obj
+
+# 声のモデルは models/ から写す (Android と同じく Release の資産で配る)
+entry/src/main/resources/rawfile/voice_e3.bin
+entry/src/main/resources/rawfile/voice_xs3l0.bin

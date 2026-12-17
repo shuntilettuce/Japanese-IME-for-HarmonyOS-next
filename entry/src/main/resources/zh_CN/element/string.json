@@ -91,6 +91,10 @@
     {
       "name": "vibrate_permission_reason",
       "value": "用于在按键时让设备短暂振动"
+    },
+    {
+      "name": "microphone_permission_reason",
+      "value": "用于语音输入，在本设备上将语音转换为文字"
     }
   ]
 }

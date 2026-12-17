@@ -56,6 +56,20 @@ export const aiLearnAsync: (ctx: string, reading: string, text: string) => Promi
 /** AI学習で育てた中身を消す (学習のリセット。オフでも消す)。使っていれば初めの値に戻す */
 export const aiForget: (path: string) => boolean;
 export const close: () => boolean;
+/** 声の入力の部品を開く (裏のスレッドで)。rawfile の kkc_lex.bin / voice_xs3l0.bin / voice_e3.bin を HAP の中のまま mmap し、
+ * 初回は kkc_lex.bin から音素の辞書を作って cache に控える。hear = 聞き間違いの表のファイル。
+ * 返り値: 0 = 開けた、1 = 開けた (音素の辞書を作った)、負 = 失敗 */
+export const voiceOpenAsync: (resMgr: resourceManager.ResourceManager, cache: string, hear: string) => Promise<number>;
+/** 声の認識 (裏のスレッドで)。pcm = 16 kHz・モノラル・-1〜1 の Float32. 返り値 = [音響の ms, 変換の ms, 候補…] */
+export const voiceRecognizeAsync: (pcm: ArrayBuffer) => Promise<string[]>;
+/** 最後の認識の文節ツリー (VoiceTree.parse に渡す行の並び) */
+export const voiceTree: () => string[];
+/** 聞き間違いの操作の名前 ("CS\tb\tm")、無ければ空 */
+export const voiceOpName: (i: number) => string;
+/** 使う人ごとの操作のコスト (行 = 種類 TAB 正解 TAB 聞いた TAB 足すコスト)。空で消す */
+export const voiceOpBias: (tsv: string) => void;
+/** 声の入力の部品を閉じる */
+export const voiceClose: () => boolean;
 /** グライド入力の結果: 読み (mode 0) か英単語 (mode 1) の候補を良い順に、なぞりのコスト、変換で選び直した候補の番号 */
 export interface GlideResult {
   readings: string[];

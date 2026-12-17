@@ -51,6 +51,8 @@ export struct SettingsBar {
   @StorageLink('alphabetKeyboardLayout') alphabetKeyboardLayout: string = 'QWERTY';
   @StorageLink('numericPadEnabled') numericPadEnabled: boolean = false;
   @StorageLink('aiLearn') aiLearn: boolean = false;
+  @StorageLink('voiceEnabled') voiceEnabled: boolean = false;
+  @StorageLink('voiceLearn') voiceLearn: boolean = false;
   @StorageLink('hapticEnabled') hapticEnabled: boolean = false;
   // キーボードのライト／ダーク。'system' = 端末に合わせる。
   @StorageLink('themeMode') themeMode: string = 'system';
@@ -95,6 +97,7 @@ export struct SettingsBar {
   // 自由入力の欄の中身と、いまどちらの欄に打鍵が入るか。
   // 学習リセットは2回押しで確認する。
   @State confirmResetLearning: boolean = false;
+  @State confirmVoiceReset: boolean = false;
   // 入力ログ (デバッグビルドのみ)。件数/サイズと書き出しの進み具合。
   @StorageLink('inputLogSummary') inputLogSummary: string = '';
   @State confirmClearInputLog: boolean = false;
@@ -611,8 +614,88 @@ export struct SettingsBar {
 
       Divider().color(kbTheme(this.isDark).divider)
 
+      // 声の入力 (β、既定オフ)。Android 版 MainActivity と同じ文言
+      Row() {
+        Column({ space: 2 }) {
+          Text('声の入力 (β)')
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(14)
+            .fontColor(kbTheme(this.isDark).textPrimary)
+          Text('何も入力していない時、候補バーの左端にマイクが出ます。押して話し、もう一度押すと変換します。声はこの端末の中だけで変換し、外には送りません。初めて使う時は準備に 30 秒ほどかかります')
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(10)
+            .fontColor(kbTheme(this.isDark).textSecondary)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: this.voiceEnabled })
+          .width(44)
+          .height(26)
+          .selectedColor(kbTheme(this.isDark).accent)
+          .onChange((isOn: boolean) => {
+            InputHandler.getInstance().setVoiceEnabled(isOn);
+          })
+      }
+      .width('100%')
+      .padding({ top: 12, bottom: 12 })
 
+      Divider().color(kbTheme(this.isDark).divider)
 
+      Row() {
+        Column({ space: 2 }) {
+          Text('声の入力の学習 (β)')
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(14)
+            .fontColor(kbTheme(this.isDark).textPrimary)
+          Text('文節の候補を選び直すと、その語と聞き間違いの癖を少しずつ覚えます')
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(10)
+            .fontColor(kbTheme(this.isDark).textSecondary)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: this.voiceLearn })
+          .width(44)
+          .height(26)
+          .selectedColor(kbTheme(this.isDark).accent)
+          .onChange((isOn: boolean) => {
+            InputHandler.getInstance().setVoiceLearn(isOn);
+          })
+      }
+      .width('100%')
+      .padding({ top: 12, bottom: 12 })
+
+      Divider().color(kbTheme(this.isDark).divider)
+
+      Row() {
+        Column({ space: 2 }) {
+          Text(this.confirmVoiceReset ? 'もう一度押すと消します' : '声の学習をリセット')
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(14)
+            .fontColor(kbTheme(this.isDark).textPrimary)
+            .width('100%')
+          Text('声の入力で覚えた語と聞き間違いの癖をすべて消します')
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(10)
+            .fontColor(kbTheme(this.isDark).textSecondary)
+            .width('100%')
+        }
+        .layoutWeight(1)
+      }
+      .width('100%')
+      .padding({ top: 12, bottom: 12 })
+      .onClick(() => {
+        // Android 版は確認のダイアログ。ここは周りと同じ 2 回押しで確認する
+        if (!this.confirmVoiceReset) {
+          this.confirmVoiceReset = true;
+          return;
+        }
+        this.confirmVoiceReset = false;
+        InputHandler.getInstance().resetVoiceLearn();
+        promptAction.showToast({ message: '声の学習をリセットしました' });
+      })
+
+      Divider().color(kbTheme(this.isDark).divider)
 
       // 開き括弧を入れたあと、閉じ括弧をいつ出すか。どちらのモードでも
       // 「開きだけ先に出して閉じは保留する」仕組み自体は共通で、違うのは

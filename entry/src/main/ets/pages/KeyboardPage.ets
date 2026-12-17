@@ -16,6 +16,8 @@ import { LayoutAdjustBar } from '../components/LayoutAdjustBar';
 import { DictEditBar } from '../components/DictEditBar';
 import { SettingsStore, KeyboardSettings } from '../ime/SettingsStore';
 import { InputLog, DEBUG_INPUT_LOG } from '../ime/InputLog';
+import { VoicePanel } from '../components/VoicePanel';
+import { VoiceChip } from '../components/CandidateBar';
 import { kbTheme } from '../components/Theme';
 import { JP_FONT_FAMILY, registerJpFont } from '../components/JpFont';
 
@@ -85,6 +87,8 @@ struct KeyboardPage {
   @StorageLink('bunsetsuCurrent') bunsetsuCurrent: number = 0;
   @StorageLink('isDark') isDark: boolean = false;
   @StorageLink('clipboardPreview') clipboardPreview: string = '';
+  @StorageLink('voiceShowing') voiceShowing: boolean = false;
+  @StorageLink('voiceEnabled') voiceEnabled: boolean = false;
   @StorageLink('oneHandedMode') oneHandedMode: boolean = false;
   @StorageLink('oneHandedSide') oneHandedSide: string = 'right';
   @StorageLink('candidateExpanded') candidateExpanded: boolean = false;
@@ -241,6 +245,8 @@ struct KeyboardPage {
       AppStorage.setOrCreate('keyChromeEnabled', s.keyChromeEnabled);
       AppStorage.setOrCreate('flickHintsEnabled', s.flickHintsEnabled);
       AppStorage.setOrCreate('bracketCloseMode', s.bracketCloseMode);
+      AppStorage.setOrCreate('voiceEnabled', s.voiceEnabled);
+      AppStorage.setOrCreate('voiceLearn', s.voiceLearn);
       // かなの表示先は決め打ち (設定は廃止、2026-10-14)。入力欄の対応状況は InputHandler が混ぜる
       InputHandler.getInstance().applyComposingDisplay(false, true);
       InputHandler.getInstance().setThemeMode(s.themeMode);
@@ -662,6 +668,11 @@ struct KeyboardPage {
 
               // Candidate bar row + layout toggle
               Row() {
+                // 声の入力: 何も入力していない時に候補バーの左端にマイク (Android 版と同じ)
+                if (this.voiceEnabled && this.inputState === InputState.IDLE) {
+                  VoiceChip({ barHeightVp: this.candidateBarHeightVp() })
+                    .margin({ left: 4 })
+                }
                 Row() {
                   if (this.candidates.length > 0) {
                     CandidateBar({
@@ -803,7 +814,14 @@ struct KeyboardPage {
           // applyKeyboardWidthsForVp system: each inner view still measures and
           // lays out its keys at full intended size, then this wrapper visually
           // (and for hit-testing) scales the whole thing down toward one side.
-          this.KeyboardArea()
+          // 声の入力をしている間は、キーボードの場所に声の画面を出す (Android 版 VoicePanel と同じ)
+          if (this.voiceShowing) {
+            VoicePanel()
+              .width('100%')
+              .layoutWeight(1)
+          } else {
+            this.KeyboardArea()
+          }
         }
       }
       .width(this.floatingMode ? this.floatingCardWVp : '100%')

@@ -23,6 +23,10 @@ export interface KeyboardSettings {
   numericPadEnabled: boolean;
   // AI学習 (既定オフ): 確定した文から、変換の点に上乗せする小さいモデルを端末の中で育てる
   aiLearn: boolean;
+  // 声の入力 (β、既定オフ)。オンなら何も入力していない時に候補バーの左端にマイクが出る
+  voiceEnabled: boolean;
+  // 声の入力の学習 (β、既定オフ)
+  voiceLearn: boolean;
   // キーを押したときに短く振動させるか。
   hapticEnabled: boolean;
   // 長い入力の扱い。false = 保留 (既定。前の方は候補を持たせて入力中のまま)、true = オート確定 (Mac の IME のように前から確定)
@@ -103,6 +107,8 @@ const DEFAULTS: KeyboardSettings = {
   conversionEngine: 'ai',
   numericPadEnabled: false,
   aiLearn: false,
+  voiceEnabled: false,
+  voiceLearn: false,
   hapticEnabled: false,
   separateSuggest: true,
   alphaCompose: true,
@@ -150,6 +156,8 @@ export class SettingsStore {
       const side = await prefs.get('oneHandedSide', DEFAULTS.oneHandedSide);
       const numericPad = await prefs.get('numericPadEnabled', DEFAULTS.numericPadEnabled);
       const aiLearn = await prefs.get('aiLearn', DEFAULTS.aiLearn);
+      const voiceEnabled = await prefs.get('voiceEnabled', DEFAULTS.voiceEnabled);
+      const voiceLearn = await prefs.get('voiceLearn', DEFAULTS.voiceLearn);
       const haptic = await prefs.get('hapticEnabled', DEFAULTS.hapticEnabled);
       const separateSuggest = await prefs.get('separateSuggest', DEFAULTS.separateSuggest);
       const alphaCompose = await prefs.get('alphaCompose', DEFAULTS.alphaCompose);
@@ -186,6 +194,8 @@ export class SettingsStore {
         conversionEngine: DEFAULTS.conversionEngine,
         numericPadEnabled: numericPad === true,
         aiLearn: aiLearn === true,
+        voiceEnabled: voiceEnabled === true,
+        voiceLearn: voiceLearn === true,
         hapticEnabled: haptic === true,
         separateSuggest: separateSuggest !== false,
         alphaCompose: alphaCompose !== false,
@@ -219,6 +229,8 @@ export class SettingsStore {
         conversionEngine: DEFAULTS.conversionEngine,
         numericPadEnabled: DEFAULTS.numericPadEnabled,
         aiLearn: DEFAULTS.aiLearn,
+        voiceEnabled: DEFAULTS.voiceEnabled,
+        voiceLearn: DEFAULTS.voiceLearn,
         hapticEnabled: DEFAULTS.hapticEnabled,
         separateSuggest: DEFAULTS.separateSuggest,
         alphaCompose: DEFAULTS.alphaCompose,
@@ -293,6 +305,24 @@ export class SettingsStore {
     try {
       const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
       await prefs.put('aiLearn', enabled);
+      await prefs.flush();
+    } catch (_e) {}
+  }
+
+  static async saveVoiceEnabled(context: common.Context, enabled: boolean): Promise<void> {
+    InputLog.recordSetting('voiceEnabled', String(enabled));
+    try {
+      const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
+      await prefs.put('voiceEnabled', enabled);
+      await prefs.flush();
+    } catch (_e) {}
+  }
+
+  static async saveVoiceLearn(context: common.Context, enabled: boolean): Promise<void> {
+    InputLog.recordSetting('voiceLearn', String(enabled));
+    try {
+      const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
+      await prefs.put('voiceLearn', enabled);
       await prefs.flush();
     } catch (_e) {}
   }

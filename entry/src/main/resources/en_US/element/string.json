@@ -91,6 +91,10 @@
     {
       "name": "vibrate_permission_reason",
       "value": "To make the device vibrate briefly when a key is pressed"
+    },
+    {
+      "name": "microphone_permission_reason",
+      "value": "To turn your voice into text on this device for voice input"
     }
   ]
 }

@@ -7,6 +7,7 @@ import pasteboard from '@ohos.pasteboard';
 import image from '@ohos.multimedia.image';
 import vibrator from '@ohos.vibrator';
 import bundleManager from '@ohos.bundle.bundleManager';
+import { promptAction } from '@kit.ArkUI';
 
 import { JapaneseConverter, toKatakana, toHalfKatakana } from './JapaneseConverter';
 import { KanaKanjiConverter } from './KanaKanjiConverter';
@@ -33,6 +34,9 @@ import type { GlideResult } from 'libkkc.so';
 import { SentenceFlow } from './SentenceFlow';
 import { ClipboardPins } from './ClipboardPins';
 import { ClipHistory, ClipItem } from './ClipHistory';
+import { VoiceEngine, VoiceState, voiceStateKey, zeroVoiceLevels } from './VoiceEngine';
+import { VoiceTree } from './VoiceTree';
+import { VoiceLearn, VoiceLearnSeg } from './VoiceLearn';
 
 // 英語・中国語のなぞりで入れた語 (cur)、候補の全部 (all)、帯に出しているもの (shown)、語の後ろに付けた字 (英語は空白)
 interface GlideRep {
@@ -323,6 +327,24 @@ export class InputHandler {
   private composingWatermark: string = '';
   // この入力欄が setPreviewTextSync に対応しているか (onInputStart で判定)。
   private previewSupported: boolean = false;
+  // この入力欄のホストが同期 InputClient 呼び出しに時間がかかるか (Android 互換
+  // アプリの一部は 3 秒止まって rsp timeout になる)。入力欄ごとに持つ。
+  private hostSlow: boolean = false;
+  private hostSlowLogged: boolean = false;
+  // 新しい入力欄で始める遅さ判定 (非同期の getTextIndexAtCursor) がまだ終わって
+  // いないか。終わるまでは遅いホストと同じ扱いにして、最初の打鍵で同期 API を
+  // 呼ばない。
+  private hostProbePending: boolean = false;
+  private hostProbeSeq: number = 0;
+  private hostProbeTimer: number = -1;
+  private static readonly HOST_SLOW_MS = 300;
+  private static readonly HOST_PROBE_MS = 300;
+  // 遅いホスト向けの非同期 InputClient 呼び出しを順に流す待ち行列の末尾。
+  // 前の呼び出しの解決・失敗、または 50ms の経過のどちらか早いほうで次へ進む。
+  private hostQueueTail: Promise<void> = Promise.resolve();
+  private hostQueueSeq: number = 0;
+  private hostAsyncErrLogged: boolean = false;
+  private static readonly HOST_ASYNC_WAIT_MS = 50;
   // 対応可否がまだ分からない (getEditorAttribute の応答待ち) か。
   // onInputStart は「まず false にして publishPreviewMode → 非同期で本当の値が
   // 来たらもう一度」の順で走るので、対応している欄でも一瞬だけ
@@ -400,11 +422,198 @@ export class InputHandler {
     this.selfEditUntil = Date.now() + InputHandler.SELF_EDIT_MS;
   }
 
-  private syncHostCursor(): void {
+  // 12800011 = この入力欄はプレビュー非対応。遅いホストの合図からは外す。
+  // 古い OS で同期関数そのものが無い場合も非対応と同じ扱いにする。
+  private static isUnsupportedHostError(e: ESObject): boolean {
+    let code = 0;
+    let msg = '';
     try {
-      const i = this.inputClient?.getTextIndexAtCursorSync() ?? -1;
-      if (i >= 0) { this.hostCursor = i; }
-    } catch (_e) { /* 古い OS: 自分で動かした分だけ数える */ }
+      if (e.code !== undefined && e.code !== null) { code = Number(e.code); }
+      if (e.message !== undefined && e.message !== null) { msg = String(e.message); }
+    } catch (_e2) { /* 読めなければ文字列から見る */ }
+    const text = `${msg} ${String(e)}`.toLowerCase();
+    return code === 12800011 || text.indexOf('12800011') >= 0 ||
+      text.indexOf('not support') >= 0 || text.indexOf('is not a function') >= 0;
+  }
+
+  // ホストの同期 InputClient 呼び出しをここで 1 回ずつ測る。300ms 以上か、
+  // 非対応 (12800011) 以外の例外なら、この入力欄を遅いホストとして印付ける。
+  private hostSync<T>(call: string, fn: () => T): T {
+    const t0 = Date.now();
+    try {
+      const r = fn();
+      const ms = Date.now() - t0;
+      if (ms >= InputHandler.HOST_SLOW_MS) { this.markHostSlow(call, ms); }
+      return r;
+    } catch (e) {
+      const ms = Date.now() - t0;
+      if (!InputHandler.isUnsupportedHostError(e as ESObject)) {
+        this.markHostSlow(call, ms);
+      }
+      throw e as Error;
+    }
+  }
+
+  private markHostSlow(call: string, ms: number): void {
+    this.hostSlow = true;
+    if (!this.hostSlowLogged) {
+      this.hostSlowLogged = true;
+      console.info(`shuntiIME host slow: ${call} ${ms}ms`);
+    }
+    this.publishPreviewMode();
+  }
+
+  // 遅いと分かっている欄、または判定待ちの欄では同期 API を呼ばない。
+  private hostAvoidSync(): boolean {
+    return this.hostSlow || this.hostProbePending;
+  }
+
+  private resetHostProbe(): void {
+    this.hostProbeSeq++;
+    this.hostQueueSeq++;
+    this.hostAsyncErrLogged = false;
+    this.hostQueueTail = Promise.resolve();
+    if (this.hostProbeTimer >= 0) {
+      clearTimeout(this.hostProbeTimer);
+      this.hostProbeTimer = -1;
+    }
+    this.hostSlow = false;
+    this.hostSlowLogged = false;
+    this.hostProbePending = false;
+  }
+
+  // 遅いホスト向けの非同期呼び出しを1本の列に並べる。UI では待たない。
+  private enqueueHostAsync<T>(call: string, fn: () => Promise<T>): void {
+    const seq = this.hostQueueSeq;
+    const run = (): Promise<void> => this.runHostAsync(call, fn, seq);
+    this.hostQueueTail = this.hostQueueTail.then(run, run);
+  }
+
+  // 1件を実行し、解決・失敗・50ms 経過のどれかで次の1件を始められるようにする。
+  private runHostAsync<T>(call: string, fn: () => Promise<T>, seq: number): Promise<void> {
+    return new Promise<void>((resolve: () => void) => {
+      let done = false;
+      let timer = -1;
+      const finish = (): void => {
+        if (done) { return; }
+        done = true;
+        if (timer >= 0) {
+          clearTimeout(timer);
+          timer = -1;
+        }
+        resolve();
+      };
+      timer = setTimeout(finish, InputHandler.HOST_ASYNC_WAIT_MS);
+      try {
+        fn().then((_r: T) => {
+          finish();
+        }, (e: ESObject) => {
+          this.hostAsyncFailed(call, e, seq);
+          finish();
+        });
+      } catch (e) {
+        this.hostAsyncFailed(call, e as ESObject, seq);
+        finish();
+      }
+    });
+  }
+
+  // 非対応は 12800011 のときだけ。タイムアウトなどの失敗では非対応にしない。
+  // 記録は入力欄ごとに1回だけ。
+  private hostAsyncFailed(call: string, e: ESObject, seq: number): void {
+    if (seq !== this.hostQueueSeq) { return; }
+    let code = 0;
+    let msg = '';
+    try {
+      if (e.code !== undefined && e.code !== null) { code = Number(e.code); }
+      if (e.message !== undefined && e.message !== null) { msg = String(e.message); }
+    } catch (_e2) { /* 読めなければ文字列から見る */ }
+    const text = `${msg} ${String(e)}`;
+    const unsupported = code === 12800011 || text.indexOf('12800011') >= 0;
+    if (!this.hostAsyncErrLogged) {
+      this.hostAsyncErrLogged = true;
+      console.info(`shuntiIME host async ${call} failed: ${text}`);
+    }
+    if (unsupported) {
+      this.previewSupported = false;
+      this.previewActive = false;
+      this.previewLen = 0;
+      this.publishPreviewMode();
+    }
+  }
+
+  // 新しい入力欄で 1 回だけ、ブロックしない非同期プローブを始める。
+  // 300ms 待っても返らなければ、同期 API を呼ぶ前にこの欄を遅いと印付ける。
+  private startHostProbe(): void {
+    this.resetHostProbe();
+    this.hostProbePending = true;
+    this.hostProbeSeq++;
+    const seq = this.hostProbeSeq;
+    const client = this.inputClient;
+    if (client === undefined) {
+      this.hostProbePending = false;
+      return;
+    }
+    const t0 = Date.now();
+    let settled = false;
+    this.hostProbeTimer = setTimeout(() => {
+      if (settled || seq !== this.hostProbeSeq) { return; }
+      settled = true;
+      this.hostProbeTimer = -1;
+      this.hostProbePending = false;
+      this.markHostSlow('getTextIndexAtCursor(probe)', Date.now() - t0);
+    }, InputHandler.HOST_PROBE_MS);
+    try {
+      client.getTextIndexAtCursor().then((index: number) => {
+        if (settled || seq !== this.hostProbeSeq) { return; }
+        settled = true;
+        if (this.hostProbeTimer >= 0) {
+          clearTimeout(this.hostProbeTimer);
+          this.hostProbeTimer = -1;
+        }
+        this.hostProbePending = false;
+        // 判定中にまだ何も打っていない・カーソルも動いていないときだけ
+        // 開始時の位置として使う。打った後に古い値で上書きしない。
+        if (index >= 0 && this.hostCursor === 0 && this.hostUndoStack.length === 0 &&
+          (AppStorage.get<string>('inputState') ?? InputState.IDLE) === InputState.IDLE) {
+          this.hostCursor = index;
+        }
+        this.publishPreviewMode();
+      }).catch((e: ESObject) => {
+        if (settled || seq !== this.hostProbeSeq) { return; }
+        settled = true;
+        if (this.hostProbeTimer >= 0) {
+          clearTimeout(this.hostProbeTimer);
+          this.hostProbeTimer = -1;
+        }
+        this.hostProbePending = false;
+        if (!InputHandler.isUnsupportedHostError(e)) {
+          this.markHostSlow('getTextIndexAtCursor(probe)', Date.now() - t0);
+        } else {
+          this.publishPreviewMode();
+        }
+      });
+    } catch (e) {
+      if (seq === this.hostProbeSeq) {
+        settled = true;
+        if (this.hostProbeTimer >= 0) {
+          clearTimeout(this.hostProbeTimer);
+          this.hostProbeTimer = -1;
+        }
+        this.hostProbePending = false;
+        if (!InputHandler.isUnsupportedHostError(e as ESObject)) {
+          this.markHostSlow('getTextIndexAtCursor(probe)', Date.now() - t0);
+        } else {
+          this.publishPreviewMode();
+        }
+      }
+    }
+  }
+
+  private syncHostCursor(): void {
+    if (this.hostAvoidSync()) { return; }   // 判定待ち・遅い欄は自分で数えた分だけ
+    const i = this.hostIndex();
+    if (i >= 0) { this.hostCursor = i; }
   }
 
   // ◄► でカーソルを動かした: 取消キーで元の位置へ戻れるように積む。続けて動かした分は 1 つに (動かす前の位置を残す)
@@ -467,6 +676,12 @@ export class InputHandler {
     AppStorage.setOrCreate('pendingBracketClose', v);
   }
   private imeContext: InputMethodExtensionContext | undefined = undefined;
+  // 声の入力 (2026-12-09): 何も入力していない時に候補バーの左端にマイク。結果は声の画面 (VoicePanel) に並べ、確定で入れる
+  private voice: VoiceEngine | undefined = undefined;
+  private voiceLearn: VoiceLearn | undefined = undefined;
+  private voiceCands: string[] = [];
+  // 声の入力の画面をキーボードの場所に出しているか (録音・変換中・結果)。取り消しか確定で false に戻る
+  private voiceShowing: boolean = false;
   private learningPrefs: dataPreferences.Preferences | undefined = undefined;
   private learningSaveTimer: number = -1;
   private nextWordPrefs: dataPreferences.Preferences | undefined = undefined;
@@ -523,6 +738,7 @@ export class InputHandler {
   setContext(ctx: InputMethodExtensionContext): void {
     if (this.imeContext !== undefined) { return; }
     this.imeContext = ctx;
+    this.initVoice(ctx);
     // 品詞の記録の無い (前の版の) 学習の表記は、読みと表記だけでラティスをたどって品詞を決める (PC 版・Android と同じ。2026-11-09)
     KanaKanjiConverter.lidResolver = (r: string, sf: string): number => AiConverter.resolveLid(r, sf);
     dataPreferences.getPreferences(this.imeContext, 'shunti_learning')
@@ -777,6 +993,8 @@ export class InputHandler {
         AppStorage.setOrCreate('numericPadEnabled', s.numericPadEnabled);
         AppStorage.setOrCreate('aiLearn', s.aiLearn);
         if (this.imeContext) { AiConverter.setAiLearn(s.aiLearn, this.imeContext.filesDir); }
+        AppStorage.setOrCreate('voiceEnabled', s.voiceEnabled);
+        AppStorage.setOrCreate('voiceLearn', s.voiceLearn);
         // 提案を分ける・英数字キーボードの変換・キーボード内の表示は設定を廃止して決め打ち
         // (ユーザー 2026-10-14「もういらない」。前に保存した値は無視)
         s.separateSuggest = true;
@@ -799,6 +1017,7 @@ export class InputHandler {
         this.hapticEnabled = s.hapticEnabled;
         this.probeHapticSupportSilently();
         this.loadAiConverter();
+        if (s.voiceEnabled) { this.voice?.prepare(); }   // 声の部品を前もって開く (初回は音素の辞書を作る)
         this.applyThemeMode(s.themeMode);
         // computeKeyHeight/applyKeyboardWidthsForVp は AppStorage の
         // keyboardHeightScale*/flickSideColumnRatio* (縦横別) を読むが、
@@ -1110,15 +1329,16 @@ export class InputHandler {
   private replaceGlide(rep: GlideRep, index: number): void {
     const alt = rep.shown[index];
     const old = rep.cur + rep.suffix;
-    let before = '';
-    try { before = this.inputClient?.getForwardSync(old.length) ?? ''; } catch (_e) { before = ''; }
+    const before = this.hostForward(old.length);
     if (before !== old) {
       // 指でカーソルを動かした・アプリが書き換えたなど: ほかの字を消さないよう触らない
       this.glideRep = undefined;
       AppStorage.setOrCreate('predictions', [] as string[]);
       return;
     }
-    try { this.inputClient?.deleteForwardSync(old.length); } catch (_e) { return; }
+    try {
+      this.hostSync('deleteForwardSync', () => { this.inputClient?.deleteForwardSync(old.length); });
+    } catch (_e) { return; }
     this.markSelfEdit();
     this.insertText(alt + rep.suffix, { raw: true } as InsertTextOptions);
     if (rep.zh) { AiConverter.glideLog(this.imeContext?.filesDir ?? '', JSON.stringify({ t: Date.now(), fix: alt, from: rep.cur })); }
@@ -1221,6 +1441,131 @@ export class InputHandler {
       AiConverter.setAiLearn(enabled, this.imeContext.filesDir);
       SettingsStore.saveAiLearn(this.imeContext, enabled);
     }
+  }
+
+  // ---- 声の入力 (2026-12-09) ----
+  // Android 版 KkcIme と同じ流れ: 何も入力していない時に候補バーの左端にマイク。押すと声の画面を出して録音し、
+  // もう一度押す (か「確定」) で止めて変換する。声はこの端末の中だけで変換し、外には送らない
+  private initVoice(ctx: InputMethodExtensionContext): void {
+    if (this.voice !== undefined) { return; }
+    this.voiceLearn = new VoiceLearn(ctx.filesDir);
+    const v = new VoiceEngine(ctx);
+    this.voice = v;
+    v.onChange = () => {
+      AppStorage.setOrCreate('voiceState', voiceStateKey(v.state));
+      this.syncVoicePanel();
+    };
+    v.onLevels = (lv: number[], sec: number) => {
+      AppStorage.setOrCreate('voiceLevels', lv);
+      AppStorage.setOrCreate('voiceSec', sec);
+    };
+    v.onResult = (c: string[]) => {
+      this.voiceCands = c;
+      if (c.length === 0) {
+        promptAction.showToast({ message: '聞き取れませんでした' });
+        this.setVoiceShowing(false);
+      } else {
+        AppStorage.setOrCreate('voiceResultCands', c);
+        AppStorage.setOrCreate('voiceResultTree', v.treeLines);
+        AppStorage.setOrCreate('voiceMode', 'result');
+        const seq = (AppStorage.get<number>('voiceResultSeq') ?? 0) + 1;
+        AppStorage.setOrCreate('voiceResultSeq', seq);
+      }
+    };
+    AppStorage.setOrCreate('voiceState', 'idle');
+  }
+
+  private setVoiceShowing(v: boolean): void {
+    this.voiceShowing = v;
+    AppStorage.setOrCreate('voiceShowing', v);
+  }
+
+  /** 声の画面を録音・変換の状態に合わせる (結果は onResult が出す) */
+  private syncVoicePanel(): void {
+    const v = this.voice;
+    if (v === undefined) { return; }
+    if (v.state === VoiceState.RECORDING) {
+      AppStorage.setOrCreate('voiceMode', 'recording');
+      AppStorage.setOrCreate('voiceSec', 0);
+      AppStorage.setOrCreate('voiceLevels', zeroVoiceLevels());
+    } else if (v.state === VoiceState.BUSY) {
+      AppStorage.setOrCreate('voiceMode', 'busy');
+      AppStorage.setOrCreate('voiceBusyLabel', '変換中…');
+    } else if (v.state === VoiceState.LOADING) {
+      AppStorage.setOrCreate('voiceMode', 'busy');
+      AppStorage.setOrCreate('voiceBusyLabel', '準備中… (初回は数十秒かかります)');
+    }
+  }
+
+  /** マイクを押した: 録音の開始・停止。フル体験モードでなければ案内を出す (Android 版の権限の確認と依頼の代わり) */
+  onMic(): void {
+    this.hapticTick();
+    try {
+      if (inputMethodEngine.getInputMethodAbility().getSecurityMode() !== inputMethodEngine.SecurityMode.FULL) {
+        promptAction.showToast({
+          message: '声の入力にはフル体験モードが必要です。端末の設定で、このキーボードのフル体験モードをオンにしてください',
+        });
+        return;   // 基本モードでは押して始めても SELinux で拒否される (12/17 実機で確認)
+      }
+    } catch (e) {
+      console.error('shuntiIME voice securityMode error', JSON.stringify(e));
+      promptAction.showToast({
+        message: '声の入力にはフル体験モードが必要です。端末の設定で、このキーボードのフル体験モードをオンにしてください',
+      });
+      return;
+    }
+    const v = this.voice;
+    if (v === undefined) { return; }
+    if (v.state === VoiceState.RECORDING) {
+      v.toggle();
+      return;
+    }
+    this.voiceCands = [];
+    this.setVoiceShowing(true);
+    // 設定と記録を読み直して、聞き間違いの癖をエンジンに当てる (部品を開いた後)
+    v.prepare(() => { this.voiceLearn?.reload(AppStorage.get<boolean>('voiceLearn') === true); });
+    v.toggle();
+    this.syncVoicePanel();
+  }
+
+  voiceStop(): void {
+    if (this.voice?.state === VoiceState.RECORDING) { this.voice.toggle(); }
+  }
+
+  voiceCancel(): void {
+    this.voice?.cancel();
+    this.voiceCands = [];
+    this.setVoiceShowing(false);
+  }
+
+  voiceCommit(text: string): void {
+    if (text.length === 0) { return; }
+    this.insertText(text, { raw: true } as InsertTextOptions);
+    this.voiceCands = [];
+    this.setVoiceShowing(false);
+  }
+
+  voiceLearnPick(top: string, cands: string[]): string | undefined {
+    return this.voiceLearn?.pick(top, cands);
+  }
+
+  voiceLearnSubmit(tree: VoiceTree, segs: VoiceLearnSeg[]): void {
+    this.voiceLearn?.learn(tree, segs);
+  }
+
+  setVoiceEnabled(enabled: boolean): void {
+    AppStorage.setOrCreate('voiceEnabled', enabled);
+    if (enabled) { this.voice?.prepare(); }   // 音素の辞書を前もって作っておく (初回は数十秒かかる)
+    if (this.imeContext) { SettingsStore.saveVoiceEnabled(this.imeContext, enabled); }
+  }
+
+  setVoiceLearn(enabled: boolean): void {
+    AppStorage.setOrCreate('voiceLearn', enabled);
+    if (this.imeContext) { SettingsStore.saveVoiceLearn(this.imeContext, enabled); }
+  }
+
+  resetVoiceLearn(): void {
+    this.voiceLearn?.reset();
   }
 
   setNumericPadEnabled(enabled: boolean): void {
@@ -2250,6 +2595,7 @@ export class InputHandler {
     // 低くできる (publishPreviewMode)。
     this.previewSupported = false;
     this.previewSupportPending = true;
+    this.startHostProbe();
     this.publishPreviewMode();
     // 入力ログは、この欄が secure (パスワード等) か分かるまで保留にする。
     InputLog.beginField();
@@ -2299,9 +2645,14 @@ export class InputHandler {
   onInputStop(): void {
     // 溜めた記録を書き出してから、次の欄の属性が分かるまで保留に入る。
     InputLog.beginField();
+    // キーボードを閉じた時: 録音・声の画面を捨てる (Android 版 onFinishInputView と同じ)
+    this.voice?.cancel();
+    this.voiceCands = [];
+    this.setVoiceShowing(false);
     // 欄を離れる前にプレビューを畳む (inputClient を捨てた後では解除できない)。
     this.cancelPreviewText();
     this.previewSupported = false;
+    this.resetHostProbe();
     this.secureField = false;
     this.publishPreviewMode();
     this.kbController = undefined;
@@ -2471,14 +2822,9 @@ export class InputHandler {
       // backspace は別の文字を消すので、insertedBuffer.pop() だけに
       // 頼ると取消キーへ誤った文字を記録してしまう (今回の修正対象)。
       // getForwardSync が使えない/失敗する欄向けに従来の推測へ落とす。
-      let deleted = '';
-      try {
-        // getForward = カーソルの前、getBackward = カーソルの後ろ (名前と逆。deleteForward が前を消すのと同じ)。
-        // getBackwardSync にしていて、文の途中で消すとカーソルの後ろの字を覚え、取消キーで「いう」の代わりに「ええ」が入った (2026-10-14)
-        deleted = this.inputClient?.getForwardSync(1) ?? '';
-      } catch (_e) {
-        deleted = '';
-      }
+      // getForward = カーソルの前、getBackward = カーソルの後ろ (名前と逆。deleteForward が前を消すのと同じ)。
+      // getBackwardSync にしていて、文の途中で消すとカーソルの後ろの字を覚え、取消キーで「いう」の代わりに「ええ」が入った (2026-10-14)
+      let deleted = this.hostForward(1);
       SentenceFlow.backspace();
       if (deleted.length === 0) { deleted = this.insertedBuffer.pop() ?? ''; }
       else { this.insertedBuffer.pop(); }
@@ -3352,11 +3698,24 @@ export class InputHandler {
   // コメント参照)。
   // 入力欄のカーソルの本当の位置 (HarmonyOS 7 で正しく取れる。取れなければ -1)
   private hostIndex(): number {
+    if (this.hostAvoidSync()) { return -1; }
     try {
-      const i = this.inputClient?.getTextIndexAtCursorSync() ?? -1;
+      const i = this.hostSync('getTextIndexAtCursorSync',
+        () => this.inputClient?.getTextIndexAtCursorSync() ?? -1);
       return i >= 0 ? i : -1;
     } catch (_e) {
       return -1;
+    }
+  }
+
+  // ホストのカーソル前の文字。遅い欄・判定待ちの欄では読まずに空を返し、
+  // 呼び出し側のフォールバックに任せる。
+  private hostForward(n: number): string {
+    if (this.hostAvoidSync()) { return ''; }
+    try {
+      return this.hostSync('getForwardSync', () => this.inputClient?.getForwardSync(n) ?? '');
+    } catch (_e) {
+      return '';
     }
   }
 
@@ -3577,6 +3936,12 @@ export class InputHandler {
     return this.shareUrl('https://github.com/sponsors/shuntilettuce');
   }
 
+  // 入力欄へのプレビューを使ってよいか (非対応・判定待ちは使わない。
+  // 遅いホストは非同期 API で出すので使う)。
+  private fieldPreviewAvailable(): boolean {
+    return this.previewSupported && (this.hostSlow || !this.hostAvoidSync());
+  }
+
   // 入力中のかなの表示先を UI 側へ配る。
   //
   // 入力欄側 (previewInField) は「設定でONかつ入力欄が対応している」ときだけ
@@ -3586,7 +3951,7 @@ export class InputHandler {
   // なので、その場合だけパネルに戻して見えなくならないようにする。
   // 両方を自分でOFFにした場合は意図どおり何も出さない (設定画面で警告済み)。
   private publishPreviewMode(): void {
-    const fieldActive = this.composingInField && this.previewSupported;
+    const fieldActive = this.composingInField && this.fieldPreviewAvailable();
     AppStorage.setOrCreate('previewInField', fieldActive);
     AppStorage.setOrCreate('showComposingPanel',
       this.composingInPanel || (this.composingInField && !fieldActive && !this.previewSupportPending));
@@ -3599,30 +3964,62 @@ export class InputHandler {
   // プレビューを終了する。updateCandidates の入口/出口から呼ぶので、
   // composing を変える経路すべてがここを通る。
   private syncPreviewText(): void {
-    if (!this.previewSupported || !this.composingInField) { return; }
+    if (!this.fieldPreviewAvailable() || !this.composingInField) { return; }
     const text = (AppStorage.get<string>('composingText') ?? '')
       + (AppStorage.get<string>('pendingRomaji') ?? '');
     if (text.length === 0) {
       this.cancelPreviewText();
       return;
     }
+    if (this.hostSlow) {
+      const client = this.inputClient;
+      if (client === undefined) { return; }
+      if (!this.previewActive) { this.previewBase = -1; this.previewSent = ''; }
+      this.previewActive = true;
+      this.previewLen = text.length;
+      this.previewSent += text;
+      // 遅いホストは待たずに非同期 API を列にのせる (入力欄のプレビューは保つ)
+      this.enqueueHostAsync<void>('setPreviewText',
+        () => client.setPreviewText(text, { start: -1, end: -1 }));
+      return;
+    }
     try {
       if (!this.previewActive) { this.previewBase = this.hostIndex(); this.previewSent = ''; }
       // range は「置き換える範囲」。-1/-1 で現在のプレビュー(無ければ
       // カーソル位置)を差し替える指定になる。
-      this.inputClient?.setPreviewTextSync(text, { start: -1, end: -1 });
+      this.hostSync('setPreviewTextSync',
+        () => { this.inputClient?.setPreviewTextSync(text, { start: -1, end: -1 }); });
       this.previewActive = true;
       this.previewLen = text.length;
       this.previewSent += text;
+      if (this.hostSlow) {
+        // 同期呼び出しで遅いと分かった: 以後は非同期の列にのせる (プレビューは残す)
+        return;
+      }
       this.previewLeaked(text.length);   // 確定してしまう欄なら消してパネルへ (入力中の字はそのまま続く)
     } catch (e) {
+      if (this.hostSlow) {
+        // 同期呼び出しがタイムアウトした: 以後は非同期の列で出す
+        const client = this.inputClient;
+        if (client !== undefined) {
+          if (!this.previewActive) { this.previewBase = -1; this.previewSent = ''; }
+          this.previewActive = true;
+          this.previewLen = text.length;
+          this.previewSent += text;
+          this.enqueueHostAsync<void>('setPreviewText',
+            () => client.setPreviewText(text, { start: -1, end: -1 }));
+        }
+        return;
+      }
       // 12800011 = この入力欄はプレビュー非対応。以後は呼ばずパネル内表示へ
       // 戻す (対応可否は欄ごとなので、ここで諦めても次の欄でまた試される)。
-      this.previewSupported = false;
-      this.previewActive = false;
-      this.previewLen = 0;
-      this.publishPreviewMode();
-      console.info('shuntiIME setPreviewText unsupported, falling back ' + JSON.stringify(e));
+      if (InputHandler.isUnsupportedHostError(e as ESObject)) {
+        this.previewSupported = false;
+        this.previewActive = false;
+        this.previewLen = 0;
+        this.publishPreviewMode();
+        console.info('shuntiIME setPreviewText unsupported, falling back ' + JSON.stringify(e));
+      }
     }
   }
 
@@ -3630,17 +4027,17 @@ export class InputHandler {
   // この欄ではプレビューを使わずパネルに出す。expect = いま入力欄にあるはずの自分の字の数
   // (プレビューの長さ・確定した字の長さ・取り消した後の 0)。消したら true
   private previewLeaked(expect: number): boolean {
+    if (this.hostSlow || this.hostAvoidSync()) { return false; }
     const base = this.previewBase;
     if (base < 0 || this.previewSent.length === 0) { return false; }
     const idx = this.hostIndex();
     if (idx < 0 || idx <= base + expect) { return false; }
     const n = idx - base;
-    let before = '';
-    try { before = this.inputClient?.getForwardSync(n) ?? ''; } catch (_e) { return false; }
+    const before = this.hostForward(n);
     // 指で動かした・アプリが書き換えたなど、送った字そのままでなければ触らない (ほかの字を消さないため)
     if (n !== this.previewSent.length || before !== this.previewSent) { return false; }
     try {
-      this.inputClient?.deleteForwardSync(n);
+      this.hostSync('deleteForwardSync', () => { this.inputClient?.deleteForwardSync(n); });
     } catch (_e) {
       return false;
     }
@@ -3666,18 +4063,54 @@ export class InputHandler {
     const len = this.previewLen;
     this.previewActive = false;
     this.previewLen = 0;
+    if (this.hostSlow) {
+      this.enqueuePreviewCancel();
+      return;
+    }
+    if (this.hostAvoidSync()) { return; }   // 判定待ちは同期で解除しない
     try {
-      this.inputClient?.setPreviewTextSync('', { start: -1, end: -1 });
-      this.inputClient?.finishTextPreviewSync();
-      this.previewLeaked(0);   // 1 字打って消した: 確定してしまう欄では字が残っている
+      this.hostSync('setPreviewTextSync',
+        () => { this.inputClient?.setPreviewTextSync('', { start: -1, end: -1 }); });
+      if (this.hostSlow) {
+        this.enqueuePreviewCancel();
+        return;
+      }
+      this.hostSync('finishTextPreviewSync',
+        () => { this.inputClient?.finishTextPreviewSync(); });
+      if (!this.hostSlow) { this.previewLeaked(0); }   // 1 字打って消した: 確定してしまう欄では字が残っている
     } catch (_e) {
+      if (this.hostSlow) {
+        this.enqueuePreviewCancel();
+        return;
+      }
       try {
-        this.inputClient?.finishTextPreviewSync();
+        this.hostSync('finishTextPreviewSync',
+          () => { this.inputClient?.finishTextPreviewSync(); });
         if (len > 0) { this.inputClient?.deleteForward(len); }
       } catch (_e2) {
         // 欄が外れた等。ここで失敗しても入力は続けられる。
       }
     }
+  }
+
+  // 遅いホスト向け: プレビューを空にして確定する (非同期・順番どおり)
+  private enqueuePreviewCancel(): void {
+    const client = this.inputClient;
+    if (client === undefined) { return; }
+    this.enqueueHostAsync<void>('setPreviewText',
+      () => client.setPreviewText('', { start: -1, end: -1 }));
+    this.enqueueHostAsync<void>('finishTextPreview',
+      () => client.finishTextPreview());
+  }
+
+  // 遅いホスト向け: プレビューを最終文字列に置き換えてから確定する (非同期・順番どおり)
+  private enqueuePreviewCommit(text: string): void {
+    const client = this.inputClient;
+    if (client === undefined) { return; }
+    this.enqueueHostAsync<void>('setPreviewText',
+      () => client.setPreviewText(text, { start: -1, end: -1 }));
+    this.enqueueHostAsync<void>('finishTextPreview',
+      () => client.finishTextPreview());
   }
 
   // 変換1回の所要時間を debug ビルドだけ集計する (InputLog の perf 行)。
@@ -4377,36 +4810,88 @@ export class InputHandler {
     let previewCommitted = false;
     const preIdx = this.hostIndex();   // 入れる前の本当の位置 (取消キー用)
     if (this.previewActive) {
-      try {
-        this.inputClient?.setPreviewTextSync(finalText, { start: -1, end: -1 });
-        this.inputClient?.finishTextPreviewSync();
+      if (this.hostSlow) {
         this.previewActive = false;
+        this.previewLen = 0;
         previewCommitted = true;
-        // 確定してしまう欄 (1 字だけ打って確定したときは、打つ間に見分けられない): 生の字 + 確定の字 で残っている。
-        // 両方消して、確定の字だけ入れ直す
         this.previewSent += finalText;
-        if (this.previewLeaked(finalText.length)) { this.inputClient?.insertTextSync(finalText); }
-      } catch (_e) {
-        // 置き換えに失敗したらプレビューを畳んで通常の挿入に落とす。
-        this.cancelPreviewText();
+        this.enqueuePreviewCommit(finalText);
+      } else if (this.hostAvoidSync()) {
+        this.previewActive = false;
+        this.previewLen = 0;
+      } else {
+        try {
+          this.hostSync('setPreviewTextSync',
+            () => { this.inputClient?.setPreviewTextSync(finalText, { start: -1, end: -1 }); });
+          if (this.hostSlow) {
+            // 遅いホストと分かった: 非同期の列で置き換えから確定まで行う
+            this.previewActive = false;
+            this.previewLen = 0;
+            previewCommitted = true;
+            this.previewSent += finalText;
+            this.enqueuePreviewCommit(finalText);
+          } else {
+            this.hostSync('finishTextPreviewSync',
+              () => { this.inputClient?.finishTextPreviewSync(); });
+            this.previewActive = false;
+            previewCommitted = true;
+            // 確定してしまう欄 (1 字だけ打って確定したときは、打つ間に見分けられない): 生の字 + 確定の字 で残っている。
+            // 両方消して、確定の字だけ入れ直す
+            this.previewSent += finalText;
+            if (this.previewLeaked(finalText.length)) {
+              this.hostSync('insertTextSync', () => { this.inputClient?.insertTextSync(finalText); });
+            }
+          }
+        } catch (_e) {
+          if (this.hostSlow) {
+            // 同期呼び出しがタイムアウトした: 非同期の列で確定する
+            this.previewActive = false;
+            this.previewLen = 0;
+            previewCommitted = true;
+            this.previewSent += finalText;
+            this.enqueuePreviewCommit(finalText);
+          } else {
+            // 置き換えに失敗したらプレビューを畳んで通常の挿入に落とす。
+            this.cancelPreviewText();
+          }
+        }
       }
     }
     this.markSelfEdit();
-    if (!previewCommitted && this.cursorIntoPair) {
+    if (!previewCommitted && this.cursorIntoPair && !this.hostSlow) {
       // 括弧を組で入れた: 同期の API で入れてすぐ中へ動かす (待ってから動かすとカーソルが跳ぶのが見えた。ユーザー 2026-10-13)
       let inserted = false;
       try {
-        this.inputClient?.insertTextSync(finalText);
+        this.hostSync('insertTextSync', () => { this.inputClient?.insertTextSync(finalText); });
         inserted = true;
-        this.inputClient?.moveCursorSync(inputMethodEngine.Direction.CURSOR_LEFT);
+        this.hostSync('moveCursorSync',
+          () => { this.inputClient?.moveCursorSync(inputMethodEngine.Direction.CURSOR_LEFT); });
         this.cursorIntoPair = false;
         this.markSelfEdit();
         this.hostCursor -= 1;
       } catch (_e) {
         // 同期の API が使えない: 下で少し待ってから動かす。入れた後に動かせなかっただけなら入れ直さない (二重になる)
-        if (!inserted) { this.inputClient?.insertText(finalText); }
+        if (!inserted) {
+          if (this.hostSlow) {
+            const client = this.inputClient;
+            if (client !== undefined) {
+              this.enqueueHostAsync<boolean>('insertText', () => client.insertText(finalText));
+            }
+          } else {
+            this.inputClient?.insertText(finalText);
+          }
+        }
       }
-    } else if (!previewCommitted) { this.inputClient?.insertText(finalText); }
+    } else if (!previewCommitted) {
+      if (this.hostSlow) {
+        const client = this.inputClient;
+        if (client !== undefined) {
+          this.enqueueHostAsync<boolean>('insertText', () => client.insertText(finalText));
+        }
+      } else {
+        this.inputClient?.insertText(finalText);
+      }
+    }
     if (!this.suppressInsertLog) {
       InputLog.recordInsert(finalText,
         `${previewCommitted ? 'preview' : 'direct'}${opts?.raw === true ? ' raw' : ''}`);

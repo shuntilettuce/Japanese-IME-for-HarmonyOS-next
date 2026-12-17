@@ -91,6 +91,10 @@
     {
       "name": "vibrate_permission_reason",
       "value": "キーを押したときに端末を短く振動させるため"
+    },
+    {
+      "name": "microphone_permission_reason",
+      "value": "声の入力で、話した声をこの端末の中で文字にするため"
     }
   ]
 }

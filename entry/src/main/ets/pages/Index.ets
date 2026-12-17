@@ -119,7 +119,7 @@ struct Index {
   // prompt for it, so this app's own screen is the only place to ask.
   // Safe to call unconditionally: it resolves immediately if already granted.
   private requestClipboardPermission(): void {
-    const permissions: Array<Permissions> = ['ohos.permission.READ_PASTEBOARD'];
+    const permissions: Array<Permissions> = ['ohos.permission.READ_PASTEBOARD', 'ohos.permission.MICROPHONE'];   // マイクは声の入力 (12/17)
     abilityAccessCtrl.createAtManager()
       .requestPermissionsFromUser(getContext(this) as common.UIAbilityContext, permissions)
       .then((result: PermissionRequestResult) => {
