@@ -1912,8 +1912,12 @@ int main(int argc, char** argv) {
         ReleaseInfo w = latest_release(json, "windows-v", "shunti-IME-windows-", ".zip");
         expect("release: windows version", from_utf8(w.version), u"0.7.3");
         expect("release: bullets (headings only, until next section)", join(w.changes), u"[書き方][修正]");
+        std::string sha;
+        for (int i = 0; i < 32; i++) sha += "ab";
+        expect("release: sha256 of the matching asset", from_utf8(w.asset_sha256), from_utf8(sha));
         ReleaseInfo l = latest_release(json, "linux-v", "fcitx5-shunti_", ".deb");
         expect("release: hidden list wins", join(l.changes), u"[小数]");
+        expect("release: no digest", from_utf8(l.asset_sha256), u"");
         expect("release: older", version_older("0.7.2", "0.7.3") && !version_older("0.7.10", "0.7.9") ? u"ok" : u"ng", u"ok");
     }
 

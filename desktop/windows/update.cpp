@@ -4,6 +4,7 @@
 #include "../core/text.h"
 
 #include <windows.h>
+#include <bcrypt.h>
 #include <winhttp.h>
 #include <shellapi.h>
 
@@ -12,6 +13,7 @@
 #include <vector>
 
 #pragma comment(lib, "winhttp.lib")
+#pragma comment(lib, "bcrypt.lib")
 
 namespace shunti::update {
 namespace {
@@ -49,15 +51,18 @@ bool http_get(const std::wstring& url, std::string& body, std::wstring& err) {
             DWORD code = 0, sz = sizeof code;
             WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &code, &sz, WINHTTP_NO_HEADER_INDEX);
             if (code == 200) {
-                for (;;) {
+                ok = true;
+                for (;;) {   // 途中で切れたのを終わりと取り違えない
                     DWORD avail = 0;
-                    if (!WinHttpQueryDataAvailable(r, &avail) || avail == 0) break;
+                    if (!WinHttpQueryDataAvailable(r, &avail)) { ok = false; break; }
+                    if (avail == 0) break;
                     std::string buf(avail, '\0');
                     DWORD got = 0;
-                    if (!WinHttpReadData(r, buf.data(), avail, &got) || got == 0) break;
+                    if (!WinHttpReadData(r, buf.data(), avail, &got)) { ok = false; break; }
+                    if (got == 0) break;
                     body.append(buf.data(), got);
                 }
-                ok = true;
+                if (!ok) err = T(309);
             } else {
                 err = T(150) + std::to_wstring(code) + T(151);
             }
@@ -71,6 +76,28 @@ bool http_get(const std::wstring& url, std::string& body, std::wstring& err) {
     if (c) WinHttpCloseHandle(c);
     WinHttpCloseHandle(s);
     return ok;
+}
+
+// SHA-256 を 16 進の小文字で返す (失敗は空)
+std::string sha256(const std::string& data) {
+    BCRYPT_ALG_HANDLE a = nullptr;
+    BCRYPT_HASH_HANDLE h = nullptr;
+    UCHAR out[32];
+    bool ok = BCryptOpenAlgorithmProvider(&a, BCRYPT_SHA256_ALGORITHM, nullptr, 0) >= 0 && BCryptCreateHash(a, &h, nullptr, 0, nullptr, 0, 0) >= 0;
+    ok = ok && BCryptHashData(h, reinterpret_cast<PUCHAR>(const_cast<char*>(data.data())), ULONG(data.size()), 0) >= 0 &&
+         BCryptFinishHash(h, out, sizeof out, 0) >= 0;
+    if (h) BCryptDestroyHash(h);
+    if (a) BCryptCloseAlgorithmProvider(a, 0);
+    std::string s;
+    if (ok) for (UCHAR b : out) { s += "0123456789abcdef"[b >> 4]; s += "0123456789abcdef"[b & 15]; }
+    return s;
+}
+
+// ダウンロードした zip が GitHub の値と同じか。値が無いときも入れない (確かめずに管理者の権限で動かさない)
+bool verify(const std::string& zip, const std::string& want, std::wstring& err) {
+    if (want.empty()) { err = T(310); return false; }
+    if (sha256(zip) != want) { err = T(311); return false; }
+    return true;
 }
 
 }  // namespace
@@ -88,6 +115,7 @@ Latest find_latest() {
     if (r.version.empty()) { best.error = T(153); return best; }
     best.version = widen(r.version);
     best.zip_url = widen(r.asset_url);
+    best.zip_sha256 = r.asset_sha256;
     best.page_url = widen(r.page_url);
     for (auto& c : r.changes) best.changes.push_back(widen(c));
     return best;
@@ -96,6 +124,7 @@ Latest find_latest() {
 bool download_and_install(const Latest& l, std::wstring& err) {
     std::string zip;
     if (!http_get(l.zip_url, zip, err)) return false;
+    if (!verify(zip, l.zip_sha256, err)) return false;
     wchar_t tmp[MAX_PATH];
     GetTempPathW(MAX_PATH, tmp);
     const std::filesystem::path dir = std::filesystem::path(tmp) / (L"shunti-IME-update-" + l.version);
