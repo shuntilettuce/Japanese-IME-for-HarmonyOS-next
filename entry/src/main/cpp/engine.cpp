@@ -39,8 +39,9 @@
 
 // x86 (PC) では、AVX2 + FMA が使える CPU のときだけ速い版の計算 (engine_simd.h) を使う (起動時に CPU を見て選ぶ)。
 // ビルドは古い命令のまま (どの x86 の CPU でも動く)。ARM (スマホ) は今までどおり (コンパイラが NEON にする)
+// Windows の ARM64 には AVX2 が無いので、scalar の経路 (KKC_X86 = 0) にする
 #include <cstdlib>
-#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#if (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)) && !defined(_M_ARM64) && !defined(_M_ARM64EC)
 #define KKC_X86 1
 #if defined(_MSC_VER) && !defined(__clang__)
 #include <intrin.h>
