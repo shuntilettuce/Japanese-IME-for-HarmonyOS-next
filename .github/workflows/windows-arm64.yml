@@ -1,0 +1,25 @@
+name: Windows ARM64 core test
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/windows
+    paths:
+      - 'desktop/**'
+      - 'entry/src/main/cpp/**'
+
+jobs:
+  core-test:
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run core test (ARM64)
+        shell: cmd
+        run: |
+          call desktop\tests\build_test.bat arm64 > core_test_arm64.log 2>&1
+          set RC=%ERRORLEVEL%
+          chcp 65001 >nul
+          type core_test_arm64.log
+          if not "%RC%"=="0" exit /b %RC%
+          findstr /C:"all ok" core_test_arm64.log >nul || exit /b 1

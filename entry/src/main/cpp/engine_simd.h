@@ -5,6 +5,8 @@
 // ここでは組み込み命令 (intrinsics) だけを使い、関数はすべて static にする。
 // どれも engine.cpp の普通の版と同じ計算 (足す順と FMA の丸めの違いで最後の桁が違うことはある)。
 #pragma once
+// Windows の ARM64 では AVX2 を持たないので、このファイルは使わない (engine.cpp は scalar の経路を通る)
+#if (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)) && !defined(_M_ARM64) && !defined(_M_ARM64EC)
 #include <immintrin.h>
 #include <stddef.h>
 
@@ -242,3 +244,4 @@ static KKC_AVX2_FN void kkc_simd_attend(const float* qkv, int T, int d, int dh, 
         }
     }
 }
+#endif

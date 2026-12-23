@@ -745,7 +745,12 @@ void reregister_icon() {
     wchar_t exe[MAX_PATH], sys[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     GetSystemDirectoryW(sys, MAX_PATH);
-    std::wstring args = L"/s \"" + (fs::path(exe).parent_path() / L"shunti_ime_x64.dll").wstring() + L"\"";
+    // ARM64 では ARM64X の shunti_ime_arm64.dll を登録し直す (x64 版を登録すると x64 アプリ用の CLSID が上書きされる)
+    std::wstring dll = L"shunti_ime_x64.dll";
+    SYSTEM_INFO si{};
+    GetNativeSystemInfo(&si);
+    if (si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64) dll = L"shunti_ime_arm64.dll";
+    std::wstring args = L"/s \"" + (fs::path(exe).parent_path() / dll).wstring() + L"\"";
     std::wstring reg = std::wstring(sys) + L"\\regsvr32.exe";
     if (reinterpret_cast<INT_PTR>(ShellExecuteW(g_adv, L"runas", reg.c_str(), args.c_str(), nullptr, SW_HIDE)) > 32)
         MessageBoxW(g_adv, T(128),

@@ -1,7 +1,7 @@
 // MSVC (Windows) 用: engine_simd.h の AVX2 版の計算を /arch:AVX2 でビルドして、engine.cpp から呼べるようにする。
 // GCC / Clang (Linux・Android・HarmonyOS) ではこのファイルは要らない (engine.cpp が engine_simd.h を直接読む)。
 //   cl /c /O2 /arch:AVX2 engine_avx2.cpp
-#if defined(_MSC_VER) && !defined(__clang__) && (defined(_M_X64) || defined(_M_IX86))
+#if defined(_MSC_VER) && !defined(__clang__) && (defined(_M_X64) || defined(_M_IX86)) && !defined(_M_ARM64) && !defined(_M_ARM64EC)
 #include "engine_simd.h"
 
 extern "C" void kkc_avx2_lin(const float* X, int T, int in, const float* WT, int ldw, const float* B, float* Y, int ldy, int o0, int o1) {
