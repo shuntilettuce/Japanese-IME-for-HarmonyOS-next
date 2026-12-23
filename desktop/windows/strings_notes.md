@@ -209,3 +209,4 @@ desktop/windows の画面に出る日本語の文言。番号は strings.json �
 | 308 | かな・英数の切り替えをカーソルの下に表示する | settings_app.cpp (切り替えた時に「あ」「A」を 0.8 秒。既定はオン。12/10) |
 | 305〜307 | 声の入力の学習 (β)・声の学習をリセット・確認 | settings_app.cpp (12/09。学習は既定オフ、voice_learn.tsv を消す) |
 | 309〜311 | 通信が途中で切れました・SHA-256 が無い・中身が違う | update.cpp (更新の zip を入れる前に、GitHub の Release の SHA-256 と比べる。12/22) |
+| 312 | 読みを推し量って覚える | settings_app.cpp (学習の欄。既定はオン。12/24) |

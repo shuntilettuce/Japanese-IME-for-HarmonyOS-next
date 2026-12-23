@@ -24,6 +24,8 @@ namespace win {
 namespace {
 constexpr wchar_t CLASS_NAME[] = L"ShuntiImeCandidates";
 constexpr wchar_t TREE_CLASS_NAME[] = L"ShuntiImeCandidateTree";
+constexpr UINT_PTR TIMER_NOTICE = 2;
+constexpr UINT NOTICE_MS = 4000;
 
 struct Colors { COLORREF bg, border, text, sub, sel_bg, sel_text, accent; };
 // Android 版・HarmonyOS 版の色 (LIGHT_THEME・DARK_THEME) に合わせる
@@ -194,6 +196,23 @@ LRESULT CALLBACK CandWindow::proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;   // 触っても入力欄からフォーカスを奪わない
+        case WM_TIMER:
+            if (w == TIMER_NOTICE && self) {
+                KillTimer(h, TIMER_NOTICE);
+                self->notice_.clear();
+                self->notice_until_ = 0;
+                self->layout();
+                if (self->cands_.empty() && self->sugg_.empty() && self->tree_.empty()) {
+                    ShowWindow(h, SW_HIDE);
+                } else {
+                    RECT rc = {};
+                    GetWindowRect(h, &rc);
+                    SetWindowPos(h, HWND_TOPMOST, rc.left, rc.top, self->width_, self->height_, SWP_NOACTIVATE | SWP_NOZORDER);
+                    InvalidateRect(h, nullptr, FALSE);
+                }
+                return 0;
+            }
+            break;
         case WM_PAINT: {
             PerfScope perf("paint");
             PAINTSTRUCT ps;
@@ -227,9 +246,20 @@ LRESULT CALLBACK CandWindow::proc(HWND h, UINT m, WPARAM w, LPARAM l) {
 }
 
 void CandWindow::show(const std::vector<u16>& cands, int sel, const RECT& anchor, HWND owner, const std::vector<u16>& sugg,
-                      int sugg_sel, const std::vector<u16>& notes) {
+                      int sugg_sel, const std::vector<u16>& notes, const std::vector<bool>& inferred, const u16& notice) {
     notes_ = notes;
-    if (cands.empty() && sugg.empty() && tree_.empty()) { hide(); return; }
+    inferred_ = inferred;
+    const ULONGLONG now = GetTickCount64();
+    if (!notice.empty()) {
+        if (notice != notice_ || notice_until_ <= now) {
+            notice_ = notice;
+            notice_until_ = now + NOTICE_MS;
+        }
+    } else if (notice_.empty() || now >= notice_until_) {
+        notice_.clear();
+        notice_until_ = 0;
+    }
+    if (cands.empty() && sugg.empty() && tree_.empty() && notice_.empty()) { hide(); return; }
     sugg_sel_ = sugg_sel;
     sugg_ = sugg;
     if (!register_class()) return;
@@ -286,6 +316,10 @@ void CandWindow::show(const std::vector<u16>& cands, int sel, const RECT& anchor
         return;
     }
     if (thwnd_) ShowWindow(thwnd_, SW_HIDE);
+    if (!notice_.empty()) {
+        const ULONGLONG now = GetTickCount64();
+        if (now < notice_until_) SetTimer(hwnd_, TIMER_NOTICE, UINT(notice_until_ - now), nullptr);
+    }
     SetWindowPos(hwnd_, HWND_TOPMOST, x, y, width_, height_, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -339,17 +373,27 @@ void CandWindow::layout() {
             SelectObject(dc, font_);
             nw = ns.cx + MulDiv(12, int(dpi_), 96);
         }
-        text_w = std::max(text_w, int(sz.cx) + nw);
+        const int mw = size_t(i) < inferred_.size() && inferred_[size_t(i)] ? MulDiv(11, int(dpi_), 96) : 0;
+        text_w = std::max(text_w, int(sz.cx) + nw + mw);
     }
     text_w = std::min(text_w, MulDiv(640, int(dpi_), 96));
     SelectObject(dc, small_);
     GetTextMetricsW(dc, &tm);
     footer_h_ = sugg_.empty() ? tm.tmHeight + MulDiv(6, int(dpi_), 96) : pill_h + MulDiv(2, int(dpi_), 96);
+    notice_h_ = 0;
+    if (!notice_.empty()) {
+        SIZE nz;
+        GetTextExtentPoint32W(dc, W(notice_), int(notice_.size()), &nz);
+        TEXTMETRICW nm;
+        GetTextMetricsW(dc, &nm);
+        notice_h_ = nm.tmHeight + MulDiv(10, int(dpi_), 96);
+        text_w = std::max(text_w, std::min<int>(int(nz.cx), MulDiv(720, int(dpi_), 96)));
+    }
     SelectObject(dc, old);
     ReleaseDC(hwnd_, dc);
     width_ = pad_ + num_w_ + text_w + pad_ * 2;
     if (cands_.empty() && sugg_.empty()) footer_h_ = 0;
-    height_ = cands_.empty() ? footer_h_ : pad_ / 2 + row_h_ * (end - start) + footer_h_;
+    height_ = (cands_.empty() ? 0 : pad_ / 2 + row_h_ * (end - start)) + footer_h_ + notice_h_;
     // 候補の木の帯を上に。候補の一覧は選んでいる文節の札の下にずらす
     tree_w_ = tree_h_ = list_x_ = 0;
     tseps_.clear();
@@ -884,6 +928,21 @@ void CandWindow::paint(HDC wdc) {
     DeleteObject(border);
     SetBkMode(dc, TRANSPARENT);
 
+    if (cands_.empty() && sugg_.empty()) {   // 候補が無いときは知らせだけの小さな窓
+        if (!notice_.empty()) {
+            HGDIOBJ of = SelectObject(dc, small_);
+            SetTextColor(dc, c.text);
+            RECT nr = {pad_, 0, width_ - pad_, height_};
+            DrawTextW(dc, W(notice_), int(notice_.size()), &nr, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+            SelectObject(dc, of);
+        }
+        BitBlt(wdc, 0, 0, width_, height_, dc, 0, 0, SRCCOPY);
+        SelectObject(dc, oldb);
+        DeleteObject(bmp);
+        DeleteDC(dc);
+        return;
+    }
+
     // 候補の一覧は (list_x_, tree_h_) から。一覧の描き方は木が無いときと同じ (幅と高さを一覧のものにして描く)
     const int full_w = width_, full_h = height_;
     width_ = lw_;
@@ -913,6 +972,19 @@ void CandWindow::paint(HDC wdc) {
         SetTextColor(dc, selected ? c.accent : c.sub);
         DrawTextW(dc, num, 1, &nr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
         RECT tr = {pad_ + num_w_, top, width_ - pad_, top + row_h_};
+        if (size_t(i) < inferred_.size() && inferred_[size_t(i)]) {   // 推し量って覚えた候補の小さな点 (絵文字は使わない)
+            const int d = MulDiv(6, int(dpi_), 96);
+            const int cx = tr.left + MulDiv(4, int(dpi_), 96);
+            const int cy = top + row_h_ / 2;
+            HBRUSH db = CreateSolidBrush(c.accent);
+            HGDIOBJ ob2 = SelectObject(dc, db);
+            HGDIOBJ op2 = SelectObject(dc, GetStockObject(NULL_PEN));
+            Ellipse(dc, cx, cy - d / 2, cx + d, cy + d / 2);
+            SelectObject(dc, ob2);
+            SelectObject(dc, op2);
+            DeleteObject(db);
+            tr.left += MulDiv(11, int(dpi_), 96);
+        }
         u16 s = cands_[size_t(i)];
         SetTextColor(dc, selected ? c.sel_text : c.text);
         draw_text(dc, W(s), int(s.size()), tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
@@ -926,7 +998,7 @@ void CandWindow::paint(HDC wdc) {
         }
     }
     SelectObject(dc, small_);
-    const int fy = height_ - footer_h_;
+    const int fy = height_ - notice_h_ - footer_h_;
     if (!sugg_.empty()) {   // 提案 (青い字の札) を下の行の左に
         const std::wstring label = sugg_label();
         RECT lr = {pad_, fy, width_ - pad_, height_};
@@ -963,6 +1035,11 @@ void CandWindow::paint(HDC wdc) {
     RECT fr = {pad_, fy, width_ - pad_, height_ - MulDiv(3, int(dpi_), 96)};
     SetTextColor(dc, c.sub);
     DrawTextW(dc, foot.c_str(), int(foot.size()), &fr, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+    if (!notice_.empty()) {
+        RECT nr = {pad_, height_ - notice_h_, width_ - pad_, height_};
+        SetTextColor(dc, c.sub);
+        DrawTextW(dc, W(notice_), int(notice_.size()), &nr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
+    }
     SelectObject(dc, oldf);
     SetViewportOrgEx(dc, org.x, org.y, nullptr);
     width_ = full_w;

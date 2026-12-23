@@ -273,6 +273,7 @@ void ShuntiState::apply() {
         for (size_t i = 0; i < v.cands.size(); i++) {
             std::string t = to_utf8(v.cands[i]);
             if (i < v.cand_notes.size() && !v.cand_notes[i].empty()) t += "  " + to_utf8(v.cand_notes[i]);
+            if (i < v.cand_inferred.size() && v.cand_inferred[i]) t += "  (推測)";
             list->append<Candidate>(engine_, int(i), t);
         }
         if (v.cand_sel >= 0 && v.cand_sel < int(v.cands.size())) {
@@ -280,6 +281,16 @@ void ShuntiState::apply() {
             list->setGlobalCursorIndex(v.cand_sel);
         }
         panel.setCandidateList(std::move(list));
+    }
+    // 読みを推し量って覚えたときの知らせ (更新の確認と同じ notify-send。裏のスレッドで、打鍵を待たせない)
+    if (v.notice_id != 0 && v.notice_id != last_notice_id_) {
+        last_notice_id_ = v.notice_id;
+        const std::string msg = to_utf8(v.notice);
+        std::thread([msg] {
+            const char* argv[] = {"notify-send", "-a", "shunti IME", "-i", "shunti-ime", "shunti IME", msg.c_str(), nullptr};
+            pid_t pid;
+            if (posix_spawnp(&pid, "notify-send", nullptr, nullptr, const_cast<char* const*>(argv), environ) == 0) waitpid(pid, nullptr, 0);
+        }).detach();
     }
     ic_->updatePreedit();
     ic_->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
@@ -330,6 +341,7 @@ void ShuntiEngine::applyConfig(Composer& c) const {
     c.options.digits_fullwidth = *config_.digitsFullwidth;
     c.options.punct = *config_.punct;
     c.options.punct_commit = *config_.punctCommit;
+    c.options.infer_readings = *config_.inferReadings;
     // AI学習 (既定オフ)。変わらなければ何もしない
     if (core_) core_->conv.set_ai_learn(*config_.aiLearn ? user_dir() / "ai_learn.bin" : fs::path());
 }

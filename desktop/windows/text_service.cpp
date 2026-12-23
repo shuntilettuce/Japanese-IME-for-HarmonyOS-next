@@ -519,6 +519,7 @@ void TextService::apply_settings() {
         composer_->options.live = s.live;
         composer_->options.live_commit = s.live_commit;
         composer_->options.live_display = s.live_display;
+        composer_->options.infer_readings = s.infer_readings;
         composer_->options.live_wait = s.live_wait;
         composer_->options.cand_tree = s.cand_tree;
         composer_->options.rephrase = s.rephrase;
@@ -1379,6 +1380,16 @@ void TextService::update_strip(TfEditCookie ec, ITfContext* ctx, const View& v) 
 }
 
 void TextService::update_candidates(TfEditCookie ec, ITfContext* ctx, const View& v) {
+    if (v.notice_id != 0 && v.notice_id != last_notice_id_) {
+        last_notice_id_ = v.notice_id;
+        notice_text_ = v.notice;
+        notice_until_ = GetTickCount64() + 4000;
+    }
+    if (!notice_text_.empty() && GetTickCount64() >= notice_until_) {
+        notice_text_.clear();
+        notice_until_ = 0;
+    }
+    const u16 notice = notice_text_;
     // 確定した後の文の流れの続き (お疲れ様です -> 。 -> 本日の進捗報告です。): カーソルの所に小さく。Tab かクリックで入れる
     if (!comp_) strip_.hide();
     if (!comp_ && !v.post.empty()) {
@@ -1399,12 +1410,33 @@ void TextService::update_candidates(TfEditCookie ec, ITfContext* ctx, const View
         post_ctx_ = ctx;
         cand_.label = T(130);
         cand_.set_tree({}, -1, -1);
-        cand_.show({}, -1, rc, hwnd, v.post, -1);
+        cand_.show({}, -1, rc, hwnd, v.post, -1, {}, {}, notice);
         return;
     }
     cand_.label.clear();
     update_strip(ec, ctx, v);
-    if (!comp_ || ((!v.cand_open || v.cands.empty()) && v.sugg.empty() && v.tree.empty())) { cand_.hide(); return; }
+    const bool has_cand = comp_ && ((v.cand_open && !v.cands.empty()) || !v.sugg.empty() || !v.tree.empty());
+    if (!has_cand && notice.empty()) { cand_.hide(); return; }
+    if (!comp_) {   // 候補の窓が無いときは、カーソルのすぐ下に知らせだけの小さな窓を出す
+        ComPtr<ITfContextView> view;
+        RECT rc = {};
+        BOOL clipped = FALSE;
+        HWND hwnd = nullptr;
+        TF_SELECTION sel = {};
+        ULONG n = 0;
+        bool ok = SUCCEEDED(ctx->GetActiveView(&view)) && SUCCEEDED(ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &n)) && n == 1;
+        if (ok) {
+            ok = view->GetTextExt(ec, sel.range, &rc, &clipped) == S_OK && (rc.right > rc.left || rc.bottom > rc.top);
+            view->GetWnd(&hwnd);
+            sel.range->Release();
+        }
+        if (!hwnd) hwnd = GetFocus();
+        place_fallback(ok, rc, hwnd);
+        cand_.label.clear();
+        cand_.set_tree({}, -1, -1);
+        cand_.show({}, -1, rc, hwnd, {}, -1, {}, {}, notice);
+        return;
+    }
     // 候補の木があるときは、木の頭を入力中の文字の頭にそろえる (窓を文字の頭の下に出す)
     const int at = v.tree.empty() ? v.anchor : 0;
     ComPtr<ITfContextView> view;
@@ -1435,7 +1467,7 @@ void TextService::update_candidates(TfEditCookie ec, ITfContext* ctx, const View
     place_fallback(ok, rc, hwnd);
     cand_.set_tree(v.tree, v.tree_rs, v.tree_re, v.cand_short, v.cand_scores, v.cand_fork);
     cand_.avoid = strip_.shown_rect();
-    cand_.show(v.cand_open ? v.cands : std::vector<u16>{}, v.cand_sel, rc, hwnd, v.sugg, v.sugg_sel, v.cand_notes);
+    cand_.show(v.cand_open ? v.cands : std::vector<u16>{}, v.cand_sel, rc, hwnd, v.sugg, v.sugg_sel, v.cand_notes, v.cand_inferred, notice);
     // 候補の窓が打ったかなの帯を隠すなら、帯を窓の外 (窓が上なら窓のさらに上、下なら窓の下) へ動かす (12/10)
     const RECT cw = cand_.shown_rect(), sw = strip_.shown_rect();
     RECT both;

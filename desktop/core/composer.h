@@ -15,6 +15,7 @@
 #pragma once
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <string>
@@ -59,7 +60,10 @@ struct View {
     bool cand_open = false;
     std::vector<u16> cands;
     std::vector<u16> cand_notes;  // 候補ごとに右に薄く添える種類 (もしかして・絵文字・日付 …。空なら無し)
+    std::vector<bool> cand_inferred;   // 候補ごとに、推し量った読みで覚えた表記か (小さな点で示す)
     int cand_sel = -1;            // 選んでいる候補 (-1 = まだ選んでいない。打っている間の候補)
+    u16 notice;                   // 推し量って覚えたときの短い知らせ (候補の窓の下か、カーソルの近くに出す)
+    uint32_t notice_id = 0;       // 知らせが新しくなったときだけ出すための番号
     // 提案 (打っている間だけ。候補の窓の上の行に出す)。sugg = 見せる形、sugg_text = 確定する文 (固定した前の方込み)
     std::vector<u16> sugg, sugg_text;
     std::vector<int> sugg_kinds;
@@ -115,6 +119,7 @@ struct ComposerOptions {
     bool rephrase = true;          // 言い換え: 変換中の文節の候補の最後に、自立語を類義語に替えたものを足す (2026-11-28)
     bool proofread = true;         // 校正: 打っている間の候補に、二重敬語・慣用句の誤り・重言を直した文を足す (2026-11-28)
     size_t rctx_max = 80;          // 後ろの文脈 (固定した前の方を直すときの、後で打った文) の字数
+    bool infer_readings = true;    // 読みを推し量って覚える (消した読み・消した文の続きから推し量る)
 };
 
 class Composer {
@@ -270,6 +275,10 @@ private:
     void unknown_save();
     void unknown_end_run();
     void unknown_abandon_run();
+    void unknown_sync();
+    void unknown_note_commit();
+    void unknown_note_abandoned();
+    void unknown_note_deleted_tail();
     bool unknown_known(const u16& reading, const u16& surface);
     size_t froze_r_ = 0, froze_s_ = 0;   // 直前の live_commit で固定した読みの長さ・1 位の表記の長さ
     bool tail_after_freeze(Conversion& c) const;   // 固定した後の残りを、固定前の変換の後ろから作る (変換し直さない)
@@ -361,6 +370,8 @@ private:
     uint64_t learn_version_ = 0;     // 変換の網に入れた学習の版 (sync_user_dict)
     StyleLog* style_ = nullptr;      // M5: 書き方の記録 (無ければ数えない)
     std::string app_;                // 入力しているアプリ (書き方の記録をアプリごとに分ける)
+    u16 notice_;                     // 推し量って覚えたときの知らせの文言 (View に写す)
+    uint32_t notice_id_ = 0;
     uint64_t marks_learn_ = 0, marks_style_ = 0;   // 変換に渡した印の元の版
     std::string marks_app_;
     bool marks_on_ = false;

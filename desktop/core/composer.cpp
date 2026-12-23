@@ -2,6 +2,7 @@
 #include "typo_alts.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <ctime>
@@ -192,6 +193,12 @@ Composer::Composer(Converter* conv, Learning* learning, UserDict* dict, std::fil
     unknown_.on_known_assembly = [this](const u16& r, const u16& s) {
         if (learning_ && !quiet()) learning_->record(r, s, 2, u16(), -1);
     };
+    unknown_.on_inferred = [this](const u16& r, const u16& s) {
+        if (quiet()) return;
+        static std::atomic<uint32_t> next_id{0};
+        notice_ = inferred_notice(s, r);
+        notice_id_ = ++next_id;
+    };
 }
 
 bool Composer::unknown_known(const u16& reading, const u16& surface) {
@@ -204,13 +211,19 @@ bool Composer::unknown_eligible(const u16& reading, const u16& surface) const {
     return !quiet() && unknown_.enabled() && !reading.empty() && !surface.empty();
 }
 
+void Composer::unknown_sync() {
+    if (unknown_.enabled()) unknown_.infer = options.infer_readings;
+}
+
 void Composer::unknown_observe_segment(const u16& reading, const u16& surface) {
+    unknown_sync();
     if (unknown_.is_quasi(reading, surface)) unknown_.confirm_quasi(reading, surface);
     unknown_.observe(reading, surface, [this](const u16& r, const u16& s) { return unknown_known(r, s); });
 }
 
 void Composer::unknown_observe_frozen() {
     if (quiet() || !unknown_.enabled()) return;
+    unknown_sync();
     for (const auto& f : frozen_) unknown_observe_segment(f.reading, f.surface);
 }
 
@@ -225,12 +238,37 @@ void Composer::unknown_save() {
 
 void Composer::unknown_end_run() {
     if (!unknown_.enabled()) return;
+    unknown_sync();
     unknown_.end_run([this](const u16& r, const u16& s) { return unknown_known(r, s); });
     unknown_save();
 }
 
 void Composer::unknown_abandon_run() {
     if (unknown_.enabled()) unknown_.abandon_run();
+}
+
+void Composer::unknown_note_commit() {
+    if (!unknown_.enabled()) return;
+    unknown_sync();
+    unknown_.note_commit();
+}
+
+// 読みを消し切って確定せずに戻った: 消した読みを一度だけ覚える。
+void Composer::unknown_note_abandoned() {
+    if (!unknown_.enabled() || quiet() || composing_watermark_.empty()) return;
+    unknown_sync();
+    unknown_.note_abandoned_reading(composing_watermark_);
+}
+
+// 固定した前の分 (確定した所) を残して、残りの読みを消し切った: 残りの読みを覚える。
+void Composer::unknown_note_deleted_tail() {
+    if (!unknown_.enabled() || quiet() || frozen_.empty()) return;
+    unknown_sync();
+    if (!unknown_.infer) return;
+    const u16 prefix = frozen_reading();
+    if (prefix.empty() || composing_watermark_.size() <= prefix.size()) return;
+    if (composing_watermark_.compare(0, prefix.size(), prefix) != 0) return;
+    unknown_.note_deleted_tail(composing_watermark_.substr(prefix.size()));
 }
 
 
@@ -525,7 +563,8 @@ bool Composer::press_input(const KeyEvent& ev) {
             log({"clear", frozen_reading() + kana_ + romaji_.pending(), u16(), ctx_});
             if (!cancel_reconvert()) to_idle();
             return true;
-        case Key::Backspace:
+        case Key::Backspace: {
+            const bool had_kana = !kana_.empty();
             heat_quiet_ = 4;   // 打ち間違いを消して打ち直す間は熱を足さない (12/15 ユーザー「タイポして打ち直すと超加熱される」)
             if (romaji_.pending().empty() && caret_ == 0) unfreeze_last();   // 固定した所を消す: 最後の文節を読みに戻す
             // 最後に打ったキーを取り消す: 打ったキー (raw_) から 1 キー抜いて、ローマ字を打ち直した形にする。キーの並びを使い続けられる
@@ -543,18 +582,25 @@ bool Composer::press_input(const KeyEvent& ev) {
                 raw_valid_ = false;
             }
             if (kana_.empty() && romaji_.pending().empty() && frozen_.empty()) {
-                if (unknown_.enabled() && !composing_watermark_.empty()) unknown_.note_abandoned_reading(composing_watermark_);
+                unknown_note_abandoned();
                 to_idle();
+            } else if (kana_.empty() && romaji_.pending().empty() && !frozen_.empty() && had_kana) {
+                unknown_note_deleted_tail();
             }
             return true;
-        case Key::Delete:
+        }
+        case Key::Delete: {
+            const bool had_kana = !kana_.empty();
             flush_romaji();
             if (caret_ < kana_.size()) { kana_.erase(caret_, 1); raw_valid_ = false; }
             if (kana_.empty() && frozen_.empty()) {
-                if (unknown_.enabled() && !composing_watermark_.empty()) unknown_.note_abandoned_reading(composing_watermark_);
+                unknown_note_abandoned();
                 to_idle();
+            } else if (kana_.empty() && !frozen_.empty() && had_kana) {
+                unknown_note_deleted_tail();
             }
             return true;
+        }
         case Key::Left:
         case Key::Right:
             // 空白キーで変換しない (space_literal) ときは、矢印キーで文節に分ける変換に入る (ユーザー 2026-10-23「変換変更は矢印キーで起動
@@ -916,7 +962,7 @@ static u16 frozen_prefix_reading(const std::vector<Word>& ws) {
 // 字を打っている間は変換を待つ。消す・動かすなどのキーでは、今までどおりその場で変換する
 void Composer::after_input(bool typed) {
     live_pending_ = typed && options.live_wait && options.live_display;
-    if (state_ == State::Input && !kana_.empty()) composing_watermark_ = frozen_reading() + kana_;
+    if (state_ == State::Input && typed && !kana_.empty()) composing_watermark_ = frozen_reading() + kana_;
     if (!live_pending_) update_live();
 }
 
@@ -2151,6 +2197,7 @@ static u16 settle_spaces(u16 s) {
 
 void Composer::commit_text(const u16& t0) {
     const u16 t = options.space_literal ? settle_spaces(t0) : t0;
+    if (!t0.empty()) unknown_note_commit();
     commit_ += t;
     if (!t.empty() && !kana_.empty() && t != kana_) last_commit_ = {t, frozen_reading() + kana_};
     else last_commit_ = {};
@@ -2433,6 +2480,8 @@ bool Composer::live_stale() const {
 
 void Composer::rebuild_view() {
     View v;
+    v.notice = notice_;
+    v.notice_id = notice_id_;
     if (state_ == State::Idle) v.post = post_;
     if (state_ == State::Input) {
         const u16& p = romaji_.pending();
@@ -2494,6 +2543,7 @@ void Composer::rebuild_view() {
             v.cand_open = true;
             v.cands = live_cands_;
             for (auto& x : v.cands) v.cand_notes.push_back(sugg_note(x));
+            v.cand_inferred = unknown_.enabled() ? unknown_.inferred_flags(kana_, v.cands) : std::vector<bool>(v.cands.size(), false);
             v.cand_sel = -1;
         }
     } else if (state_ == State::Convert) {
@@ -2510,6 +2560,7 @@ void Composer::rebuild_view() {
             const Seg& fs = segs_[focus_];
             if (segs_.size() == 1 || !fs.rephr.empty())
                 for (auto& x : v.cands) v.cand_notes.push_back(contains(fs.rephr, x) ? u16(u"言い換え") : segs_.size() == 1 ? sugg_note(x) : u16());
+            v.cand_inferred = unknown_.enabled() ? unknown_.inferred_flags(fs.reading, v.cands) : std::vector<bool>(v.cands.size(), false);
             v.cand_sel = segs_[focus_].sel;
             v.cand_short = segs_[focus_].tree_k;
             v.cand_scores = segs_[focus_].scores;

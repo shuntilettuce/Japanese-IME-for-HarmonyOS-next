@@ -12,7 +12,7 @@ namespace win {
 namespace host {
 
 // やりとりの形を変えたら上げる (古い常駐プロセスと混ざらないように、パイプの名前にも入る)
-constexpr int PROTO = 1;
+constexpr int PROTO = 2;
 
 enum Op : uint8_t {
     Hello = 1,         // アプリの名前 → 組み立てを 1 つ作る
@@ -43,7 +43,7 @@ inline std::wstring pipe_name() {
     ProcessIdToSessionId(GetCurrentProcessId(), &sid);
     return L"\\\\.\\pipe\\shunti-ime-host-v" + std::to_wstring(PROTO) + L"-" + std::to_wstring(sid);
 }
-inline const wchar_t* host_mutex() { return L"Local\\shunti-ime-host-v1"; }
+inline const wchar_t* host_mutex() { return L"Local\\shunti-ime-host-v2"; }
 
 }  // namespace host
 }  // namespace win

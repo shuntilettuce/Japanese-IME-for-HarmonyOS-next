@@ -2074,6 +2074,133 @@ int main(int argc, char** argv) {
             expect("unknown: abandoned match confirmed", confirms.size() == 3 && confirms[2] ? u"yes" : u"no", u"yes");
             expect("unknown: abandoned cleared after match", l.abandoned_reading().empty() ? u"yes" : u"no", u"yes");
         }
+
+        {
+            // 読みを推し量って覚える (A): 消した読みと組み立てた読みが同じ
+            UnknownWordLearner l;
+            std::vector<u16> inferred;
+            l.on_inferred = [&](const u16& r, const u16& s) { inferred.push_back(r + u"|" + s); };
+            l.note_abandoned_reading(u"おとまちうな");
+            l.observe(u"おと", u"音", unknown);
+            l.observe(u"まち", u"街", unknown);
+            l.observe(u"うな", u"ウナ", unknown);
+            l.end_run(unknown);
+            expect("inferred: A exact count", l.count(u"おとまちうな", u"音街ウナ") == 2 ? u"2" : u"?", u"2");
+            expect("inferred: A exact flag", l.is_inferred(u"おとまちうな", u"音街ウナ") ? u"yes" : u"no", u"yes");
+            expect("inferred: A exact notified", inferred.size() == 1 && inferred[0] == u"おとまちうな|音街ウナ" ? u"yes" : u"no", u"yes");
+            expect("inferred: notice text", inferred_notice(u"音街ウナ", u"おとまちうな"),
+                   u"「音街ウナ」を「おとまちうな」で覚えました (候補から消すと忘れます)");
+        }
+
+        {
+            // A: 組み立てた断片の読みが違う (打ち直し・切り詰め) でも、長さと時刻が合えば推し量る
+            UnknownWordLearner l;
+            std::vector<u16> inferred;
+            l.on_inferred = [&](const u16& r, const u16& s) { inferred.push_back(r + u"|" + s); };
+            l.note_abandoned_reading(u"おとまちうな");
+            l.observe(u"ね", u"音", unknown);
+            l.observe(u"まち", u"街", unknown);
+            l.observe(u"うな", u"ウナ", unknown);
+            l.end_run(unknown);
+            expect("inferred: A different joined count", l.count(u"ねまちうな", u"音街ウナ") == 1 ? u"1" : u"?", u"1");
+            expect("inferred: A different abandoned learned", l.count(u"おとまちうな", u"音街ウナ") == 1 ? u"1" : u"?", u"1");
+            expect("inferred: A different abandoned flagged", l.is_inferred(u"おとまちうな", u"音街ウナ") && !l.is_inferred(u"ねまちうな", u"音街ウナ") ? u"yes" : u"no", u"yes");
+            expect("inferred: A different notified", inferred.size() == 1 && inferred[0] == u"おとまちうな|音街ウナ" ? u"yes" : u"no", u"yes");
+        }
+
+        {
+            // A: 60 秒を過ぎたら推し量らない
+            UnknownWordLearner l;
+            std::chrono::steady_clock::time_point t{};
+            l.now = [&] { return t; };
+            std::vector<u16> inferred;
+            l.on_inferred = [&](const u16& r, const u16& s) { inferred.push_back(r + u"|" + s); };
+            l.note_abandoned_reading(u"おとまちうな");
+            t += std::chrono::seconds(61);
+            l.observe(u"ね", u"音", unknown);
+            l.observe(u"まち", u"街", unknown);
+            l.observe(u"うな", u"ウナ", unknown);
+            l.end_run(unknown);
+            expect("inferred: A old abandoned not learned", l.count(u"おとまちうな", u"音街ウナ") == 0 ? u"0" : u"?", u"0");
+            expect("inferred: A old abandoned not flagged", l.is_inferred(u"おとまちうな", u"音街ウナ") || !inferred.empty() ? u"yes" : u"no", u"no");
+        }
+
+        {
+            // A: 間に別の確定があったら推し量らない
+            UnknownWordLearner l;
+            std::vector<u16> inferred;
+            l.on_inferred = [&](const u16& r, const u16& s) { inferred.push_back(r + u"|" + s); };
+            l.note_abandoned_reading(u"おとまちうな");
+            l.note_commit();
+            l.observe(u"ね", u"音", unknown);
+            l.observe(u"まち", u"街", unknown);
+            l.observe(u"うな", u"ウナ", unknown);
+            l.end_run(unknown);
+            expect("inferred: A after other commit not learned", l.count(u"おとまちうな", u"音街ウナ") == 0 ? u"0" : u"?", u"0");
+            expect("inferred: A after other commit not flagged", l.is_inferred(u"おとまちうな", u"音街ウナ") || !inferred.empty() ? u"yes" : u"no", u"no");
+        }
+
+        {
+            // B: 文の途中で消した残りの読み。厳密に先頭が合うときだけ推し量る
+            UnknownWordLearner l;
+            std::vector<u16> inferred;
+            l.on_inferred = [&](const u16& r, const u16& s) { inferred.push_back(r + u"|" + s); };
+            l.note_deleted_tail(u"おとまちうなのこり");
+            l.observe(u"おと", u"音", unknown);
+            l.observe(u"まち", u"街", unknown);
+            l.observe(u"うな", u"ウナ", unknown);
+            l.end_run(unknown);
+            expect("inferred: B strict prefix count", l.count(u"おとまちうな", u"音街ウナ") == 2 ? u"2" : u"?", u"2");
+            expect("inferred: B strict prefix flag", l.is_inferred(u"おとまちうな", u"音街ウナ") ? u"yes" : u"no", u"yes");
+            expect("inferred: B strict prefix notified", inferred.size() == 1 && inferred[0] == u"おとまちうな|音街ウナ" ? u"yes" : u"no", u"yes");
+            UnknownWordLearner n;
+            n.note_deleted_tail(u"おとまちうなのこり");
+            n.observe(u"ね", u"音", unknown);
+            n.observe(u"まち", u"街", unknown);
+            n.observe(u"うな", u"ウナ", unknown);
+            n.end_run(unknown);
+            expect("inferred: B not matching tail not learned", n.count(u"ねまちうな", u"音街ウナ") == 1 && !n.is_inferred(u"ねまちうな", u"音街ウナ") ? u"yes" : u"no", u"yes");
+        }
+
+        {
+            // 設定がオフなら A・B の推し量りをしない
+            UnknownWordLearner l;
+            l.infer = false;
+            std::vector<u16> inferred;
+            l.on_inferred = [&](const u16& r, const u16& s) { inferred.push_back(r + u"|" + s); };
+            l.note_abandoned_reading(u"おとまちうな");
+            l.note_deleted_tail(u"おとまちうなのこり");
+            l.observe(u"おと", u"音", unknown);
+            l.observe(u"まち", u"街", unknown);
+            l.observe(u"うな", u"ウナ", unknown);
+            l.end_run(unknown);
+            expect("inferred: setting off counts only joined", l.count(u"おとまちうな", u"音街ウナ") == 1 ? u"1" : u"?", u"1");
+            expect("inferred: setting off no flag or notice", l.is_inferred(u"おとまちうな", u"音街ウナ") || !inferred.empty() ? u"yes" : u"no", u"no");
+            Settings s;
+            expect("inferred: setting default on", s.infer_readings ? u"yes" : u"no", u"yes");
+            s.infer_readings = false;
+            save_settings(work / "infer_settings.json", s);
+            Settings r;
+            load_settings(work / "infer_settings.json", r);
+            expect("inferred: setting saved off", !r.infer_readings ? u"yes" : u"no", u"yes");
+        }
+
+        {
+            // 推し量った印を保存して読み直す
+            const fs::path f = work / "unknown_words_inferred_test.json";
+            fs::remove(f);
+            UnknownWordLearner a(f);
+            a.note_abandoned_reading(u"おとまちうな");
+            a.observe(u"おと", u"音", unknown);
+            a.observe(u"まち", u"街", unknown);
+            a.observe(u"うな", u"ウナ", unknown);
+            a.end_run(unknown);
+            expect("inferred: saved inferred flag", a.save() ? u"yes" : u"no", u"yes");
+            UnknownWordLearner b(f);
+            b.refresh();
+            expect("inferred: persisted flag", b.is_inferred(u"おとまちうな", u"音街ウナ") && b.count(u"おとまちうな", u"音街ウナ") == 2 ? u"yes" : u"no", u"yes");
+            fs::remove(f);
+        }
     }
 
     printf(failures ? "\n%d FAILED\n" : "\nall ok\n", failures);

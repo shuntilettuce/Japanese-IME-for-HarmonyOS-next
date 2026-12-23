@@ -157,6 +157,9 @@ private:
     CandWindow cand_;
     KeyStrip strip_;   // 打った綴りの帯
     Microsoft::WRL::ComPtr<ITfContext> post_ctx_;   // 文の流れの続きを出した入力欄 (クリックで入れるとき)
+    u16 notice_text_;                 // 読みを推し量って覚えたときの知らせ (4 秒ほど出す)
+    uint32_t last_notice_id_ = 0;
+    ULONGLONG notice_until_ = 0;
     LangBarButton* langbar_ = nullptr;
 };
 

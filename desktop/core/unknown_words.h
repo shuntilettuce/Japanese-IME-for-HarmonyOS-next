@@ -1,7 +1,8 @@
 #pragma once
 // 未知語学習 (UnknownWordLearner): 辞書の変換では作れない語を、ユーザーが断片を
 // 組み立てて何度も確定したときに覚え、次からは読み全体の変換候補として出す。
-// 保存形式は reading -> surface -> 組み立て回数の JSON。
+// 保存形式は reading -> surface -> 組み立て回数 (推し量った読みは inferred 付き) の JSON。
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -32,8 +33,12 @@ public:
     using KnownAssemblyFn = std::function<void(const u16&, const u16&)>;
     // 未知語として数えたときの通知。confirmed は変換せず消した読みと一致したか (入力ログ用)。
     using LearnedFn = std::function<void(const u16&, const u16&, bool)>;
+    // 推し量った読み (消した読み・消した文の続き) で覚えたときの通知 (読み, 表記)。
+    using InferredFn = std::function<void(const u16&, const u16&)>;
 
-    explicit UnknownWordLearner(std::filesystem::path file = {}) : file_(std::move(file)) {}
+    explicit UnknownWordLearner(std::filesystem::path file = {}) : file_(std::move(file)) {
+        now = [] { return std::chrono::steady_clock::now(); };
+    }
 
     // ファイルが空なら無効。保存先は reading -> surface -> 回数の JSON。
     bool enabled() const { return !file_.empty(); }
@@ -43,6 +48,11 @@ public:
 
     KnownAssemblyFn on_known_assembly;
     LearnedFn on_learn;
+    InferredFn on_inferred;
+    // 読みを推し量って覚えるか (設定)。オフなら A・B の推し量りをしない。
+    bool infer = true;
+    // 時刻 (試験で 60 秒を進めるため差し替えられる)
+    std::function<std::chrono::steady_clock::time_point()> now;
 
     // ファイルが変わっていれば読み直す。保存待ちの変更がある間は読まない。
     void refresh();
@@ -55,6 +65,9 @@ public:
     std::vector<u16> quasi_candidates(const u16& reading);
     int count(const u16& reading, const u16& surface);
     bool is_quasi(const u16& reading, const u16& surface);
+    bool is_inferred(const u16& reading, const u16& surface);
+    // 候補の並びに合わせて、推し量った読みで覚えた表記かを返す (まとめて 1 回だけ読み直す)。
+    std::vector<bool> inferred_flags(const u16& reading, const std::vector<u16>& surfaces);
 
     // 確定した 1 断片を run に積む。次の確定か end_run で、つながった読みと表記を判定する。
     void observe(const u16& reading, const u16& surface, const KnownFn& known);
@@ -63,6 +76,11 @@ public:
     // 変換せずに消した読みを 1 回だけ覚える。次に同じ読みを組み立てたら confirmed を立てる。
     void note_abandoned_reading(const u16& reading);
     u16 abandoned_reading() const { return abandoned_reading_; }
+    // 文の途中で前を確定したあと、残りを消した読み (確定した前の分は除いて渡す)。
+    void note_deleted_tail(const u16& reading);
+    u16 deleted_tail() const { return deleted_tail_; }
+    // 確定が起きた (読みを推し量る条件の「間に別の確定が無い」を数える)。
+    void note_commit();
     // 確定済みの末尾を 1 字削る。末尾が全部ひらがななら false (呼び出し側は abandon_run)。
     // 末尾の断片が 1 字なら run 全体を捨てて false。
     bool truncate();
@@ -72,9 +90,15 @@ public:
     bool forget(const u16& reading, const u16& surface);
 
 private:
+    struct Surface {
+        u16 word;
+        int count = 0;
+        bool inferred = false;
+    };
+
     struct Entry {
         u16 reading;
-        std::vector<std::pair<u16, int>> surfaces;
+        std::vector<Surface> surfaces;
     };
 
     struct Ranked {
@@ -85,7 +109,7 @@ private:
 
     Entry* find_entry(const u16& reading);
     const Entry* find_entry(const u16& reading) const;
-    void bump(const u16& reading, const u16& surface, int add);
+    void bump(const u16& reading, const u16& surface, int add, bool inferred = false);
     void evict_weakest();
     void settle_tail(const KnownFn& known);
     void flush(const KnownFn& known);
@@ -99,11 +123,24 @@ private:
     bool run_truncated_ = false;
     // 変換せず消した読み。次の flush で一度だけ使う。
     u16 abandoned_reading_;
+    std::chrono::steady_clock::time_point abandoned_at_{};
+    uint64_t abandoned_commit_ = 0;
+    // 文の途中で消した残りの読み (確定した前の分を除く)。次の組み立てで一度だけ使う。
+    u16 deleted_tail_;
+    // 確定の回数。消した読みのあとに別の確定が無かったかを見る。
+    uint64_t commit_seq_ = 0;
+    // 組み立てが始まったときの時刻と確定の回数。
+    std::chrono::steady_clock::time_point run_started_{};
+    uint64_t run_commit_ = 0;
+    bool run_started_ok_ = false;
     std::filesystem::path file_;
     std::filesystem::file_time_type stamp_{};
     bool loaded_ = false;
     bool dirty_ = false;
     uint64_t version_ = 0;
 };
+
+// 推し量った読みで覚えたときの通知の文言 (候補から消すと忘れます)。
+u16 inferred_notice(const u16& surface, const u16& reading);
 
 }  // namespace shunti

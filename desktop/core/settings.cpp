@@ -34,6 +34,7 @@ bool load_settings(const fs::path& p, Settings& s) {
     boolean("live_display", s.live_display);
     boolean("live_wait", s.live_wait);
     boolean("cand_tree", s.cand_tree);
+    boolean("infer_readings", s.infer_readings);
     // 12/10: ツリー状の候補バーを既定オンに。tree_v の無い古い設定は一度だけオンに書き換える (後でオフにした人はそのまま)
     if (const json::Value* x = v.get("tree_v"); !x || x->type != json::Value::Number || int(x->num) < 1) s.cand_tree = true;
     boolean("rephrase", s.rephrase);
@@ -123,6 +124,7 @@ std::string settings_json(const Settings& s) {
     o += std::string("  \"live_display\": ") + b(s.live_display) + ",\n";
     o += std::string("  \"live_wait\": ") + b(s.live_wait) + ",\n";
     o += std::string("  \"cand_tree\": ") + b(s.cand_tree) + ",\n";
+    o += std::string("  \"infer_readings\": ") + b(s.infer_readings) + ",\n";
     o += std::string("  \"rephrase\": ") + b(s.rephrase) + ",\n";
     o += std::string("  \"proofread\": ") + b(s.proofread) + ",\n";
     o += std::string("  \"space_literal\": ") + b(s.space_literal) + ",\n";
