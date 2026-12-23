@@ -150,6 +150,13 @@ private:
     std::unique_ptr<shunti::win::ComposerApi> composer_;   // 常駐のプロセスの組み立て (つながらなければこのプロセスの中)
     bool ensure_composer();
     void place_fallback(bool ok, RECT& rc, HWND hwnd);   // 候補の窓の位置が取れないとき
+    // 入力中 (TS_E_NOLAYOUT) はアプリが位置を返さないので、入力前・確定後に取った選択範囲 (キャレット) の四角を窓ごとに覚える
+    void cache_caret(ITfContext* ctx);
+    void remember_caret(TfEditCookie ec, ITfContext* ctx, ITfContextView* view, const RECT& rc);
+    RECT caret_rc_ = {};
+    HWND caret_root_ = nullptr;
+    size_t caret_text_len_ = 0;   // 覚えたときのキャレットの左の文の長さ
+    ULONGLONG caret_at_ = 0;      // 覚えた時刻 (GetTickCount64)
     RECT last_rc_ = {};
     HWND last_rc_root_ = nullptr;   // 最初にキーを打ったときに Composer と Core を作る
     u16 left_ctx_;
