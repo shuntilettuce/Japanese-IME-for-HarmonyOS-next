@@ -68,8 +68,12 @@ bool write_file_atomic(const fs::path& p, const std::string& data) {
     bool ok = fwrite(data.data(), 1, data.size(), f) == data.size() && fflush(f) == 0 && SYNC_FILE(f) == 0;
     ok = fclose(f) == 0 && ok;
     if (!ok) { fs::remove(tmp, ec); return false; }
+    // 書き換えたら時刻を必ず進める。速い PC では前の保存と同じ時刻になり、ほかの所が読み直さなかった (12/23 Arm の runner)
+    const fs::file_time_type before = fs::last_write_time(p, ec);
+    const bool had = !ec;
     fs::rename(tmp, p, ec);
     if (ec) { fs::remove(tmp, ec); return false; }
+    if (had && fs::last_write_time(p, ec) <= before && !ec) fs::last_write_time(p, before + std::chrono::milliseconds(1), ec);
     return true;
 }
 
