@@ -83,7 +83,7 @@ function Get-Pairs {
 
 # regsvr32 を呼ぶ (ARM64 でも System32 の regsvr32 だけで ARM64X の DLL を登録できる)
 function Invoke-Regsvr($pair, [switch]$Unregister) {
-    $verb = if ($Unregister) { @('/u', '/s') } else { @('/s') }
+    $verb = @(if ($Unregister) { '/u', '/s' } else { '/s' })   # @() で包む (要素 1 個の配列は if で文字列になり、+ で引数が 1 つにつながっていた)
     $dll = Join-Path $Dest $pair.Dll
     return Start-Process $pair.Reg -ArgumentList ($verb + @("`"$dll`"")) -Wait -PassThru
 }
