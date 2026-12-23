@@ -141,45 +141,21 @@ cl /nologo /O2 /MT /EHsc /std:c++17 /utf-8 /W3 /GS /guard:cf /DNOMINMAX /DUNICOD
 exit /b 0
 
 :settings_arm64
-rem ARM64 版の助っ人 (設定・声・手書き・クリップボード・常駐・かなの直し)。ARM64 の PC で x64 のエミュレーションを使わずに済むように
+rem ARM64 版は計算の重い常駐 (shunti_host) と声の入力 (shunti_voice) だけ。設定などの画面は x64 版がエミュレーションで動く (12/23 大きさを抑える)
 setlocal
 call "%VCVARS%\vcvarsamd64_arm64.bat" >nul || exit /b 1
 set OBJ=%HERE%..\build\obj_settings_arm64%SUFFIX%
 if not exist "%OBJ%" mkdir "%OBJ%"
 set A64=%HERE%..\build\obj_arm64%SUFFIX%
-rc /nologo %DEFS% /fo "%OBJ%\settings_app.res" "%HERE%settings_app.rc" || exit /b 1
-cl /nologo /O2 /MT /EHsc /std:c++17 /utf-8 /W3 /GS /guard:cf /DNOMINMAX /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS %DEFS% /Fo"%OBJ%\\" ^
-  "%HERE%settings_app.cpp" "%HERE%strings.cpp" "%HERE%update.cpp" "%CORE%\release_info.cpp" "%CORE%\text.cpp" "%CORE%\store.cpp" "%CORE%\flow.cpp" "%CORE%\settings.cpp" /Fe"%DIST%\shunti_settings_arm64.exe" ^
-  /link /SUBSYSTEM:WINDOWS /guard:cf "%OBJ%\settings_app.res" comctl32.lib comdlg32.lib shell32.lib ole32.lib user32.lib gdi32.lib winhttp.lib ^
-  /MANIFEST:EMBED "/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'" || exit /b 1
-rem one-shot learned.json repair run by install.ps1 (uses the arm64 objects of the DLL; no AVX2 on ARM64)
-cl /nologo /O2 /MT /EHsc /std:c++17 /utf-8 /W3 /GS /guard:cf /DNOMINMAX /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%\entry\src\main\cpp" /Fo"%OBJ%\\" ^
-  "%HERE%kana_fix.cpp" "%A64%\text.obj" "%A64%\store.obj" "%A64%\converter.obj" "%A64%\style.obj" "%A64%\engine.obj" "%A64%\glide.obj" "%A64%\glide_nn.obj" /Fe"%DIST%\shunti_kana_fix_arm64.exe" ^
-  /link /SUBSYSTEM:WINDOWS /guard:cf shell32.lib ole32.lib || exit /b 1
 rem resident conversion process (shunti_host.exe, 12/06): arm64 version (uses the arm64 objects of the DLL)
 cl /nologo /O2 /MT /EHsc /std:c++17 /utf-8 /W3 /GS /guard:cf /DNOMINMAX /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS %DEFS% /I"%ROOT%\entry\src\main\cpp" /Fo"%OBJ%\\" ^
   "%HERE%host_app.cpp" "%A64%\globals.obj" "%A64%\input_log.obj" "%A64%\composer_api.obj" "%A64%\text.obj" "%A64%\romaji.obj" "%A64%\store.obj" "%A64%\settings.obj" ^
   "%A64%\converter.obj" "%A64%\style.obj" "%A64%\composer.obj" "%A64%\flow.obj" "%A64%\layout.obj" "%A64%\typo_alts.obj" "%A64%\datetime.obj" "%A64%\rephrase.obj" ^
   "%A64%\engine.obj" "%A64%\glide.obj" "%A64%\glide_nn.obj" /Fe"%DIST%\shunti_host_arm64.exe" ^
   /link /SUBSYSTEM:WINDOWS /guard:cf ole32.lib shell32.lib advapi32.lib user32.lib || exit /b 1
-rem web installer: arm64 version
-cl /nologo /O2 /MT /EHsc /std:c++17 /utf-8 /W3 /GS /guard:cf /DNOMINMAX /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS /Fo"%OBJ%\\" ^
-  "%HERE%setup.cpp" "%HERE%strings.cpp" "%HERE%update.cpp" "%CORE%\release_info.cpp" "%CORE%\text.cpp" /Fe"%HERE%..\build\shunti-IME-setup-arm64.exe" ^
-  /link /SUBSYSTEM:WINDOWS /guard:cf "%OBJ%\settings_app.res" shell32.lib user32.lib winhttp.lib ^
-  /MANIFEST:EMBED "/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'" || exit /b 1
-rem handwriting pad: arm64 version
-rc /nologo %DEFS% /fo "%OBJ%\hand_app.res" "%HERE%hand_app.rc" || exit /b 1
-cl /nologo /O2 /MT /EHsc /std:c++17 /utf-8 /W3 /GS /guard:cf /DNOMINMAX /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS %DEFS% /Fo"%OBJ%\\" ^
-  "%HERE%hand_app.cpp" "%HERE%strings.cpp" /Fe"%DIST%\shunti_hand_arm64.exe" ^
-  /link /SUBSYSTEM:WINDOWS /guard:cf "%OBJ%\hand_app.res" windowsapp.lib user32.lib gdi32.lib || exit /b 1
 rem voice input: arm64 version (no AVX2 objects)
 rc /nologo %DEFS% /fo "%OBJ%\voice_app.res" "%HERE%voice_app.rc" || exit /b 1
 cl /nologo /O2 /MT /EHsc /std:c++17 /utf-8 /W3 /GS /guard:cf /DNOMINMAX /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS /D_USE_MATH_DEFINES %DEFS% /I"%ROOT%\entry\src\main\cpp" /Fo"%OBJ%\\" ^
   "%HERE%voice_app.cpp" "%HERE%strings.cpp" "%A64%\engine.obj" "%A64%\glide.obj" "%A64%\glide_nn.obj" /Fe"%DIST%\shunti_voice_arm64.exe" ^
   /link /SUBSYSTEM:WINDOWS /guard:cf "%OBJ%\voice_app.res" user32.lib gdi32.lib winmm.lib shell32.lib ole32.lib || exit /b 1
-rem clipboard history: arm64 version
-rc /nologo %DEFS% /fo "%OBJ%\clip_app.res" "%HERE%clip_app.rc" || exit /b 1
-cl /nologo /O2 /MT /EHsc /std:c++17 /utf-8 /W3 /GS /guard:cf /DNOMINMAX /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS %DEFS% /Fo"%OBJ%\\" ^
-  "%HERE%clip_app.cpp" "%HERE%strings.cpp" /Fe"%DIST%\shunti_clip_arm64.exe" ^
-  /link /SUBSYSTEM:WINDOWS /guard:cf "%OBJ%\clip_app.res" user32.lib gdi32.lib gdiplus.lib shell32.lib shlwapi.lib ole32.lib advapi32.lib || exit /b 1
 exit /b 0
