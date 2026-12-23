@@ -1,7 +1,7 @@
 #pragma once
 // 未知語学習 (UnknownWordLearner): 辞書の変換では作れない語を、ユーザーが断片を
 // 組み立てて何度も確定したときに覚え、次からは読み全体の変換候補として出す。
-// 保存形式は reading -> surface -> 組み立て回数 (推し量った読みは inferred 付き) の JSON。
+// 保存形式は reading -> surface -> 組み立て回数 (推し量った読みは inferred と level 付き) の JSON。
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -13,6 +13,11 @@
 #include "text.h"
 
 namespace shunti {
+
+// 推し量った読みの確度。HIGH = 組み立てた断片の読みをつないだものと一致する。
+// MID = 断片の表記の辞書の読みで区切れて、合わない字が全体で 1 字まで (score = 合った字 / 全体の字)。
+// LOW = 長さと時間の手がかりだけが合った (推し量った読みでは学習せず、準候補にだけ出す)。
+enum class Confidence { None, Low, Mid, High };
 
 class UnknownWordLearner {
 public:
@@ -35,6 +40,8 @@ public:
     using LearnedFn = std::function<void(const u16&, const u16&, bool)>;
     // 推し量った読み (消した読み・消した文の続き) で覚えたときの通知 (読み, 表記)。
     using InferredFn = std::function<void(const u16&, const u16&)>;
+    // 辞書の照合 (読み, 表記)。MID の区切り照合に使う。変換器の has_word を渡す。
+    using DictFn = std::function<bool(const u16&, const u16&)>;
 
     explicit UnknownWordLearner(std::filesystem::path file = {}) : file_(std::move(file)) {
         now = [] { return std::chrono::steady_clock::now(); };
@@ -49,6 +56,8 @@ public:
     KnownAssemblyFn on_known_assembly;
     LearnedFn on_learn;
     InferredFn on_inferred;
+    // MID の照合に使う辞書引き。空なら HIGH とカタカナのひらがな形だけを照合する。
+    DictFn has_word;
     // 読みを推し量って覚えるか (設定)。オフなら A・B の推し量りをしない。
     bool infer = true;
     // 時刻 (試験で 60 秒を進めるため差し替えられる)
@@ -66,6 +75,8 @@ public:
     int count(const u16& reading, const u16& surface);
     bool is_quasi(const u16& reading, const u16& surface);
     bool is_inferred(const u16& reading, const u16& surface);
+    // 保存している確度 (推し量った読みで記録したもの。無ければ None)。
+    Confidence level(const u16& reading, const u16& surface);
     // 候補の並びに合わせて、推し量った読みで覚えた表記かを返す (まとめて 1 回だけ読み直す)。
     std::vector<bool> inferred_flags(const u16& reading, const std::vector<u16>& surfaces);
 
@@ -94,6 +105,7 @@ private:
         u16 word;
         int count = 0;
         bool inferred = false;
+        Confidence level = Confidence::None;
     };
 
     struct Entry {
@@ -109,7 +121,9 @@ private:
 
     Entry* find_entry(const u16& reading);
     const Entry* find_entry(const u16& reading) const;
-    void bump(const u16& reading, const u16& surface, int add, bool inferred = false);
+    void bump(const u16& reading, const u16& surface, int add, bool inferred = false, Confidence level = Confidence::None);
+    // LOW の推し量りは学習せず、準候補としてだけ覚えかける (回数は 1 のまま増やさない)。
+    void offer_quasi(const u16& reading, const u16& surface, Confidence level);
     void evict_weakest();
     void settle_tail(const KnownFn& known);
     void flush(const KnownFn& known);
@@ -127,6 +141,7 @@ private:
     uint64_t abandoned_commit_ = 0;
     // 文の途中で消した残りの読み (確定した前の分を除く)。次の組み立てで一度だけ使う。
     u16 deleted_tail_;
+    std::chrono::steady_clock::time_point deleted_at_{};
     // 確定の回数。消した読みのあとに別の確定が無かったかを見る。
     uint64_t commit_seq_ = 0;
     // 組み立てが始まったときの時刻と確定の回数。

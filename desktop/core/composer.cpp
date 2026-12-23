@@ -199,6 +199,7 @@ Composer::Composer(Converter* conv, Learning* learning, UserDict* dict, std::fil
         notice_ = inferred_notice(s, r);
         notice_id_ = ++next_id;
     };
+    unknown_.has_word = [this](const u16& r, const u16& s) { return conv_ && conv_->has_word(r, s); };
 }
 
 bool Composer::unknown_known(const u16& reading, const u16& surface) {

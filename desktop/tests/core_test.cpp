@@ -2087,14 +2087,16 @@ int main(int argc, char** argv) {
             l.end_run(unknown);
             expect("inferred: A exact count", l.count(u"おとまちうな", u"音街ウナ") == 2 ? u"2" : u"?", u"2");
             expect("inferred: A exact flag", l.is_inferred(u"おとまちうな", u"音街ウナ") ? u"yes" : u"no", u"yes");
+            expect("inferred: A exact HIGH", l.level(u"おとまちうな", u"音街ウナ") == Confidence::High ? u"high" : u"?", u"high");
             expect("inferred: A exact notified", inferred.size() == 1 && inferred[0] == u"おとまちうな|音街ウナ" ? u"yes" : u"no", u"yes");
             expect("inferred: notice text", inferred_notice(u"音街ウナ", u"おとまちうな"),
                    u"「音街ウナ」を「おとまちうな」で覚えました (候補から消すと忘れます)");
         }
 
         {
-            // A: 組み立てた断片の読みが違う (打ち直し・切り詰め) でも、長さと時刻が合えば推し量る
+            // A: 組み立てた断片の読みが違う (打ち直し・切り詰め) でも、表記の辞書の読みで区切れるなら MID
             UnknownWordLearner l;
+            l.has_word = [&](const u16& r, const u16& s) { return conv.has_word(r, s); };
             std::vector<u16> inferred;
             l.on_inferred = [&](const u16& r, const u16& s) { inferred.push_back(r + u"|" + s); };
             l.note_abandoned_reading(u"おとまちうな");
@@ -2105,7 +2107,67 @@ int main(int argc, char** argv) {
             expect("inferred: A different joined count", l.count(u"ねまちうな", u"音街ウナ") == 1 ? u"1" : u"?", u"1");
             expect("inferred: A different abandoned learned", l.count(u"おとまちうな", u"音街ウナ") == 1 ? u"1" : u"?", u"1");
             expect("inferred: A different abandoned flagged", l.is_inferred(u"おとまちうな", u"音街ウナ") && !l.is_inferred(u"ねまちうな", u"音街ウナ") ? u"yes" : u"no", u"yes");
+            expect("inferred: A different MID", l.level(u"おとまちうな", u"音街ウナ") == Confidence::Mid ? u"mid" : u"?", u"mid");
             expect("inferred: A different notified", inferred.size() == 1 && inferred[0] == u"おとまちうな|音街ウナ" ? u"yes" : u"no", u"yes");
+        }
+
+        {
+            // MID: 合わない字が全体で 1 字までなら推し量って覚える (2 字なら LOW)
+            UnknownWordLearner l;
+            l.has_word = [&](const u16& r, const u16& s) { return conv.has_word(r, s); };
+            std::vector<u16> inferred;
+            l.on_inferred = [&](const u16& r, const u16& s) { inferred.push_back(r + u"|" + s); };
+            l.note_abandoned_reading(u"おとまちうなあ");
+            l.observe(u"おと", u"音", unknown);
+            l.observe(u"まち", u"街", unknown);
+            l.observe(u"うな", u"ウナ", unknown);
+            l.end_run(unknown);
+            expect("inferred: MID one unmatched kana", l.level(u"おとまちうなあ", u"音街ウナ") == Confidence::Mid ? u"mid" : u"?", u"mid");
+            expect("inferred: MID one unmatched learned", l.is_inferred(u"おとまちうなあ", u"音街ウナ") && l.count(u"おとまちうなあ", u"音街ウナ") == 1 ? u"yes" : u"no", u"yes");
+            expect("inferred: MID one unmatched notified", inferred.size() == 1 && inferred[0] == u"おとまちうなあ|音街ウナ" ? u"yes" : u"no", u"yes");
+
+            UnknownWordLearner m;
+            m.has_word = [&](const u16& r, const u16& s) { return conv.has_word(r, s); };
+            std::vector<u16> m_inferred;
+            m.on_inferred = [&](const u16& r, const u16& s) { m_inferred.push_back(r + u"|" + s); };
+            m.note_abandoned_reading(u"おとまちうなあい");
+            m.observe(u"おと", u"音", unknown);
+            m.observe(u"まち", u"街", unknown);
+            m.observe(u"うな", u"ウナ", unknown);
+            m.end_run(unknown);
+            expect("inferred: MID two unmatched becomes LOW quasi only", m.level(u"おとまちうなあい", u"音街ウナ") == Confidence::Low &&
+                       !has(m.candidates(u"おとまちうなあい"), u"音街ウナ") && has(m.quasi_candidates(u"おとまちうなあい"), u"音街ウナ") ? u"yes" : u"no", u"yes");
+            expect("inferred: MID two unmatched not learned", m.count(u"おとまちうなあい", u"音街ウナ") == 1 && !m.is_inferred(u"おとまちうなあい", u"音街ウナ") && m_inferred.empty() ? u"yes" : u"no", u"yes");
+        }
+
+        {
+            // LOW: 長さと時間の手がかりだけなら学習せず準候補にだけ出し、選んだら学習して知らせる
+            UnknownWordLearner l;
+            l.has_word = [&](const u16& r, const u16& s) { return conv.has_word(r, s); };
+            std::vector<u16> inferred;
+            l.on_inferred = [&](const u16& r, const u16& s) { inferred.push_back(r + u"|" + s); };
+            l.note_abandoned_reading(u"おとまちうな");
+            l.observe(u"か", u"火", unknown);
+            l.observe(u"みず", u"水", unknown);
+            l.observe(u"うな", u"ウナ", unknown);
+            l.end_run(unknown);
+            expect("inferred: LOW quasi only", l.level(u"おとまちうな", u"火水ウナ") == Confidence::Low &&
+                       !has(l.candidates(u"おとまちうな"), u"火水ウナ") && has(l.quasi_candidates(u"おとまちうな"), u"火水ウナ") ? u"yes" : u"no", u"yes");
+            expect("inferred: LOW not learned", l.count(u"おとまちうな", u"火水ウナ") == 1 && !l.is_inferred(u"おとまちうな", u"火水ウナ") && inferred.empty() ? u"yes" : u"no", u"yes");
+            expect("inferred: LOW joined still counted", l.count(u"かみずうな", u"火水ウナ") == 1 ? u"1" : u"?", u"1");
+            // もう一度 LOW に当てても準候補のまま (選ばない限り学習しない)
+            l.note_abandoned_reading(u"おとまちうな");
+            l.observe(u"か", u"火", unknown);
+            l.observe(u"みず", u"水", unknown);
+            l.observe(u"うな", u"ウナ", unknown);
+            l.end_run(unknown);
+            expect("inferred: LOW repeat stays quasi", l.count(u"おとまちうな", u"火水ウナ") == 1 &&
+                       !has(l.candidates(u"おとまちうな"), u"火水ウナ") && has(l.quasi_candidates(u"おとまちうな"), u"火水ウナ") && inferred.empty() ? u"yes" : u"no", u"yes");
+            // 準候補を選んだら学習して知らせる
+            l.confirm_quasi(u"おとまちうな", u"火水ウナ");
+            expect("inferred: LOW picked learned", l.count(u"おとまちうな", u"火水ウナ") == 2 && has(l.candidates(u"おとまちうな"), u"火水ウナ") ? u"yes" : u"no", u"yes");
+            expect("inferred: LOW picked flagged", l.is_inferred(u"おとまちうな", u"火水ウナ") && l.level(u"おとまちうな", u"火水ウナ") == Confidence::Low ? u"yes" : u"no", u"yes");
+            expect("inferred: LOW picked notified", inferred.size() == 1 && inferred[0] == u"おとまちうな|火水ウナ" ? u"yes" : u"no", u"yes");
         }
 
         {
@@ -2152,6 +2214,7 @@ int main(int argc, char** argv) {
             l.end_run(unknown);
             expect("inferred: B strict prefix count", l.count(u"おとまちうな", u"音街ウナ") == 2 ? u"2" : u"?", u"2");
             expect("inferred: B strict prefix flag", l.is_inferred(u"おとまちうな", u"音街ウナ") ? u"yes" : u"no", u"yes");
+            expect("inferred: B strict prefix HIGH", l.level(u"おとまちうな", u"音街ウナ") == Confidence::High ? u"high" : u"?", u"high");
             expect("inferred: B strict prefix notified", inferred.size() == 1 && inferred[0] == u"おとまちうな|音街ウナ" ? u"yes" : u"no", u"yes");
             UnknownWordLearner n;
             n.note_deleted_tail(u"おとまちうなのこり");
@@ -2160,6 +2223,19 @@ int main(int argc, char** argv) {
             n.observe(u"うな", u"ウナ", unknown);
             n.end_run(unknown);
             expect("inferred: B not matching tail not learned", n.count(u"ねまちうな", u"音街ウナ") == 1 && !n.is_inferred(u"ねまちうな", u"音街ウナ") ? u"yes" : u"no", u"yes");
+
+            UnknownWordLearner d;
+            d.has_word = [&](const u16& r, const u16& s) { return conv.has_word(r, s); };
+            std::vector<u16> d_inferred;
+            d.on_inferred = [&](const u16& r, const u16& s) { d_inferred.push_back(r + u"|" + s); };
+            d.note_deleted_tail(u"おとまちうなのこり");
+            d.observe(u"ね", u"音", unknown);
+            d.observe(u"まち", u"街", unknown);
+            d.observe(u"うな", u"ウナ", unknown);
+            d.end_run(unknown);
+            expect("inferred: B dictionary tail MID", d.count(u"おとまちうな", u"音街ウナ") == 1 &&
+                       d.is_inferred(u"おとまちうな", u"音街ウナ") && d.level(u"おとまちうな", u"音街ウナ") == Confidence::Mid ? u"yes" : u"no", u"yes");
+            expect("inferred: B dictionary tail notified", d_inferred.size() == 1 && d_inferred[0] == u"おとまちうな|音街ウナ" ? u"yes" : u"no", u"yes");
         }
 
         {
@@ -2199,6 +2275,7 @@ int main(int argc, char** argv) {
             UnknownWordLearner b(f);
             b.refresh();
             expect("inferred: persisted flag", b.is_inferred(u"おとまちうな", u"音街ウナ") && b.count(u"おとまちうな", u"音街ウナ") == 2 ? u"yes" : u"no", u"yes");
+            expect("inferred: persisted level", b.level(u"おとまちうな", u"音街ウナ") == Confidence::High ? u"high" : u"?", u"high");
             fs::remove(f);
         }
     }

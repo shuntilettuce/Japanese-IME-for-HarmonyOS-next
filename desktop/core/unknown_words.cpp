@@ -38,6 +38,70 @@ bool valid_reading(const u16& s) {
     return s.size() >= 2 && s.size() <= 16 && all_hiragana(s);
 }
 
+Confidence parse_level(const std::string& s) {
+    if (s == "high") return Confidence::High;
+    if (s == "mid") return Confidence::Mid;
+    if (s == "low") return Confidence::Low;
+    return Confidence::None;
+}
+
+const char* level_name(Confidence c) {
+    switch (c) {
+        case Confidence::High: return "high";
+        case Confidence::Mid: return "mid";
+        case Confidence::Low: return "low";
+        case Confidence::None: break;
+    }
+    return "";
+}
+
+// カタカナだけの表記 (長音 ー を含む)。辞書に無くてもひらがな形を読みとして照合する。
+bool all_katakana(const u16& s) {
+    if (s.empty()) return false;
+    for (char16_t c : s)
+        if (!(is_kata(c) || c == 0x30FC)) return false;
+    return true;
+}
+
+// 断片の表記 surface が読み segment を持つか。辞書引きに加えて、カタカナはひらがな形にも当てる。
+bool piece_has_reading(const u16& surface, const u16& segment, const UnknownWordLearner::DictFn& has_word) {
+    if (surface.empty() || segment.empty()) return false;
+    if (has_word && has_word(segment, surface)) return true;
+    return all_katakana(surface) && segment == to_hiragana(surface);
+}
+
+// target を断片の表記の辞書の読みで順に区切れるときの、合った字の数 (全部の断片が要る)。
+// 合わない字は全体で何字か飛ばせる (MID は target の字数 - 1 以上合えばよい)。
+// 断片の中の 1 字を落としても辞書の読みに当たるなら、その 1 字も合わない字として数える。
+int best_matched_kana(const u16& target, const std::vector<u16>& surfaces, const UnknownWordLearner::DictFn& has_word) {
+    const int L = int(target.size()), k = int(surfaces.size());
+    if (L <= 0 || k <= 0) return -1;
+    const int NEG = -1000000;
+    std::vector<std::vector<int>> dp(size_t(k + 1), std::vector<int>(size_t(L + 1), NEG));
+    dp[0][0] = 0;
+    for (int i = 0; i <= k; i++) {
+        for (int p = 0; p <= L; p++) {
+            const int cur = dp[size_t(i)][size_t(p)];
+            if (cur == NEG) continue;
+            if (p < L && dp[size_t(i)][size_t(p + 1)] < cur) dp[size_t(i)][size_t(p + 1)] = cur;
+            if (i >= k) continue;
+            const u16& surface = surfaces[size_t(i)];
+            for (int q = p + 1; q <= L; q++) {
+                const u16 seg = target.substr(size_t(p), size_t(q - p));
+                int& exact = dp[size_t(i + 1)][size_t(q)];
+                if (piece_has_reading(surface, seg, has_word) && exact < cur + int(seg.size())) exact = cur + int(seg.size());
+                if (seg.size() < 2) continue;
+                for (size_t j = 0; j < seg.size(); j++) {
+                    const u16 shorter = seg.substr(0, j) + seg.substr(j + 1);
+                    if (shorter.empty() || !piece_has_reading(surface, shorter, has_word)) continue;
+                    if (exact < cur + int(shorter.size())) exact = cur + int(shorter.size());
+                }
+            }
+        }
+    }
+    return dp[size_t(k)][size_t(L)];
+}
+
 }  // namespace
 
 // 保存ファイルの更新を確認して読み直す。壊れていたら keep_broken で退避する。
@@ -74,7 +138,7 @@ void UnknownWordLearner::refresh() {
         if (kv.second.type != json::Value::Object) continue;
         Entry e{from_utf8(kv.first), {}};
         for (const auto& sv : kv.second.obj) {
-            Surface s{from_utf8(sv.first), 0, false};
+            Surface s{from_utf8(sv.first), 0, false, Confidence::None};
             if (sv.second.type == json::Value::Number) {
                 const double n = sv.second.num;
                 s.count = n >= 2147483647.0 ? 2147483647 : n <= -2147483648.0 ? -2147483648 : int(n);
@@ -84,6 +148,8 @@ void UnknownWordLearner::refresh() {
                     s.count = n >= 2147483647.0 ? 2147483647 : n <= -2147483648.0 ? -2147483648 : int(n);
                 }
                 if (const json::Value* inf = sv.second.get("inferred"); inf && inf->type == json::Value::Bool) s.inferred = inf->b;
+                if (const json::Value* lv = sv.second.get("level"); lv && lv->type == json::Value::String) s.level = parse_level(lv->str);
+                else if (s.inferred) s.level = Confidence::High;   // 前の版の inferred は確度なしで学習済み
             } else {
                 continue;
             }
@@ -104,10 +170,14 @@ bool UnknownWordLearner::save() {
             if (j) out += ",";
             const Surface& sf = entries_[i].surfaces[j];
             out += json::quote(to_utf8(sf.word)) + ":";
-            if (sf.inferred)
-                out += "{\"count\":" + std::to_string(sf.count) + ",\"inferred\":true}";
-            else
+            if (sf.inferred || sf.level != Confidence::None) {
+                out += "{\"count\":" + std::to_string(sf.count);
+                if (sf.inferred) out += ",\"inferred\":true";
+                if (sf.level != Confidence::None) out += std::string(",\"level\":\"") + level_name(sf.level) + "\"";
+                out += "}";
+            } else {
                 out += std::to_string(sf.count);
+            }
         }
         out += "}";
     }
@@ -148,7 +218,7 @@ void UnknownWordLearner::evict_weakest() {
 
 // 読みと表記の回数を増やす。読みが無ければ作り、上限なら弱い読みを追い出す。
 // 表記が上限に達している読みでは、新しい表記を足さずに捨てる。
-void UnknownWordLearner::bump(const u16& reading, const u16& surface, int add, bool inferred) {
+void UnknownWordLearner::bump(const u16& reading, const u16& surface, int add, bool inferred, Confidence level) {
     Entry* e = find_entry(reading);
     if (!e) {
         if (entries_.size() >= MAX_KEYS) evict_weakest();
@@ -159,11 +229,32 @@ void UnknownWordLearner::bump(const u16& reading, const u16& surface, int add, b
         if (s.word != surface) continue;
         s.count += add;
         if (inferred) s.inferred = true;
+        if (level != Confidence::None) s.level = level;
         dirty_ = true;
         return;
     }
     if (e->surfaces.size() >= MAX_SURFACES_PER_KEY) return;
-    e->surfaces.push_back({surface, add, inferred});
+    e->surfaces.push_back({surface, add, inferred, level});
+    dirty_ = true;
+}
+
+// LOW の推し量りは学習せず、準候補としてだけ覚えかける (回数は 1 のまま増やさない)。
+void UnknownWordLearner::offer_quasi(const u16& reading, const u16& surface, Confidence level) {
+    Entry* e = find_entry(reading);
+    if (!e) {
+        if (entries_.size() >= MAX_KEYS) evict_weakest();
+        entries_.push_back({reading, {}});
+        e = &entries_.back();
+    }
+    for (auto& s : e->surfaces) {
+        if (s.word != surface) continue;
+        if (s.inferred || s.count >= LEARN_THRESHOLD) return;
+        if (s.count <= 0) { s.count = 1; dirty_ = true; }
+        if (s.level != level) { s.level = level; dirty_ = true; }
+        return;
+    }
+    if (e->surfaces.size() >= MAX_SURFACES_PER_KEY) return;
+    e->surfaces.push_back({surface, 1, false, level});
     dirty_ = true;
 }
 
@@ -216,6 +307,14 @@ bool UnknownWordLearner::is_inferred(const u16& reading, const u16& surface) {
     return false;
 }
 
+Confidence UnknownWordLearner::level(const u16& reading, const u16& surface) {
+    refresh();
+    if (const Entry* e = find_entry(reading))
+        for (const auto& s : e->surfaces)
+            if (s.word == surface) return s.level;
+    return Confidence::None;
+}
+
 std::vector<bool> UnknownWordLearner::inferred_flags(const u16& reading, const std::vector<u16>& surfaces) {
     refresh();
     std::vector<bool> out(surfaces.size(), false);
@@ -245,6 +344,7 @@ void UnknownWordLearner::flush(const KnownFn& known) {
     u16 reading, surface;
     for (const auto& r : run_readings_) reading += r;
     for (const auto& s : run_surfaces_) surface += s;
+    const std::vector<u16> run_surfaces = run_surfaces_;
     const bool run_ok = run_started_ok_;
     const uint64_t run_commit = run_commit_;
     const std::chrono::steady_clock::time_point run_started = run_started_;
@@ -254,39 +354,100 @@ void UnknownWordLearner::flush(const KnownFn& known) {
         if (on_known_assembly) on_known_assembly(reading, surface);
         abandoned_reading_.clear();
         deleted_tail_.clear();
+        deleted_at_ = {};
         return;
     }
     // 消した読み (A) と、文の途中で消した残りの読み (B) から推し量る。
+    // 確度: HIGH = 推し量った読みが組み立てた断片の読みをつないだものと一致 (score 1)。
+    // MID = 断片の表記の辞書の読みで区切れて、合わない字が全体で 1 字まで (score = 合った字 / 全体の字)。
+    // LOW = A の長さと時間の手がかりだけが合ったもの (60 秒以内・間に別の確定なし・
+    //       表記の長さ <= 読みの長さ <= 表記の長さ * 4)。LOW は推し量った読みで学習せず準候補にだけ出す。
+    // 候補が複数あるときは score の高い方を、同じなら消してからの秒数が短い方を使う。
     const bool exact = !abandoned_reading_.empty() && reading == abandoned_reading_;
-    bool inferred = false;
-    u16 inferred_reading;
-    if (infer && exact) {
-        inferred = true;
-        inferred_reading = abandoned_reading_;
-    } else if (infer && run_ok && !abandoned_reading_.empty()) {
-        // 断片の読みが違うとき (カタカナの打ち方・切り詰めなど) は、表記の長さ・60 秒・
-        // 間に別の確定が無いことを確かめて推し量る。
-        const size_t n = abandoned_reading_.size();
-        if (run_commit == abandoned_commit_ && run_started >= abandoned_at_ &&
-            run_started - abandoned_at_ <= std::chrono::seconds(60) && n >= surface.size() && n <= surface.size() * 4) {
-            inferred = true;
-            inferred_reading = abandoned_reading_;
+    const std::chrono::steady_clock::time_point now_tp = now ? now() : std::chrono::steady_clock::now();
+    auto age_of = [&](const std::chrono::steady_clock::time_point& t) -> double {
+        return now_tp > t ? std::chrono::duration<double>(now_tp - t).count() : 0.0;
+    };
+    struct Inferred {
+        bool ok = false;
+        u16 reading;
+        Confidence level = Confidence::Low;
+        double score = 0;
+        double seconds = 0;
+    };
+    Inferred best;
+    auto consider = [&](const Inferred& c) {
+        if (!c.ok) return;
+        if (!best.ok || c.score > best.score + 1e-9 ||
+            (std::abs(c.score - best.score) <= 1e-9 && c.seconds < best.seconds)) best = c;
+    };
+    auto add_candidate = [&](const u16& cand, bool high, bool allow_low, double seconds) {
+        Inferred c;
+        c.ok = true;
+        c.reading = cand;
+        c.seconds = seconds;
+        const int total = int(cand.size());
+        if (high || cand == reading) {
+            c.level = Confidence::High;
+            c.score = 1.0;
+            consider(c);
+            return;
         }
-    }
-    if (infer && !inferred && !deleted_tail_.empty() && deleted_tail_.size() >= reading.size() &&
-        deleted_tail_.compare(0, reading.size(), reading) == 0) {
-        // 厳密な先頭一致だけ (変換器での確かめは確かな方法が無いのでしない)。短い方から見て
-        // 結合した読みがそのまま残りの先頭に当たる。
-        inferred = true;
-        inferred_reading = reading;
+        int matched = best_matched_kana(cand, run_surfaces, has_word);
+        if (matched < 0) matched = 0;
+        c.score = total > 0 ? double(matched) / double(total) : 0.0;
+        if (matched >= total - 1) {
+            c.level = Confidence::Mid;
+            consider(c);
+        } else if (allow_low) {
+            c.level = Confidence::Low;
+            consider(c);
+        }
+    };
+    if (infer) {
+        if (exact) {
+            add_candidate(abandoned_reading_, true, false, age_of(abandoned_at_));
+        } else if (run_ok && !abandoned_reading_.empty()) {
+            const size_t n = abandoned_reading_.size();
+            if (run_commit == abandoned_commit_ && run_started >= abandoned_at_ &&
+                run_started - abandoned_at_ <= std::chrono::seconds(60) && n >= surface.size() && n <= surface.size() * 4) {
+                add_candidate(abandoned_reading_, false, true, age_of(abandoned_at_));
+            }
+        }
+        if (!deleted_tail_.empty()) {
+            const double age = age_of(deleted_at_);
+            if (deleted_tail_.size() >= reading.size() && deleted_tail_.compare(0, reading.size(), reading) == 0) {
+                // 短い方から見て、結合した読みがそのまま残りの先頭に当たる (厳密な先頭一致)。
+                add_candidate(reading, true, false, age);
+            }
+            // 打った読みが違っても、残りの読みの頭を断片の表記の辞書の読みで区切れるなら MID。
+            const size_t max_len = std::min<size_t>(deleted_tail_.size(), 16);
+            for (size_t e = 2; e <= max_len; e++) {
+                const u16 cand = deleted_tail_.substr(0, e);
+                const int matched = best_matched_kana(cand, run_surfaces, has_word);
+                if (matched < 0 || matched < int(e) - 1) continue;
+                Inferred c;
+                c.ok = true;
+                c.reading = cand;
+                c.level = cand == reading ? Confidence::High : Confidence::Mid;
+                c.score = double(matched) / double(e);
+                c.seconds = age;
+                consider(c);
+            }
+        }
     }
     const bool confirmed = exact;
     abandoned_reading_.clear();
     deleted_tail_.clear();
+    deleted_at_ = {};
     bump(reading, surface, 1);
-    if (inferred) {
-        bump(inferred_reading, surface, 1, true);
-        if (on_inferred) on_inferred(inferred_reading, surface);
+    if (infer && best.ok) {
+        if (best.level == Confidence::Low) {
+            offer_quasi(best.reading, surface, Confidence::Low);
+        } else {
+            bump(best.reading, surface, 1, true, best.level);
+            if (on_inferred) on_inferred(best.reading, surface);
+        }
     }
     if (on_learn) on_learn(reading, surface, confirmed);
 }
@@ -320,9 +481,27 @@ void UnknownWordLearner::observe(const u16& reading, const u16& surface, const K
 }
 
 // 準候補をタップして確定したとき、run を経由せずに回数を 1 つ進める。
+// LOW の推し量りで準候補にしていたものは、ここで学習に進めて知らせる。
 void UnknownWordLearner::confirm_quasi(const u16& reading, const u16& surface) {
     refresh();
+    bool was_inferred = false;
+    Confidence lv = Confidence::None;
+    int old_count = 0;
+    if (Entry* e = find_entry(reading))
+        for (const auto& s : e->surfaces)
+            if (s.word == surface) { was_inferred = s.inferred; lv = s.level; old_count = s.count; break; }
     bump(reading, surface, 1);
+    if (!was_inferred && lv == Confidence::Low && old_count < LEARN_THRESHOLD) {
+        Entry* e = find_entry(reading);
+        if (e)
+            for (auto& s : e->surfaces)
+                if (s.word == surface && s.count >= LEARN_THRESHOLD) {
+                    s.inferred = true;
+                    dirty_ = true;
+                    if (on_inferred) on_inferred(reading, surface);
+                    break;
+                }
+    }
 }
 
 // 変換せず消した読みを覚える。読みとして不正なら消す。
@@ -336,13 +515,15 @@ void UnknownWordLearner::note_abandoned_reading(const u16& reading) {
     abandoned_commit_ = commit_seq_;
 }
 
-// 文の途中で確定した前の分を除いた、消した残りの読み。厳密な先頭一致にだけ使う。
+// 文の途中で確定した前の分を除いた、消した残りの読み。厳密な先頭一致と辞書の読みの区切りに使う。
 void UnknownWordLearner::note_deleted_tail(const u16& reading) {
     if (!infer || reading.size() < 2 || reading.size() > 128 || !all_hiragana(reading)) {
         deleted_tail_.clear();
+        deleted_at_ = {};
         return;
     }
     deleted_tail_ = reading;
+    deleted_at_ = now ? now() : std::chrono::steady_clock::now();
 }
 
 void UnknownWordLearner::note_commit() {
