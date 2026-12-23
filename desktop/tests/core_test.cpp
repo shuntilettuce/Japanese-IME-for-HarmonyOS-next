@@ -1339,6 +1339,33 @@ int main(int argc, char** argv) {
             if (n != 5 || v.evicted.empty()) { printf("FAIL evict undo %d\n", n); failures++; }
             (void)u;
         }
+        {   // 押し出しで、消した候補 (回数 -1) と、読みに関係なく隠す表記の行 (読みが空) は残す・位置の詰めも正しい
+            const std::filesystem::path f = work / "learned_evict_hidden.json";
+            std::filesystem::remove(f);
+            {
+                std::ofstream out(f, std::ios::binary);
+                out << "{\"@w\":{\"@w\":2}";
+                out << ",\"kaku\":{\"sho\":-1}";
+                out << ",\"\":{\"kakushi\":-1}";
+                for (int i = 0; i < int(Learning::MAX_READINGS) - 2; i++) {
+                    out << ",\"yomi" << i << "\":{\"s" << i << "\":2}";
+                }
+                out << "}";
+            }
+            Learning h(f);
+            h.record(u"atara", u"snew", 2);
+            const bool hidden_kept = h.hidden(u"kaku", u"sho") && h.hidden(u"nanika", u"kakushi");
+            const bool old_gone = h.counts(u"yomi0").empty();
+            const auto moved = h.counts(u"yomi19997");
+            const auto added = h.counts(u"atara");
+            h.record(u"yomi19997", u"s19997", 2);   // 末尾から移した行を引ける (索引が直っている)
+            const auto moved2 = h.counts(u"yomi19997");
+            const bool moved_kept = moved.size() == 1 && moved[0].first == u"s19997" && moved[0].second == 2 &&
+                moved2.size() == 1 && moved2[0].second == 4;
+            const bool added_kept = added.size() == 1 && added[0].first == u"snew" && added[0].second == 2;
+            if (hidden_kept && old_gone && moved_kept && added_kept) printf("ok   learning: hidden survives eviction\n");
+            else { printf("FAIL learning: hidden eviction hidden %d gone %d moved %d added %d\n", int(hidden_kept), int(old_gone), int(moved_kept), int(added_kept)); failures++; }
+        }
     }
 
     // ---- ユーザー辞書

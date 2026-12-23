@@ -3077,7 +3077,14 @@ export class InputHandler {
       if (BRACKET_PAIRS[deleted] === this.pendingBracketClose) {
         this.setPendingBracketClose('');
       }
-      this.inputClient?.deleteForward(1);
+      if (this.hostSlow) {
+        const client = this.inputClient;
+        if (client !== undefined) {
+          this.enqueueHostAsync<boolean>('deleteForward', () => client.deleteForward(1));
+        }
+      } else {
+        this.inputClient?.deleteForward(1);
+      }
       // メールのドメインを出していたら、消した後の形で出し直す (@ を消したら帯を空に。ユーザー 2026-10-13)
       if (this.emailStripShown.length > 0 && (AppStorage.get<string[]>('predictions') ?? []).join('') === this.emailStripShown) {
         if (!this.showEmailDomains()) {
@@ -3197,7 +3204,14 @@ export class InputHandler {
       this.commitComposingShown();
     }
     if (this.captureTarget.length > 0) { return; }   // 辞書の登録中はアプリへ送らない
-    this.inputClient?.insertText('\n');
+    if (this.hostSlow) {
+      const client = this.inputClient;
+      if (client !== undefined) {
+        this.enqueueHostAsync<boolean>('insertText', () => client.insertText('\n'));
+      }
+    } else {
+      this.inputClient?.insertText('\n');
+    }
     this.markSentenceBoundary();
   }
 
@@ -3212,9 +3226,23 @@ export class InputHandler {
   //   enterKeyType: 0 UNSPECIFIED, 1 NONE, 2 GO, 3 SEARCH, 4 SEND, 5 NEXT, 6 DONE, 7 PREVIOUS, 8 NEWLINE
   private sendEnter(enterKeyType: number): void {
     if (enterKeyType === 8 || enterKeyType === 0 || enterKeyType === 1) {
-      this.inputClient?.insertText('\n');
+      if (this.hostSlow) {
+        const client = this.inputClient;
+        if (client !== undefined) {
+          this.enqueueHostAsync<boolean>('insertText', () => client.insertText('\n'));
+        }
+      } else {
+        this.inputClient?.insertText('\n');
+      }
     } else {
-      this.inputClient?.sendKeyFunction(enterKeyType);
+      if (this.hostSlow) {
+        const client = this.inputClient;
+        if (client !== undefined) {
+          this.enqueueHostAsync<boolean>('sendKeyFunction', () => client.sendKeyFunction(enterKeyType));
+        }
+      } else {
+        this.inputClient?.sendKeyFunction(enterKeyType);
+      }
     }
   }
 
@@ -4000,11 +4028,29 @@ export class InputHandler {
     // 本当の位置が取れるなら、1 字動かすたびに読み直して target まで (自分で数えるとずれた。selectByRange は
     // 範囲が空だとカーソルが動かなかった。どちらも 2026-10-14 実機)
     let cur = this.hostIndex();
+    // 遅いホストでは位置の読み直しが追いつかないので、要る歩数をまとめて列に並べる (前の確定より先に動かない)
+    if (this.hostSlow && cur >= 0 && target >= 0) {
+      const client = this.inputClient;
+      if (client === undefined) { return; }
+      const d = target > cur ? inputMethodEngine.Direction.CURSOR_RIGHT : inputMethodEngine.Direction.CURSOR_LEFT;
+      for (let i = Math.min(Math.abs(target - cur), 2000); i > 0; i--) {
+        this.markSelfEdit();
+        this.enqueueHostAsync<void>('moveCursor', () => client.moveCursor(d));
+      }
+      this.hostCursor = target;
+      return;
+    }
     if (cur >= 0 && target >= 0) {
       for (let guard = 0; cur !== target && guard < 2000; guard++) {
         this.markSelfEdit();
         try {
-          await this.inputClient?.moveCursor(target > cur ? inputMethodEngine.Direction.CURSOR_RIGHT : inputMethodEngine.Direction.CURSOR_LEFT);
+          if (this.hostSlow) {
+            const client = this.inputClient;
+            if (client === undefined) { break; }
+            this.enqueueHostAsync<void>('moveCursor', () => client.moveCursor(target > cur ? inputMethodEngine.Direction.CURSOR_RIGHT : inputMethodEngine.Direction.CURSOR_LEFT));
+          } else {
+            await this.inputClient?.moveCursor(target > cur ? inputMethodEngine.Direction.CURSOR_RIGHT : inputMethodEngine.Direction.CURSOR_LEFT);
+          }
         } catch (_e) {
           break;
         }
@@ -4027,7 +4073,13 @@ export class InputHandler {
     for (let i = 0; i < steps; i++) {
       try {
         this.markSelfEdit();
-        await this.inputClient?.moveCursor(dir);
+        if (this.hostSlow) {
+          const client = this.inputClient;
+          if (client === undefined) { break; }
+          this.enqueueHostAsync<void>('moveCursor', () => client.moveCursor(dir));
+        } else {
+          await this.inputClient?.moveCursor(dir);
+        }
       } catch (_e) {
         break; // 動かせなかった。これ以上ズレを広げずここで諦める。
       }
@@ -4056,7 +4108,14 @@ export class InputHandler {
       await this.moveHostCursorTo(op.at + op.text.length);
       try {
         this.markSelfEdit();
-        await this.inputClient?.deleteForward(op.text.length);
+        if (this.hostSlow) {
+          const client = this.inputClient;
+          if (client !== undefined) {
+            this.enqueueHostAsync<boolean>('deleteForward', () => client.deleteForward(op.text.length));
+          }
+        } else {
+          await this.inputClient?.deleteForward(op.text.length);
+        }
         this.markSelfEdit();
         this.hostCursor -= op.text.length;
         for (let i = 0; i < op.text.length; i++) { this.insertedBuffer.pop(); }
@@ -4069,7 +4128,14 @@ export class InputHandler {
       await this.moveHostCursorTo(op.at);
       try {
         this.markSelfEdit();
-        await this.inputClient?.insertText(op.text);
+        if (this.hostSlow) {
+          const client = this.inputClient;
+          if (client !== undefined) {
+            this.enqueueHostAsync<boolean>('insertText', () => client.insertText(op.text));
+          }
+        } else {
+          await this.inputClient?.insertText(op.text);
+        }
         this.markSelfEdit();
         this.hostCursor += op.text.length;
         for (const ch of op.text) { this.insertedBuffer.push(ch); }
@@ -4797,9 +4863,17 @@ export class InputHandler {
       const hi = this.hostIndex();
       const from = hi >= 0 ? hi : this.hostCursor;
       this.markSelfEdit();
-      this.inputClient?.moveCursor(inputMethodEngine.Direction.CURSOR_LEFT)
-        .then(() => { this.markSelfEdit(); this.pushHostMove(from); this.hostCursor -= 1; })
-        .catch((_e: Error) => {});
+      if (this.hostSlow) {
+        const client = this.inputClient;
+        if (client !== undefined) {
+          this.enqueueHostAsync<void>('moveCursor', () => client.moveCursor(inputMethodEngine.Direction.CURSOR_LEFT)
+            .then(() => { this.markSelfEdit(); this.pushHostMove(from); this.hostCursor -= 1; }));
+        }
+      } else {
+        this.inputClient?.moveCursor(inputMethodEngine.Direction.CURSOR_LEFT)
+          .then(() => { this.markSelfEdit(); this.pushHostMove(from); this.hostCursor -= 1; })
+          .catch((_e: Error) => {});
+      }
     }
   }
 
@@ -4832,9 +4906,17 @@ export class InputHandler {
       const hi = this.hostIndex();
       const from = hi >= 0 ? hi : this.hostCursor;
       this.markSelfEdit();
-      this.inputClient?.moveCursor(inputMethodEngine.Direction.CURSOR_RIGHT)
-        .then(() => { this.markSelfEdit(); this.pushHostMove(from); this.hostCursor += 1; })
-        .catch((_e: Error) => {});
+      if (this.hostSlow) {
+        const client = this.inputClient;
+        if (client !== undefined) {
+          this.enqueueHostAsync<void>('moveCursor', () => client.moveCursor(inputMethodEngine.Direction.CURSOR_RIGHT)
+            .then(() => { this.markSelfEdit(); this.pushHostMove(from); this.hostCursor += 1; }));
+        }
+      } else {
+        this.inputClient?.moveCursor(inputMethodEngine.Direction.CURSOR_RIGHT)
+          .then(() => { this.markSelfEdit(); this.pushHostMove(from); this.hostCursor += 1; })
+          .catch((_e: Error) => {});
+      }
     }
   }
 
@@ -5256,7 +5338,15 @@ export class InputHandler {
         this.cursorIntoPair = false;
         // insertText の直後に間を置かず動かすと無視される実機バグがあった (moveHostCursorTo のコメント) ので、少し待ってから
         setTimeout(() => {
-          this.inputClient?.moveCursor(inputMethodEngine.Direction.CURSOR_LEFT).then(() => { this.markSelfEdit(); this.hostCursor -= 1; }).catch(() => {});
+          if (this.hostSlow) {
+            const client = this.inputClient;
+            if (client !== undefined) {
+              this.enqueueHostAsync<void>('moveCursor', () => client.moveCursor(inputMethodEngine.Direction.CURSOR_LEFT)
+                .then(() => { this.markSelfEdit(); this.hostCursor -= 1; }));
+            }
+          } else {
+            this.inputClient?.moveCursor(inputMethodEngine.Direction.CURSOR_LEFT).then(() => { this.markSelfEdit(); this.hostCursor -= 1; }).catch(() => {});
+          }
         }, 30);
       }
       setTimeout(() => {

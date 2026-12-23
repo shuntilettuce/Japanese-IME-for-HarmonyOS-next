@@ -378,15 +378,33 @@ Learning::Undo Learning::record(const u16& reading, const u16& surface, int add,
     if (!e) {
         if (entries_.size() >= MAX_READINGS) {
             // 回数が少なく長く使っていない読みを捨てる (回数 1 は 30 日ぶん。20 回以上は同じ扱い)
+            // 消した候補 (回数 -1) と、読みに関係なく隠す表記の行 (読みが空) は捨てない
             const int t = today();
             auto score = [&](const Entry& x) {
                 int m = 0;
                 for (auto& c : x.counts) m = std::max(m, c.second);
                 return std::min(m / 2, 20) * 30 - (x.day > 0 ? t - x.day : 365);
             };
-            auto weakest = std::min_element(entries_.begin(), entries_.end(), [&](const Entry& a, const Entry& b) { return score(a) < score(b); });
-            entries_.erase(weakest);
-            reindex();
+            Entry* weakest = nullptr;
+            int weak_score = 0;
+            for (auto& x : entries_) {
+                if (x.reading.empty()) continue;
+                bool has_hidden = false;
+                for (auto& c : x.counts) if (c.second < 0) has_hidden = true;
+                if (has_hidden) continue;
+                const int sc = score(x);
+                if (!weakest || sc < weak_score) { weakest = &x; weak_score = sc; }
+            }
+            if (weakest) {
+                const size_t i = size_t(weakest - entries_.data());
+                const size_t last = entries_.size() - 1;
+                idx_.erase(entries_[i].reading);
+                if (i != last) {
+                    entries_[i] = std::move(entries_[last]);
+                    idx_[entries_[i].reading] = i;
+                }
+                entries_.pop_back();
+            }
         }
         entries_.push_back({reading, {}});
         idx_[reading] = entries_.size() - 1;

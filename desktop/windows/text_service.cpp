@@ -126,7 +126,7 @@ bool shortcut_compose_event(const std::string& id, KeyEvent& ev) {
 }  // namespace
 
 TextService::TextService() { dll_add_ref(); }
-TextService::~TextService() { dll_release(); }
+TextService::~TextService() { pos_stop(); dll_release(); }
 
 // ---------------------------------------------------------------- IUnknown
 
@@ -345,6 +345,7 @@ STDMETHODIMP TextService::Deactivate() {
     finish_composition(TF_ES_SYNC);   // 後回しにすると下の composer_.reset() の後に動いて確定できない
     live_stop();
     layout_stop();
+    pos_stop();
     cand_.destroy();
     strip_.destroy();
     if (langbar_) {
@@ -1055,6 +1056,13 @@ void CALLBACK TextService::pos_timer_proc(HWND, UINT, UINT_PTR id, DWORD) {
     self->edit(keep.Get(), TF_ES_ASYNCDONTCARE | TF_ES_READ, [self, keep](TfEditCookie ec) {
         if (self->composer_ && self->comp_) self->update_candidates(ec, keep.Get(), self->composer_->view());
     });
+}
+
+void TextService::pos_stop() {
+    if (pos_timer_) KillTimer(nullptr, pos_timer_);
+    pos_timer_ = 0;
+    pos_ctx_.Reset();
+    if (g_pos_owner == this) g_pos_owner = nullptr;
 }
 
 void TextService::live_stop() {

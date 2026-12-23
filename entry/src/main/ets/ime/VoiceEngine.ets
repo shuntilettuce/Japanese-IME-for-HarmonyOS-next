@@ -48,6 +48,7 @@ export class VoiceEngine {
   private preparing: boolean = false;
   private pendingDone: Array<() => void> = [];
   private recording: boolean = false;
+  private gen: number = 0;
   private cap: audio.AudioCapturer | undefined = undefined;
   private pcm: Int16Array = new Int16Array(0);
   private n: number = 0;
@@ -112,7 +113,9 @@ export class VoiceEngine {
     if (this.state === VoiceState.IDLE) {
       if (!this.opened) {
         this.set(VoiceState.LOADING);
+        const g = this.gen;
         this.prepare(() => {
+          if (g !== this.gen) { return; }   // 準備中に閉じられた
           if (this.opened) {
             this.state = VoiceState.IDLE;
             this.start();
@@ -128,6 +131,7 @@ export class VoiceEngine {
 
   // 録音を始める (音声入力のボタンを押した時だけ呼ぶ)
   private start(): void {
+    const g = this.gen;
     this.pcm = new Int16Array(VoiceEngine.RATE * VoiceEngine.MAX_SEC);
     this.n = 0;
     this.recording = true;
@@ -142,7 +146,7 @@ export class VoiceEngine {
       capturerInfo: { source: audio.SourceType.SOURCE_TYPE_MIC, capturerFlags: 0 },
     };
     audio.createAudioCapturer(options).then((cap: audio.AudioCapturer) => {
-      if (!this.recording) {
+      if (!this.recording || g !== this.gen) {
         cap.release().catch((_e: Error) => {});
         return;
       }
@@ -151,16 +155,16 @@ export class VoiceEngine {
         this.onData(buf);
       });
       cap.start().then(() => {
-        if (!this.recording || this.cap !== cap) {
+        if (!this.recording || g !== this.gen || this.cap !== cap) {
           this.stopCap(cap);
         }
       }).catch((e: Error) => {
         console.error('shuntiIME voice start error', JSON.stringify(e));
-        this.failStart(cap);
+        this.failStart(cap, g);
       });
     }).catch((e: Error) => {
       console.error('shuntiIME voice create error', JSON.stringify(e));
-      this.failStart(undefined);
+      this.failStart(undefined, g);
     });
   }
 
@@ -190,7 +194,8 @@ export class VoiceEngine {
     }
   }
 
-  private failStart(cap: audio.AudioCapturer | undefined): void {
+  private failStart(cap: audio.AudioCapturer | undefined, g: number): void {
+    if (g !== this.gen) { return; }   // 取り消した後の失敗は捨てる
     this.recording = false;
     this.cap = undefined;
     if (cap !== undefined) {
@@ -210,17 +215,18 @@ export class VoiceEngine {
     this.cap = undefined;
     this.stopCap(cap);
     this.set(VoiceState.BUSY);
+    const g = this.gen;
     const len = this.n;
     const x = new Float32Array(len);
     for (let i = 0; i < len; i++) { x[i] = this.pcm[i] / 32768; }
-    this.recognize(x, len);
+    this.recognize(x, len, g);
   }
 
-  private recognize(x: Float32Array, len: number): void {
+  private recognize(x: Float32Array, len: number, g: number): void {
     const t0 = Date.now();
     if (len < VoiceEngine.RATE / 4) {
       this.lastMs = Date.now() - t0;
-      this.finishRecognize([]);
+      this.finishRecognize([], g);
       return;
     }
     const buf = x.buffer.slice(0, x.byteLength) as ArrayBuffer;
@@ -229,15 +235,16 @@ export class VoiceEngine {
       const cands = out.length > 2 ? out.slice(2).filter((s: string) => s.length > 0) : [];
       const lines = cands.length > 0 ? kkc.voiceTree() : [];
       const t = cands.length > 0 ? VoiceTree.parse(lines) : undefined;
-      this.finishRecognize(cands, t, t !== undefined ? lines : []);
+      this.finishRecognize(cands, g, t, t !== undefined ? lines : []);
     }).catch((e: Error) => {
       console.error('shuntiIME voice recognize error', JSON.stringify(e));
       this.lastMs = Date.now() - t0;
-      this.finishRecognize([]);
+      this.finishRecognize([], g);
     });
   }
 
-  private finishRecognize(cands: string[], t?: VoiceTree, lines?: string[]): void {
+  private finishRecognize(cands: string[], g: number, t?: VoiceTree, lines?: string[]): void {
+    if (g !== this.gen) { return; }   // 取り消した後の結果は捨てる (知らせも出さない)
     this.state = VoiceState.IDLE;
     this.tree = t;
     this.treeLines = lines ?? [];
@@ -247,12 +254,19 @@ export class VoiceEngine {
 
   /** 録音を捨てて止める (キーボードを閉じた時) */
   cancel(): void {
-    if (this.state !== VoiceState.RECORDING) { return; }
-    this.recording = false;
-    const cap = this.cap;
-    this.cap = undefined;
-    if (cap !== undefined) { this.stopCap(cap); }
-    this.set(VoiceState.IDLE);
+    this.gen++;
+    if (this.state === VoiceState.RECORDING) {
+      this.recording = false;
+      const cap = this.cap;
+      this.cap = undefined;
+      if (cap !== undefined) { this.stopCap(cap); }
+      this.set(VoiceState.IDLE);
+      return;
+    }
+    if (this.state === VoiceState.LOADING || this.state === VoiceState.BUSY) {
+      this.recording = false;
+      this.set(VoiceState.IDLE);
+    }
   }
 }
 

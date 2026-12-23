@@ -109,6 +109,7 @@ private:
     int pos_tries_ = 0;
     Microsoft::WRL::ComPtr<ITfContext> pos_ctx_;
     void pos_retry(ITfContext* ctx);
+    void pos_stop();
     static void CALLBACK pos_timer_proc(HWND, UINT, UINT_PTR, DWORD);
     void apply_settings();
     void begin_input(TfEditCookie ec, ITfContext* ctx);
