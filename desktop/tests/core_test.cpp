@@ -627,6 +627,49 @@ int main(int argc, char** argv) {
         if (!has(number_forms(u"12345678"), u"1234万5678") || !has(number_forms(u"1000000"), u"100万") || !has(number_forms(u"1000000"), u"百万")) { printf("FAIL number big\n"); failures++; }
         if (!number_forms(u"01").empty() || !number_forms(u"3a").empty() || !number_forms(u"123456789012345678901").empty()) { printf("FAIL number reject\n"); failures++; }
     }
+    {   // 小さい数の読みの数字 (いち -> 1・に -> 2・ご -> 5・じゅう -> 10) が普通の語を押しのけない (2026-12-24)
+        auto cands = [&](const char16_t* r) { Conversion cv = conv.convert(u"", r, 10); return cv.cands; };
+        auto is_digits = [](const u16& s) {
+            if (s.empty()) return false;
+            for (char16_t c : s) if (!((c >= u'0' && c <= u'9') || (c >= 0xFF10 && c <= 0xFF19))) return false;
+            return true;
+        };
+        auto has_ascii_digit = [](const u16& s) {
+            for (char16_t c : s) if (c >= u'0' && c <= u'9') return true;
+            return false;
+        };
+        auto top = [&](const char16_t* r) { auto v = cands(r); return v.empty() ? u16() : v[0]; };
+        auto first_digit_in = [&](const std::vector<u16>& v) {
+            for (size_t i = 0; i < v.size(); i++) if (is_digits(v[i])) return int(i);
+            return -1;
+        };
+        const u16 i_top = top(u"いち");
+        if (i_top != u"1" && i_top != u"１" && (i_top == u"位置" || i_top == u"一")) printf("ok   small number いち top: %s\n", u8(i_top).c_str());
+        else { printf("FAIL small number いち top: %s\n", u8(i_top).c_str()); failures++; }
+        const u16 n_top = top(u"に");
+        if (n_top != u"2" && n_top != u"２") printf("ok   small number に top: %s\n", u8(n_top).c_str());
+        else { printf("FAIL small number に top: %s\n", u8(n_top).c_str()); failures++; }
+        const u16 g_top = top(u"ご");
+        if (g_top != u"5" && g_top != u"５") printf("ok   small number ご top: %s\n", u8(g_top).c_str());
+        else { printf("FAIL small number ご top: %s\n", u8(g_top).c_str()); failures++; }
+        const u16 sent_top = top(u"いちになる");
+        if (!has_ascii_digit(sent_top)) printf("ok   small number いちになる top: %s\n", u8(sent_top).c_str());
+        else { printf("FAIL small number いちになる top: %s\n", u8(sent_top).c_str()); failures++; }
+        for (const char16_t* r : {u"いち", u"に", u"さん", u"よん", u"し", u"ご", u"ろく", u"なな", u"しち", u"はち", u"きゅう", u"く", u"ぜろ", u"れい", u"じゅう"}) {
+            auto v = cands(r);
+            const int at = first_digit_in(v);
+            if (at < 0 || at >= 5) printf("ok   small number digit not in top 5: %s (%d)\n", u8(u16(r)).c_str(), at);
+            else { printf("FAIL small number digit in top 5: %s at %d [%s]\n", u8(u16(r)).c_str(), at, u8(v[size_t(at)]).c_str()); failures++; }
+        }
+        auto big = cands(u"にせんえん");
+        bool has_big = false;
+        for (size_t i = 0; i < big.size() && i < 3; i++) has_big = has_big || big[i] == u"2000円" || big[i] == u"2,000円";
+        if (has_big) printf("ok   number にせんえん top 3\n");
+        else { printf("FAIL number にせんえん top 3\n"); failures++; }
+        auto typed = cands(u"2000");
+        if (!typed.empty() && typed[0] == u"2000") printf("ok   digits typed stay: %s\n", u8(typed[0]).c_str());
+        else { printf("FAIL digits typed stay\n"); failures++; }
+    }
     {   // 時間を指定して学習を戻す: 控えの時刻より新しい分だけ、元の値へ (2026-10-30)
         const std::filesystem::path d = work / "forget";
         std::error_code ec;

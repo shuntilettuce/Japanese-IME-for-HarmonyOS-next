@@ -582,6 +582,26 @@ bool parse_num(const ustr& r, int64_t& v) {
     return parse(r, v, sk) && !sk;
 }
 
+// 数字だけの表記か (半角・全角のアラビア数字)
+bool digit_surface(const ustr& s) {
+    if (s.empty()) return false;
+    for (char32_t c : s)
+        if (!((c >= U'0' && c <= U'9') || (c >= 0xFF10 && c <= 0xFF19))) return false;
+    return true;
+}
+
+// 読みが小さい数 (0〜10。いち・に・ご・じゅう など) か
+bool small_number_reading(const ustr& r) {
+    int64_t v;
+    if (parse_num(r, v)) return v >= 0 && v <= 10;
+    bool sk;
+    return parse(r, v, sk) && v >= 0 && v <= 10;
+}
+
+// 小さい数の読みの数字だけのエッジの上乗せ。辞書の最大コスト (32,300) より大きくして、
+// 同じ区間の普通の語に必ず負けるようにする (いち -> 1 が 位置 を押しのけるのを止める。2026-12-24)
+constexpr int32_t SMALL_NUMBER_DIGIT_PENALTY = 100000;
+
 void number_edges(const Lex& L, const ustr& r, std::vector<Edge>& out) {
     const int base = 4000, per_char = -150;
     // 符号 + 1 字の数 (まいなすご -> -5、まいなすごど -> -5度)。2 字以上の数は下の決まりで符号を付ける
@@ -1587,6 +1607,11 @@ std::vector<Edge> edges(const Lex& L, const ustr& r, const UserList* user = null
         ty.erase(std::unique(ty.begin(), ty.end(), [](const Edge& x, const Edge& y) { return x.s == y.s && x.e == y.e && x.surf == y.surf; }), ty.end());
         for (auto& ed : ty) out.push_back(std::move(ed));
     }
+    // 小さい数の読み (いち・に・ご・じゅう …) の数字だけの表記 (1・１) は、数・辞書・その他のどの入口から来ても重くする
+    // (1 位の経路や候補の上に来ないように。漢数字 (一・二) は普通の並びのまま)
+    for (auto& ed : out)
+        if (digit_surface(ed.surf) && small_number_reading(r.substr(size_t(ed.s), size_t(ed.e - ed.s))))
+            ed.cost += SMALL_NUMBER_DIGIT_PENALTY;
     return out;
 }
 
@@ -4682,6 +4707,14 @@ KKC_API int kkc_convert(kkc_engine* e, const uint16_t* ctx, int nctx, const uint
     {
         auto pri = [](int k) { static const int P[] = {9, 0, 1, 2, 5, 9, 3, 4, 0, 9}; return k >= 0 && k < 10 ? P[k] : 9; };
         std::stable_sort(e->suggest.begin(), e->suggest.end(), [&](const auto& x, const auto& y) { return pri(x.first) < pri(y.first); });
+    }
+    // 読みが小さい数 (いち・に・ご・じゅう …) なら、数字だけの候補は 6 位から後ろに (候補に足す処理の後でまとめて)
+    if (small_number_reading(r)) {
+        std::vector<ustr> keep, digits;
+        for (auto& c : res) (digit_surface(c) ? digits : keep).push_back(c);
+        if (keep.size() >= 5) for (auto& c : digits) keep.push_back(c);
+        res.swap(keep);
+        if (int(res.size()) > maxout) res.resize(size_t(maxout));
     }
     std::vector<uint16_t> buf;
     for (auto& s : res) { to16(s, buf); buf.push_back(0); }
