@@ -31,6 +31,8 @@ export const convert: (ctx: string, kana: string, max: number, keys?: string, sp
 export const convertAsync: (ctx: string, kana: string, max: number, keys?: string, span?: number[]) => Promise<KkcResult>;
 /** 予測: 読みが prefix で始まり、あと maxExtra 字までの辞書の語を、よく使う順に最大 maxOut 個 */
 export const complete: (prefix: string, maxExtra: number, maxOut: number) => string[];
+/** 読み・表記の語が辞書にあるか (PC 版 Converter::has_word。未知語の MID 照合に使う) */
+export const hasWord: (reading: string, surface: string) => boolean;
 /** ユーザー辞書を入れ直す。forms は [読み, 表記, 代表語の読み, 代表語の表記] を 4 つずつ並べたもの。入った形の数を返す。
  * lids は形ごとの品詞の左 ID (省略可)。0 以上の形は辞書のその品詞の仲間の項目として置く */
 export const setUserWords: (forms: string[], bonus: number, lids?: number[]) => number;

@@ -65,6 +65,8 @@ export struct CandidateBar {
   // まだ LEARN_THRESHOLD 未満の未知語(準候補)。通常候補と見分けが付くよう
   // 点線の縁取りだけ足す (UnknownWordLearner.quasiCandidates 参照)。
   @StorageLink('quasiCandidateSurfaces') quasiCandidateSurfaces: string[] = [];
+  // 推し量った読みで覚えた候補。小さな点で示す (UnknownWordLearner.inferredFlags)。
+  @StorageLink('inferredCandidateSurfaces') inferredCandidateSurfaces: string[] = [];
   // 提案 (打ち間違いの直し・日付・住所・絵文字…)。候補の帯の 1 位のすぐ後ろに、青枠で見分けられるようにして並べる
   // (ひらがなの帯の中に分けて出すのはやめた。ユーザー 2026-10-15)
   @StorageLink('suggestList') suggestList: string[] = [];
@@ -161,7 +163,11 @@ export struct CandidateBar {
               .border({ width: 1, color: kbTheme(this.isDark).accent })
               .onClick(() => { InputHandler.getInstance().commitSuggestion(index - 2); })
             }
-            Row() {
+            Row({ space: 4 }) {
+              if (this.inferredCandidateSurfaces.includes(candidate)) {
+                Circle({ width: 4, height: 4 })
+                  .fill(index === this.selectedIndex ? kbTheme(this.isDark).onAccent : kbTheme(this.isDark).accent)
+              }
               Text(this.typoTop.length > 0 && candidate === this.typoTop ? `“${candidate}”` : candidate)
                 .fontFamily(JP_FONT_FAMILY)
                 .fontSize(this.chipFontSize())

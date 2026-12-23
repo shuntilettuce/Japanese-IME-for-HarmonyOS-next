@@ -9,6 +9,7 @@ export struct ExpandedCandidateView {
   @Prop selectedIndex: number = 0;
   @StorageLink('isDark') isDark: boolean = false;
   @StorageLink('quasiCandidateSurfaces') quasiCandidateSurfaces: string[] = [];
+  @StorageLink('inferredCandidateSurfaces') inferredCandidateSurfaces: string[] = [];
   @StorageLink('oneHandedMode') oneHandedMode: boolean = false;
   @StorageLink('oneHandedSide') oneHandedSide: string = 'right';
   // Same long-press-to-delete affordance as the candidate bar; see CandidateBar
@@ -80,17 +81,25 @@ export struct ExpandedCandidateView {
           Grid() {
             ForEach(this.candidates, (candidate: string, index: number) => {
               GridItem() {
-                Text(candidate)
-                  .fontFamily(JP_FONT_FAMILY)
-                  .fontSize(18)
-                  .fontWeight(index === this.selectedIndex ? FontWeight.Bold : FontWeight.Normal)
-                  .width('100%').textAlign(TextAlign.Center)
-                  .padding({ top: 12, bottom: 12 }).borderRadius(8)
-                  .backgroundColor(index === this.selectedIndex ? kbTheme(this.isDark).accent : kbTheme(this.isDark).candidateBg)
-                  .fontColor(index === this.selectedIndex ? kbTheme(this.isDark).onAccent : kbTheme(this.isDark).textPrimary)
-                  .border(this.quasiCandidateSurfaces.includes(candidate) ? {
-                    width: 1, color: kbTheme(this.isDark).textSecondary, style: BorderStyle.Dotted,
-                  } : { width: 0 })
+                Stack({ alignContent: Alignment.TopStart }) {
+                  Text(candidate)
+                    .fontFamily(JP_FONT_FAMILY)
+                    .fontSize(18)
+                    .fontWeight(index === this.selectedIndex ? FontWeight.Bold : FontWeight.Normal)
+                    .width('100%').textAlign(TextAlign.Center)
+                    .padding({ top: 12, bottom: 12 }).borderRadius(8)
+                    .backgroundColor(index === this.selectedIndex ? kbTheme(this.isDark).accent : kbTheme(this.isDark).candidateBg)
+                    .fontColor(index === this.selectedIndex ? kbTheme(this.isDark).onAccent : kbTheme(this.isDark).textPrimary)
+                    .border(this.quasiCandidateSurfaces.includes(candidate) ? {
+                      width: 1, color: kbTheme(this.isDark).textSecondary, style: BorderStyle.Dotted,
+                    } : { width: 0 })
+                  if (this.inferredCandidateSurfaces.includes(candidate)) {
+                    Circle({ width: 5, height: 5 })
+                      .fill(index === this.selectedIndex ? kbTheme(this.isDark).onAccent : kbTheme(this.isDark).accent)
+                      .margin({ left: 7, top: 7 })
+                  }
+                }
+                .width('100%')
               }
               .bindPopup(this.menuIndex === index, {
                 builder: this.DeleteMenu,

@@ -174,6 +174,12 @@ export class AiConverter {
     return AiConverter.convertNow('', reading, 30).cands.indexOf(surface) >= 0;
   }
 
+  // 読み・表記の語が辞書にあるか (PC 版 Converter::has_word)。未知語の MID 照合に使う
+  static hasWord(reading: string, surface: string): boolean {
+    if (!AiConverter.ready || reading.length === 0 || surface.length === 0) { return false; }
+    return kkc.hasWord(reading, surface);
+  }
+
   // ユーザー辞書。登録した語を辞書の語と同じく変換の網に入れ、モデルが文脈で採点する
   // (読みが文の途中に出てきても候補になる)。品詞の左右 ID とコストは、辞書にある同じ品詞・同じ活用の形の代表語から写す
   // (Android 版 UserDict.kt・PC 版と同じ決まり)。動詞と形容詞は、代表語の活用形と同じ語尾の形も作って入れる

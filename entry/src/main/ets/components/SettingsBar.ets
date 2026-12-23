@@ -52,6 +52,7 @@ export struct SettingsBar {
   @StorageLink('alphabetKeyboardLayout') alphabetKeyboardLayout: string = 'QWERTY';
   @StorageLink('numericPadEnabled') numericPadEnabled: boolean = false;
   @StorageLink('aiLearn') aiLearn: boolean = false;
+  @StorageLink('inferReadings') inferReadings: boolean = true;
   @StorageLink('voiceEnabled') voiceEnabled: boolean = false;
   @StorageLink('voiceLearn') voiceLearn: boolean = false;
   @StorageLink('hapticEnabled') hapticEnabled: boolean = false;
@@ -766,6 +767,32 @@ export struct SettingsBar {
           .selectedColor(kbTheme(this.isDark).accent)
           .onChange((isOn: boolean) => {
             InputHandler.getInstance().setAiLearnEnabled(isOn);
+          })
+      }
+      .width('100%')
+      .padding({ top: 12, bottom: 12 })
+
+      Divider().color(kbTheme(this.isDark).divider)
+
+      Row() {
+        Column({ space: 2 }) {
+          Text('読みを推し量って覚える')
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(14)
+            .fontColor(kbTheme(this.isDark).textPrimary)
+          Text('消した読みや文の途中で消した続きから読みを推し量って覚えます')
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(10)
+            .fontColor(kbTheme(this.isDark).textSecondary)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: this.inferReadings })
+          .width(44)
+          .height(26)
+          .selectedColor(kbTheme(this.isDark).accent)
+          .onChange((isOn: boolean) => {
+            InputHandler.getInstance().setInferReadings(isOn);
           })
       }
       .width('100%')

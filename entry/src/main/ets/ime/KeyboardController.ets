@@ -18,7 +18,8 @@ import { SettingsStore, KeyboardSettings, isDarkFromConfiguration, isDarkFromRes
 import { findPredictiveCompletion } from './PredictivePhrases';
 import { NextWordPredictor } from './NextWordPredictor';
 import { PredictiveConversion } from './PredictiveConversion';
-import { UnknownWordLearner } from './UnknownWordLearner';
+import { UnknownWordLearner, inferredNotice } from './UnknownWordLearner';
+import type { LearnedStore } from './UnknownWordLearner';
 import { ShortTermMemory } from './ShortTermMemory';
 // デバッグビルドでだけ記録する (BuildProfile.DEBUG に連動、InputLog.ets 冒頭参照)。
 import { InputLog, DEBUG_INPUT_LOG, SECURE_PATTERNS } from './InputLog';
@@ -835,7 +836,7 @@ export class InputHandler {
       })
       .then((val: dataPreferences.ValueType) => {
         try {
-          const data = JSON.parse(String(val)) as Record<string, Record<string, number>>;
+          const data = JSON.parse(String(val)) as LearnedStore;
           UnknownWordLearner.setLearned(data);
         } catch (_e) {
           InputHandler.keepBroken(this.unknownWordPrefs, val);
@@ -880,6 +881,11 @@ export class InputHandler {
       KanaKanjiConverter.recordChoice(r, s);
       this.saveLearning();
       InputLog.recordKnownAssembly(r, s);
+    };
+    UnknownWordLearner.hasWord = (r: string, s: string): boolean => AiConverter.hasWord(r, s);
+    UnknownWordLearner.onInferred = (r: string, s: string) => {
+      this.saveUnknownWords();
+      promptAction.showToast({ message: inferredNotice(s, r) });
     };
     // 必ず最後。収集の初期化で例外が出ても、上の本来の初期化を巻き込まない。
     this.setupInputLog(ctx);
@@ -1011,6 +1017,7 @@ export class InputHandler {
         AppStorage.setOrCreate('numericPadEnabled', s.numericPadEnabled);
         AppStorage.setOrCreate('aiLearn', s.aiLearn);
         if (this.imeContext) { AiConverter.setAiLearn(s.aiLearn, this.imeContext.filesDir); }
+        this.applyInferReadings(s.inferReadings);
         AppStorage.setOrCreate('voiceEnabled', s.voiceEnabled);
         AppStorage.setOrCreate('voiceLearn', s.voiceLearn);
         // 提案を分ける・英数字キーボードの変換・キーボード内の表示は設定を廃止して決め打ち
@@ -1546,6 +1553,19 @@ export class InputHandler {
     }
   }
 
+  // 読みを推し量って覚える (設定、既定オン)
+  applyInferReadings(enabled: boolean): void {
+    AppStorage.setOrCreate('inferReadings', enabled);
+    UnknownWordLearner.infer = enabled;
+  }
+
+  setInferReadings(enabled: boolean): void {
+    this.applyInferReadings(enabled);
+    if (this.imeContext) {
+      SettingsStore.saveInferReadings(this.imeContext, enabled);
+    }
+  }
+
   // ---- 声の入力 (2026-12-09) ----
   // Android 版 KkcIme と同じ流れ: 何も入力していない時に候補バーの左端にマイク。押すと声の画面を出して録音し、
   // もう一度押す (か「確定」) で止めて変換する。声はこの端末の中だけで変換し、外には送らない
@@ -2050,8 +2070,10 @@ export class InputHandler {
     for (const reading of Object.keys(counts)) {
       const entry = counts[reading];
       for (const surface of Object.keys(entry)) {
-        if (entry[surface] < InputHandler.SUGGEST_MIN_COUNT) { continue; }
-        rows.push(`${reading}\t${surface}\t${entry[surface]}`);
+        const v = entry[surface];
+        const count = typeof v === 'number' ? v : v.count;
+        if (count < InputHandler.SUGGEST_MIN_COUNT) { continue; }
+        rows.push(`${reading}\t${surface}\t${count}`);
       }
     }
     rows.sort((a: string, b: string) => {
@@ -2616,6 +2638,18 @@ export class InputHandler {
     this.saveUnknownWords();
   }
 
+  // 文の途中で固定した前 (AiConverter.frozenKana) を残して、後ろの読みを消し切った。
+  private noteDeletedTailIfFrozen(composing: string, pending: string): void {
+    if (pending.length > 0) { return; }
+    const fk = AiConverter.frozenKana();
+    if (fk.length === 0 || composing !== fk) { return; }
+    const wm = this.composingWatermark;
+    if (wm.length > fk.length && wm.startsWith(fk)) {
+      UnknownWordLearner.noteDeletedTail(wm.slice(fk.length));
+      this.composingWatermark = composing;
+    }
+  }
+
   // The individual words a commit consists of, newest-relevant last: every 文節
   // surface when a multi-segment sentence was committed (recovered from the same
   // alignment learnCommit uses), otherwise the whole text as one word. Splitting
@@ -2802,6 +2836,7 @@ export class InputHandler {
     AppStorage.setOrCreate('composingText', '');
     AppStorage.setOrCreate('pendingRomaji', '');
     AppStorage.setOrCreate('candidates', [] as string[]);
+    AppStorage.setOrCreate('inferredCandidateSurfaces', [] as string[]);
     AppStorage.setOrCreate('selectedCandidateIndex', 0);
     AppStorage.setOrCreate('inputState', InputState.IDLE);
     AppStorage.setOrCreate('keyboardSubMode', 'kana');
@@ -2851,6 +2886,7 @@ export class InputHandler {
     AppStorage.setOrCreate('composingText', '');
     AppStorage.setOrCreate('pendingRomaji', '');
     AppStorage.setOrCreate('candidates', [] as string[]);
+    AppStorage.setOrCreate('inferredCandidateSurfaces', [] as string[]);
     AppStorage.setOrCreate('predictions', [] as string[]);
     this.recentWords = [];
     this.predictionWordGroups = [];
@@ -3132,6 +3168,7 @@ export class InputHandler {
     if (state === InputState.SELECTING) {
       InputLog.recordDeleteChar('', InputState.SELECTING);
       AppStorage.setOrCreate('candidates', [] as string[]);
+      AppStorage.setOrCreate('inferredCandidateSurfaces', [] as string[]);
       AppStorage.setOrCreate('inputState', InputState.COMPOSING);
       return;
     }
@@ -3156,6 +3193,7 @@ export class InputHandler {
 
       const composing = AppStorage.get<string>('composingText') ?? '';
       const newPending = AppStorage.get<string>('pendingRomaji') ?? '';
+      this.noteDeletedTailIfFrozen(composing, newPending);
       if (composing.length === 0 && newPending.length === 0) {
         AppStorage.setOrCreate('inputState', InputState.IDLE);
       }
@@ -3575,6 +3613,7 @@ export class InputHandler {
     AiConverter.clearSuggestion();
     AppStorage.setOrCreate('pendingRomaji', '');
     AppStorage.setOrCreate('candidates', [] as string[]);
+    AppStorage.setOrCreate('inferredCandidateSurfaces', [] as string[]);
     AppStorage.setOrCreate('selectedCandidateIndex', 0);
     AppStorage.setOrCreate('bunsetsuTexts', [] as string[]);
     AppStorage.setOrCreate('bunsetsuRaw', [] as string[]);
@@ -4546,6 +4585,7 @@ export class InputHandler {
       }
       AppStorage.setOrCreate('candidates', [] as string[]);
       AppStorage.setOrCreate('quasiCandidateSurfaces', [] as string[]);
+      AppStorage.setOrCreate('inferredCandidateSurfaces', [] as string[]);
       return;
     }
     if (this.zhTyping() && /^[a-z]+$/.test(composing)) {
@@ -4556,6 +4596,7 @@ export class InputHandler {
       this.predictionWordGroups = [];
       AppStorage.setOrCreate('candidates', zr.cands.length > 0 ? zr.cands : [composing]);
       AppStorage.setOrCreate('quasiCandidateSurfaces', [] as string[]);
+      AppStorage.setOrCreate('inferredCandidateSurfaces', [] as string[]);
       return;
     }
     this.zhCands = [];
@@ -4747,6 +4788,12 @@ export class InputHandler {
       shown.splice(kanaAt, 1);
       shown.splice(4, 0, target);
     }
+    const inferred: string[] = [];
+    const inferredFlags = UnknownWordLearner.inferredFlags(target, shown);
+    for (let i = 0; i < shown.length; i++) {
+      if (inferredFlags[i]) { inferred.push(shown[i]); }
+    }
+    AppStorage.setOrCreate('inferredCandidateSurfaces', inferred);
     AppStorage.setOrCreate('candidates', shown);
     AppStorage.setOrCreate('selectedCandidateIndex', 0);
     if (DEBUG_INPUT_LOG) {
@@ -5140,6 +5187,12 @@ export class InputHandler {
     AppStorage.setOrCreate('bunsetsuCurrent', this.bCur);
     const seg = this.bSegs[this.bCur];
     const cands = SuppressedCandidates.filter(seg, this.bunsetsuCandidates(this.bCur));
+    const inferred: string[] = [];
+    const inferredFlags = UnknownWordLearner.inferredFlags(seg, cands);
+    for (let i = 0; i < cands.length; i++) {
+      if (inferredFlags[i]) { inferred.push(cands[i]); }
+    }
+    AppStorage.setOrCreate('inferredCandidateSurfaces', inferred);
     AppStorage.setOrCreate('candidates', cands);
     AppStorage.setOrCreate('selectedCandidateIndex', 0);
     AppStorage.setOrCreate('inputState', InputState.BUNSETSU);
@@ -5319,6 +5372,7 @@ export class InputHandler {
         `${previewCommitted ? 'preview' : 'direct'}${opts?.raw === true ? ' raw' : ''}`);
     }
     if (finalText.length > 0) {
+      UnknownWordLearner.noteCommit();
       for (let i = 0; i < finalText.length; i++) {
         this.insertedBuffer.push(finalText[i]);
       }
