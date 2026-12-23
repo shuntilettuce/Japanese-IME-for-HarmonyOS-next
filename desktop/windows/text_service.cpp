@@ -1358,24 +1358,211 @@ void TextService::place_fallback(bool ok, RECT& rc, HWND hwnd) {
     }
 }
 
+namespace {
+
+bool pos_rect_nonempty(const RECT& r) { return r.right > r.left || r.bottom > r.top; }
+
+LONG pos_span_gap(LONG a0, LONG a1, LONG b0, LONG b1) {
+    if (a1 < b0) return b0 - a1;
+    if (b1 < a0) return a0 - b1;
+    return 0;
+}
+
+LONG pos_line_height(const RECT& sel, const RECT& range) {
+    if (sel.bottom > sel.top) return sel.bottom - sel.top;
+    if (range.bottom > range.top) return range.bottom - range.top;
+    return 1;
+}
+
+bool pos_in_monitor(const RECT& r, HWND hwnd) {
+    MONITORINFO mi = {sizeof mi};
+    HMONITOR mon = MonitorFromWindow(hwnd ? hwnd : GetForegroundWindow(), MONITOR_DEFAULTTONEAREST);
+    if (!mon || !GetMonitorInfoW(mon, &mi)) return true;
+    RECT hit;
+    return IntersectRect(&hit, &r, &mi.rcMonitor) != FALSE;
+}
+
+bool pos_in_window(const RECT& r, HWND root) {
+    RECT w = {};
+    if (!root || !GetWindowRect(root, &w)) return true;
+    const POINT c = {(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+    return PtInRect(&w, c) != FALSE;
+}
+
+std::string pos_rect_text(const RECT& r) {
+    char b[96];
+    snprintf(b, sizeof b, "(%ld,%ld,%ld,%ld)", r.left, r.top, r.right, r.bottom);
+    return b;
+}
+
+std::string pos_hr_text(HRESULT hr) {
+    char b[24];
+    snprintf(b, sizeof b, "0x%08lX", (unsigned long)hr);
+    return b;
+}
+
+std::string pos_class_text(HWND hwnd) {
+    if (!hwnd) return "";
+    wchar_t b[256] = {};
+    if (!GetClassNameW(hwnd, b, 256)) return "";
+    return to_utf8(u16(reinterpret_cast<const char16_t*>(b)));
+}
+
+// 選択範囲 (キャレット) の画面上の四角を取る。got = 選択範囲が取れたか (GetTextExt の結果は hr)
+HRESULT selection_rect(TfEditCookie ec, ITfContext* ctx, ITfContextView* view, RECT& rc, bool* got = nullptr) {
+    if (got) *got = false;
+    rc = {};
+    if (!ctx || !view) return E_FAIL;
+    TF_SELECTION sel = {};
+    ULONG n = 0;
+    if (FAILED(ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &n)) || n != 1 || !sel.range) return E_FAIL;
+    if (got) *got = true;
+    BOOL clipped = FALSE;
+    const HRESULT hr = view->GetTextExt(ec, sel.range, &rc, &clipped);
+    sel.range->Release();
+    return hr;
+}
+
+// 入力中の文字の幅 (フォントは既定の GUI フォント。選択範囲の高さに合わせて拡大する)。取れなければ 0
+LONG measure_text_width(const char16_t* s, size_t n, LONG line_h) {
+    if (!s || !n) return 0;
+    HDC dc = GetDC(nullptr);
+    if (!dc) return 0;
+    HGDIOBJ old = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+    SIZE sz = {};
+    const BOOL got = GetTextExtentPoint32W(dc, reinterpret_cast<const wchar_t*>(s), int(n), &sz);
+    TEXTMETRICW tm = {};
+    const BOOL got_tm = GetTextMetricsW(dc, &tm);
+    if (old && old != HGDI_ERROR) SelectObject(dc, old);
+    ReleaseDC(nullptr, dc);
+    if (!got || sz.cx <= 0) return 0;
+    LONG w = sz.cx;
+    if (got_tm && tm.tmHeight > 0 && line_h > 0) w = MulDiv(w, int(line_h), int(tm.tmHeight));
+    return w;
+}
+
+// 位置の四角。range = 入力中の範囲から取ったもの、sel = 選択範囲 (キャレット) から取ったもの、used = 最後に使うもの
+struct PosRects {
+    HRESULT hr_range = E_FAIL;
+    RECT range = {};
+    HRESULT hr_sel = E_FAIL;
+    RECT sel = {};
+    RECT used = {};
+    bool ok = false;
+    bool from_sel = false;
+    bool converted = false;
+};
+
+// range の四角が使えるか見て、だめなら選択範囲の四角から作る。left_shift = 選択位置から左へ戻す幅 (候補の窓は文節の頭にそろえる)
+PosRects resolve_position(HRESULT hr_range, const RECT& range, HRESULT hr_sel, const RECT& sel,
+                          HWND hwnd, LONG left_shift, LONG near_x) {
+    PosRects p;
+    p.hr_range = hr_range;
+    p.range = range;
+    p.hr_sel = hr_sel;
+    p.sel = sel;
+    p.used = range;
+
+    const bool range_ok = hr_range == S_OK && pos_rect_nonempty(range);
+    const bool sel_ok = hr_sel == S_OK && pos_rect_nonempty(sel);
+    if (!sel_ok) {
+        p.ok = range_ok && pos_in_monitor(range, hwnd);
+        return p;
+    }
+
+    const LONG lh = pos_line_height(sel, range);
+    bool usable = range_ok;
+
+    // クライアント座標 (窓の中の座標) で返してくるアプリ: 窓の左上を足すと選択範囲の四角にそろうなら直す
+    if (usable && hwnd && IsWindow(hwnd)) {
+        POINT origin = {0, 0};
+        if (ClientToScreen(hwnd, &origin) && (origin.x != 0 || origin.y != 0)) {
+            const RECT t = {range.left + origin.x, range.top + origin.y, range.right + origin.x, range.bottom + origin.y};
+            const LONG orig_v = pos_span_gap(range.top, range.bottom, sel.top, sel.bottom);
+            const LONG trans_v = pos_span_gap(t.top, t.bottom, sel.top, sel.bottom);
+            const LONG orig_h = pos_span_gap(range.left, range.right, sel.left, sel.right);
+            const LONG trans_h = pos_span_gap(t.left, t.right, sel.left, sel.right);
+            const LONG tol_x = std::max(lh, near_x);
+            const bool vert_fixed = trans_v <= lh && orig_v > lh;
+            const bool horiz_match = trans_h <= tol_x && trans_h < orig_h;
+            if (trans_v <= lh && (vert_fixed || horiz_match)) {
+                p.used = t;
+                p.converted = true;
+            }
+        }
+    }
+
+    if (usable) {
+        usable = pos_rect_nonempty(p.used) && pos_in_monitor(p.used, hwnd);
+        if (usable && pos_span_gap(p.used.top, p.used.bottom, sel.top, sel.bottom) > 2 * lh) usable = false;
+        if (usable) {
+            HWND root = hwnd ? GetAncestor(hwnd, GA_ROOT) : nullptr;
+            if (root && pos_in_window(sel, root) && !pos_in_window(p.used, root)) usable = false;
+        }
+    }
+
+    if (usable) {
+        p.ok = true;
+        return p;
+    }
+
+    // 選択範囲の四角から作る (候補の窓: 上下は選択範囲と同じ、左は選択位置から入力中の残りの幅だけ戻す)
+    p.used = sel;
+    p.used.left -= left_shift;
+    p.ok = true;
+    p.from_sel = true;
+    p.converted = false;
+    return p;
+}
+
+// デバッグ用のビルド (SHUNTI_INPUT_LOG) だけ、位置取りの値を %APPDATA%\shunti IME\debug_input_log.jsonl に書く
+void log_position(const std::wstring& app, const char* op, const PosRects& p, const RECT& final_rc, HWND hwnd, bool hidden = false) {
+    if constexpr (INPUT_LOG_ENABLED) {
+        HWND root = hwnd ? GetAncestor(hwnd, GA_ROOT) : nullptr;
+        std::string x = "op=";
+        x += op;
+        x += " app=" + to_utf8(u16(reinterpret_cast<const char16_t*>(app.c_str())));
+        x += " class=" + pos_class_text(root ? root : hwnd);
+        x += " range_hr=" + pos_hr_text(p.hr_range);
+        x += " range=" + pos_rect_text(p.range);
+        x += " sel_hr=" + pos_hr_text(p.hr_sel);
+        x += " sel=" + pos_rect_text(p.sel);
+        x += " used=" + pos_rect_text(final_rc);
+        x += " from=";
+        x += p.from_sel ? "sel" : (p.converted ? "client" : (p.ok ? "range" : "fallback"));
+        if (hidden) x += " hidden=1";
+        input_log_simple("pos", x);
+    }
+}
+
+}  // namespace
+
 // 打った綴りの帯を入力中の字の頭の上に (入力中はいつも出す。詳細設定で切れる)
 void TextService::update_strip(TfEditCookie ec, ITfContext* ctx, const View& v) {
     if (!comp_ || v.typed.empty() || !user_settings().get().typed_strip) { strip_.hide(); return; }
     ComPtr<ITfContextView> view;
     ComPtr<ITfRange> r, a;
-    RECT rc = {};
+    RECT range_rc = {}, sel_rc = {};
     BOOL clipped = FALSE;
     HWND hwnd = nullptr;
-    bool ok = SUCCEEDED(ctx->GetActiveView(&view)) && SUCCEEDED(comp_->GetRange(&r)) && SUCCEEDED(r->Clone(&a));
-    if (ok) {
-        LONG moved = 0;
-        a->Collapse(ec, TF_ANCHOR_START);
-        a->ShiftEnd(ec, 1, &moved, nullptr);
-        ok = view->GetTextExt(ec, a.Get(), &rc, &clipped) == S_OK && (rc.right > rc.left || rc.bottom > rc.top);
+    HRESULT hr_range = E_FAIL, hr_sel = E_FAIL;
+    if (SUCCEEDED(ctx->GetActiveView(&view))) {
         view->GetWnd(&hwnd);
+        hr_sel = selection_rect(ec, ctx, view.Get(), sel_rc);
+        if (SUCCEEDED(comp_->GetRange(&r)) && SUCCEEDED(r->Clone(&a))) {
+            LONG moved = 0;
+            a->Collapse(ec, TF_ANCHOR_START);
+            a->ShiftEnd(ec, 1, &moved, nullptr);
+            hr_range = view->GetTextExt(ec, a.Get(), &range_rc, &clipped);
+        }
     }
     if (!hwnd) hwnd = GetFocus();
-    place_fallback(ok, rc, hwnd);
+    const LONG lh = pos_line_height(sel_rc, range_rc);
+    const LONG near_x = measure_text_width(v.text.c_str(), v.text.size(), lh);
+    const PosRects p = resolve_position(hr_range, range_rc, hr_sel, sel_rc, hwnd, 0, near_x);
+    RECT rc = p.used;
+    place_fallback(p.ok, rc, hwnd);
+    log_position(app_name(), "strip", p, rc, hwnd);
     strip_.show(v.typed, v.typed_fixed, v.typed_mark, rc, hwnd, v.typed_heat);
 }
 
@@ -1394,19 +1581,19 @@ void TextService::update_candidates(TfEditCookie ec, ITfContext* ctx, const View
     if (!comp_) strip_.hide();
     if (!comp_ && !v.post.empty()) {
         ComPtr<ITfContextView> view;
-        RECT rc = {};
-        BOOL clipped = FALSE;
+        RECT sel_rc = {};
         HWND hwnd = nullptr;
-        TF_SELECTION sel = {};
-        ULONG n = 0;
-        bool ok = SUCCEEDED(ctx->GetActiveView(&view)) && SUCCEEDED(ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &n)) && n == 1;
-        if (ok) {
-            ok = view->GetTextExt(ec, sel.range, &rc, &clipped) == S_OK && (rc.right > rc.left || rc.bottom > rc.top);
-            view->GetWnd(&hwnd);
-            sel.range->Release();
+        HRESULT hr_sel = E_FAIL;
+        if (SUCCEEDED(ctx->GetActiveView(&view))) {
+            bool got = false;
+            hr_sel = selection_rect(ec, ctx, view.Get(), sel_rc, &got);
+            if (got) view->GetWnd(&hwnd);
         }
         if (!hwnd) hwnd = GetFocus();
-        place_fallback(ok, rc, hwnd);
+        const PosRects p = resolve_position(hr_sel, sel_rc, hr_sel, sel_rc, hwnd, 0, 0);
+        RECT rc = p.used;
+        place_fallback(p.ok, rc, hwnd);
+        log_position(app_name(), "post", p, rc, hwnd);
         post_ctx_ = ctx;
         cand_.label = T(130);
         cand_.set_tree({}, -1, -1);
@@ -1419,19 +1606,19 @@ void TextService::update_candidates(TfEditCookie ec, ITfContext* ctx, const View
     if (!has_cand && notice.empty()) { cand_.hide(); return; }
     if (!comp_) {   // 候補の窓が無いときは、カーソルのすぐ下に知らせだけの小さな窓を出す
         ComPtr<ITfContextView> view;
-        RECT rc = {};
-        BOOL clipped = FALSE;
+        RECT sel_rc = {};
         HWND hwnd = nullptr;
-        TF_SELECTION sel = {};
-        ULONG n = 0;
-        bool ok = SUCCEEDED(ctx->GetActiveView(&view)) && SUCCEEDED(ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &n)) && n == 1;
-        if (ok) {
-            ok = view->GetTextExt(ec, sel.range, &rc, &clipped) == S_OK && (rc.right > rc.left || rc.bottom > rc.top);
-            view->GetWnd(&hwnd);
-            sel.range->Release();
+        HRESULT hr_sel = E_FAIL;
+        if (SUCCEEDED(ctx->GetActiveView(&view))) {
+            bool got = false;
+            hr_sel = selection_rect(ec, ctx, view.Get(), sel_rc, &got);
+            if (got) view->GetWnd(&hwnd);
         }
         if (!hwnd) hwnd = GetFocus();
-        place_fallback(ok, rc, hwnd);
+        const PosRects p = resolve_position(hr_sel, sel_rc, hr_sel, sel_rc, hwnd, 0, 0);
+        RECT rc = p.used;
+        place_fallback(p.ok, rc, hwnd);
+        log_position(app_name(), "notice", p, rc, hwnd);
         cand_.label.clear();
         cand_.set_tree({}, -1, -1);
         cand_.show({}, -1, rc, hwnd, {}, -1, {}, {}, notice);
@@ -1441,30 +1628,45 @@ void TextService::update_candidates(TfEditCookie ec, ITfContext* ctx, const View
     const int at = v.tree.empty() ? v.anchor : 0;
     ComPtr<ITfContextView> view;
     ComPtr<ITfRange> r, a;
-    RECT rc = {};
+    RECT range_rc = {}, sel_rc = {};
     BOOL clipped = FALSE;
     HWND hwnd = nullptr;
-    bool ok = SUCCEEDED(ctx->GetActiveView(&view)) && SUCCEEDED(comp_->GetRange(&r)) && SUCCEEDED(r->Clone(&a));
-    if (ok) {
-        LONG moved = 0;
-        a->Collapse(ec, TF_ANCHOR_START);
-        a->ShiftEnd(ec, at + 1, &moved, nullptr);
-        a->ShiftStart(ec, at, &moved, nullptr);
-        const HRESULT hr1 = view->GetTextExt(ec, a.Get(), &rc, &clipped);
-        ok = hr1 == S_OK && (rc.right > rc.left || rc.bottom > rc.top);
+    HRESULT hr_range = E_FAIL, hr_sel = E_FAIL;
+    if (SUCCEEDED(ctx->GetActiveView(&view))) {
         view->GetWnd(&hwnd);
-        // 配置がまだ決まっていない (TS_E_NOLAYOUT): 少し待って取り直す。取れるまでは最後に取れた位置などで出しておく
-        if (hr1 == TS_E_NOLAYOUT) pos_retry(ctx);
-        else pos_tries_ = 0;
-        // この窓でまだ一度も位置が取れていなければ、取り直しを待つ間は出さない (最初の 1 回だけ画面の左下に出た。12/15)
-        if (hr1 == TS_E_NOLAYOUT && pos_tries_ < 20 && hwnd && GetAncestor(hwnd, GA_ROOT) != last_rc_root_) {
-            cand_.hide();
-            strip_.hide();
-            return;
+        hr_sel = selection_rect(ec, ctx, view.Get(), sel_rc);
+        if (SUCCEEDED(comp_->GetRange(&r)) && SUCCEEDED(r->Clone(&a))) {
+            LONG moved = 0;
+            a->Collapse(ec, TF_ANCHOR_START);
+            a->ShiftEnd(ec, at + 1, &moved, nullptr);
+            a->ShiftStart(ec, at, &moved, nullptr);
+            hr_range = view->GetTextExt(ec, a.Get(), &range_rc, &clipped);
+            // 配置がまだ決まっていない (TS_E_NOLAYOUT): 少し待って取り直す。取れるまでは最後に取れた位置などで出しておく
+            if (hr_range == TS_E_NOLAYOUT) pos_retry(ctx);
+            else pos_tries_ = 0;
+            // この窓でまだ一度も位置が取れていなければ、取り直しを待つ間は出さない (最初の 1 回だけ画面の左下に出た。12/15)
+            if (hr_range == TS_E_NOLAYOUT && pos_tries_ < 20 && hwnd && GetAncestor(hwnd, GA_ROOT) != last_rc_root_) {
+                cand_.hide();
+                strip_.hide();
+                PosRects p;
+                p.hr_range = hr_range;
+                p.range = range_rc;
+                p.hr_sel = hr_sel;
+                p.sel = sel_rc;
+                log_position(app_name(), "cand", p, RECT{}, hwnd, true);
+                return;
+            }
         }
     }
     if (!hwnd) hwnd = GetFocus();
-    place_fallback(ok, rc, hwnd);
+    const LONG lh = pos_line_height(sel_rc, range_rc);
+    const size_t from = size_t(std::max(0, std::min<int>(at, int(v.text.size()))));
+    const LONG left_shift = measure_text_width(v.text.c_str() + from, v.text.size() - from, lh);
+    const LONG near_x = left_shift + lh;
+    const PosRects p = resolve_position(hr_range, range_rc, hr_sel, sel_rc, hwnd, left_shift, near_x);
+    RECT rc = p.used;
+    place_fallback(p.ok, rc, hwnd);
+    log_position(app_name(), "cand", p, rc, hwnd);
     cand_.set_tree(v.tree, v.tree_rs, v.tree_re, v.cand_short, v.cand_scores, v.cand_fork);
     cand_.avoid = strip_.shown_rect();
     cand_.show(v.cand_open ? v.cands : std::vector<u16>{}, v.cand_sel, rc, hwnd, v.sugg, v.sugg_sel, v.cand_notes, v.cand_inferred, notice);
