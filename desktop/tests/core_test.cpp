@@ -22,6 +22,7 @@
 #include "../core/romaji.h"
 #include "../core/settings.h"
 #include "../core/text.h"
+#include "../core/unknown_words.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -1946,6 +1947,133 @@ int main(int argc, char** argv) {
         expect("release: hidden list wins", join(l.changes), u"[小数]");
         expect("release: no digest", from_utf8(l.asset_sha256), u"");
         expect("release: older", version_older("0.7.2", "0.7.3") && !version_older("0.7.10", "0.7.9") ? u"ok" : u"ng", u"ok");
+    }
+
+    // ---- 未知語学習 (UnknownWordLearner): 断片の組み立てを覚えて候補に出す。削除したら二度と出さない
+    {
+        auto has = [](const std::vector<u16>& v, const u16& x) { return std::find(v.begin(), v.end(), x) != v.end(); };
+        auto unknown = [](const u16&, const u16&) { return false; };
+
+        {
+            UnknownWordLearner l;
+            l.observe(u"あ", u"足", unknown);
+            l.observe(u"だち", u"立", unknown);
+            l.end_run(unknown);
+            expect("unknown: first assembly counted", l.count(u"あだち", u"足立") == 1 ? u"1" : u"?", u"1");
+            expect("unknown: not offered after one assembly", has(l.candidates(u"あだち"), u"足立") ? u"yes" : u"no", u"no");
+            expect("unknown: quasi offered after one assembly", has(l.quasi_candidates(u"あだち"), u"足立") ? u"yes" : u"no", u"yes");
+            l.observe(u"あ", u"足", unknown);
+            l.observe(u"だち", u"立", unknown);
+            l.end_run(unknown);
+            expect("unknown: offered after two assemblies", has(l.candidates(u"あだち"), u"足立") ? u"yes" : u"no", u"yes");
+            expect("unknown: count reaches threshold", l.count(u"あだち", u"足立") == 2 ? u"2" : u"?", u"2");
+        }
+
+        {
+            UnknownWordLearner l;
+            l.observe(u"あ", u"足", unknown);
+            l.observe(u"だち", u"立", unknown);
+            l.end_run(unknown);
+            l.confirm_quasi(u"あだち", u"足立");
+            expect("unknown: quasi pick promotes", l.count(u"あだち", u"足立") == 2 && has(l.candidates(u"あだち"), u"足立") ? u"yes" : u"no", u"yes");
+        }
+
+        {
+            UnknownWordLearner l;
+            l.observe(u"かける", u"翔ける", unknown);
+            expect("unknown: truncate removes one char", l.truncate() ? u"yes" : u"no", u"yes");
+            expect("unknown: truncate removes second char", l.truncate() ? u"yes" : u"no", u"yes");
+            l.end_run(unknown);
+            expect("unknown: truncated assembly counted", l.count(u"かける", u"翔") == 1 ? u"1" : u"?", u"1");
+            l.observe(u"かける", u"翔ける", unknown);
+            l.truncate();
+            l.truncate();
+            l.end_run(unknown);
+            expect("unknown: truncated word offered", has(l.candidates(u"かける"), u"翔") ? u"yes" : u"no", u"yes");
+        }
+
+        {
+            UnknownWordLearner l;
+            l.observe(u"あ", u"足", unknown);
+            l.observe(u"だ", u"立", unknown);
+            l.observe(u"ち", u"翔", unknown);
+            expect("unknown: truncate single char returns false", l.truncate() ? u"yes" : u"no", u"no");
+            l.end_run(unknown);
+            expect("unknown: truncate single char clears whole run", l.count(u"あだ", u"足立") == 0 ? u"0" : u"?", u"0");
+        }
+
+        {
+            UnknownWordLearner l;
+            int known_calls = 0;
+            int assembly_calls = 0;
+            auto known = [&](const u16& r, const u16& s) {
+                known_calls++;
+                return r == u"あだち" && s == u"足立";
+            };
+            l.on_known_assembly = [&](const u16& r, const u16& s) {
+                if (r == u"あだち" && s == u"足立") assembly_calls++;
+            };
+            l.observe(u"あ", u"足", known);
+            l.observe(u"だち", u"立", known);
+            l.end_run(known);
+            expect("unknown: known word not learned", l.count(u"あだち", u"足立") == 0 ? u"0" : u"?", u"0");
+            expect("unknown: known assembly notified", assembly_calls == 1 ? u"1" : u"?", u"1");
+            expect("unknown: known check called", known_calls == 1 ? u"1" : u"?", u"1");
+        }
+
+        {
+            UnknownWordLearner l;
+            l.observe(u"あ", u"足", unknown);
+            l.observe(u"だち", u"立", unknown);
+            l.end_run(unknown);
+            l.observe(u"あ", u"足", unknown);
+            l.observe(u"だち", u"立", unknown);
+            l.end_run(unknown);
+            expect("unknown: learned before delete", has(l.candidates(u"あだち"), u"足立") ? u"yes" : u"no", u"yes");
+            expect("unknown: forget removes candidate", l.forget(u"あだち", u"足立") ? u"yes" : u"no", u"yes");
+            expect("unknown: deleted candidate not offered", has(l.candidates(u"あだち"), u"足立") ? u"yes" : u"no", u"no");
+            expect("unknown: forget missing returns false", l.forget(u"あだち", u"足立") ? u"yes" : u"no", u"no");
+        }
+
+        {
+            const fs::path f = work / "unknown_words_test.json";
+            fs::remove(f);
+            UnknownWordLearner a(f);
+            a.observe(u"あ", u"足", unknown);
+            a.observe(u"だち", u"立", unknown);
+            a.end_run(unknown);
+            a.observe(u"あ", u"足", unknown);
+            a.observe(u"だち", u"立", unknown);
+            a.end_run(unknown);
+            expect("unknown: save writes file", a.save() ? u"yes" : u"no", u"yes");
+            UnknownWordLearner b(f);
+            b.refresh();
+            expect("unknown: persisted candidate", has(b.candidates(u"あだち"), u"足立") ? u"yes" : u"no", u"yes");
+            expect("unknown: persisted count", b.count(u"あだち", u"足立") == 2 ? u"2" : u"?", u"2");
+            fs::remove(f);
+        }
+
+        {
+            UnknownWordLearner l;
+            std::vector<bool> confirms;
+            l.on_learn = [&](const u16&, const u16&, bool c) { confirms.push_back(c); };
+            l.note_abandoned_reading(u"あだち");
+            l.observe(u"かける", u"翔ける", unknown);
+            l.truncate();
+            l.truncate();
+            l.end_run(unknown);
+            expect("unknown: abandoned cleared after other flush", l.abandoned_reading().empty() ? u"yes" : u"no", u"yes");
+            l.observe(u"あ", u"足", unknown);
+            l.observe(u"だち", u"立", unknown);
+            l.end_run(unknown);
+            expect("unknown: abandoned is one-shot after other flush", confirms.size() == 2 && !confirms[0] && !confirms[1] ? u"yes" : u"no", u"yes");
+            l.note_abandoned_reading(u"あだち");
+            l.observe(u"あ", u"足", unknown);
+            l.observe(u"だち", u"立", unknown);
+            l.end_run(unknown);
+            expect("unknown: abandoned match confirmed", confirms.size() == 3 && confirms[2] ? u"yes" : u"no", u"yes");
+            expect("unknown: abandoned cleared after match", l.abandoned_reading().empty() ? u"yes" : u"no", u"yes");
+        }
     }
 
     printf(failures ? "\n%d FAILED\n" : "\nall ok\n", failures);

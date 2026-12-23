@@ -185,7 +185,7 @@ void Core::use_model(const std::string& name) {
 
 ShuntiState::ShuntiState(ShuntiEngine* engine, fcitx::InputContext* ic)
     : engine_(engine), ic_(ic),
-      composer_(engine->core().conv.ok() ? &engine->core().conv : nullptr, &engine->core().learning, &engine->core().dict) {
+      composer_(engine->core().conv.ok() ? &engine->core().conv : nullptr, &engine->core().learning, &engine->core().dict, user_dir() / "unknown_words.json") {
     composer_.flow = &engine->core().flow;
     composer_.set_style_log(&engine->core().style);
     composer_.set_rephrase(&engine->core().synonyms, &engine->core().proof);

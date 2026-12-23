@@ -64,7 +64,7 @@ bool process_restricted() {   // 管理者として動くアプリ・サンド�
 class LocalComposer : public ComposerApi {
 public:
     explicit LocalComposer(const std::string& app)
-        : c_(core().conv.ok() ? &core().conv : nullptr, &core().learning, &core().dict), pkg_(in_package()) {
+        : c_(core().conv.ok() ? &core().conv : nullptr, &core().learning, &core().dict, user_dir() / L"unknown_words.json"), pkg_(in_package()) {
         Core& k = core();
         if (const size_t kp = k.cached_keep()) { c_.set_keep(kp); keep_saved_ = true; }   // 前に測った打つ速さ
         if (INPUT_LOG_ENABLED) c_.perf_hook = [](const char* op, double ms) { perf_log(op, ms); };

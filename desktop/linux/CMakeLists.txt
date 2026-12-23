@@ -19,7 +19,7 @@ set(CORE ${ROOT}/desktop/core)
 
 add_library(shunti MODULE
   src/shunti.cpp
-  ${CORE}/text.cpp ${CORE}/romaji.cpp ${CORE}/store.cpp ${CORE}/settings.cpp ${CORE}/converter.cpp ${CORE}/style.cpp ${CORE}/release_info.cpp ${CORE}/composer.cpp ${CORE}/flow.cpp ${CORE}/layout.cpp ${CORE}/typo_alts.cpp ${CORE}/datetime.cpp ${CORE}/rephrase.cpp
+  ${CORE}/text.cpp ${CORE}/romaji.cpp ${CORE}/store.cpp ${CORE}/settings.cpp ${CORE}/converter.cpp ${CORE}/style.cpp ${CORE}/release_info.cpp ${CORE}/composer.cpp ${CORE}/unknown_words.cpp ${CORE}/flow.cpp ${CORE}/layout.cpp ${CORE}/typo_alts.cpp ${CORE}/datetime.cpp ${CORE}/rephrase.cpp
   ${ROOT}/entry/src/main/cpp/engine.cpp ${ROOT}/entry/src/main/cpp/glide.cpp ${ROOT}/entry/src/main/cpp/glide_nn.cpp)
 target_include_directories(shunti PRIVATE ${ROOT}/entry/src/main/cpp)
 target_link_libraries(shunti PRIVATE Fcitx5::Core Threads::Threads)

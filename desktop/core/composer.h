@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "converter.h"
+#include "unknown_words.h"
 #include "flow.h"
 #include "rephrase.h"
 #include "romaji.h"
@@ -122,7 +123,7 @@ public:
     static constexpr size_t KEEP = 8;        // 前の方を固定するとき、固定せずに残す末尾の字数の最小 (スマホ版と同じ)
     static constexpr size_t KEEP_MAX = 32;   // 速い PC で残す字数の上限 (モデルが学んだ読みの長さ)
 
-    Composer(Converter* conv, Learning* learning, UserDict* dict);
+    Composer(Converter* conv, Learning* learning, UserDict* dict, std::filesystem::path unknown_words = {});
 
     ComposerOptions options;
     // 入力の記録を受け取る (空なら何もしない。リリース用のビルドでは空のまま)
@@ -148,7 +149,7 @@ public:
     void set_app(const std::string& app) { app_ = app; }
     void set_context_provider(std::function<u16()> f) { context_ = std::move(f); }
     // 入力欄が変わったとき: これまでに確定した文 (文脈の代わり) を忘れる
-    void reset_history() { history_.clear(); post_.clear(); last_commit_ = {}; retype_ = {}; if (flow) flow->reset(); }
+    void reset_history();
     // 確定の取り消し (Ctrl+Backspace、Google 日本語入力と同じ): 確定した直後だけ、その (表記, 読み)。無ければ表記が空
     const std::pair<u16, u16>& undoable() const { return last_commit_; }
     // 確定の取り消し: 入力欄から表記を消したあとで呼ぶ。読みに戻して変換し直す (変換中にする)
@@ -262,6 +263,14 @@ private:
     bool writable(const u16& reading, const u16& surface) const;
     void commit_shown();
     void commit_at_punct();
+    bool unknown_eligible(const u16& reading, const u16& surface) const;
+    void unknown_observe_segment(const u16& reading, const u16& surface);
+    void unknown_observe_frozen();
+    void unknown_observe_tail(const u16& reading, const u16& surface);
+    void unknown_save();
+    void unknown_end_run();
+    void unknown_abandon_run();
+    bool unknown_known(const u16& reading, const u16& surface);
     size_t froze_r_ = 0, froze_s_ = 0;   // 直前の live_commit で固定した読みの長さ・1 位の表記の長さ
     bool tail_after_freeze(Conversion& c) const;   // 固定した後の残りを、固定前の変換の後ろから作る (変換し直さない)
     u16 frozen_reading() const;
@@ -278,6 +287,7 @@ private:
 
     Converter* conv_;
     Learning* learning_;
+    UnknownWordLearner unknown_;
     UserDict* dict_;
     std::function<u16()> context_;
 
@@ -296,6 +306,7 @@ private:
 
     // 入力 (かな)
     u16 kana_;
+    u16 composing_watermark_;
     size_t caret_ = 0;
     Romaji romaji_;
     u16 raw_;               // 打ったキーそのまま (英字に戻すとき用。途中を直したら使えない)
@@ -307,6 +318,7 @@ private:
     u16 live_read_;                      // live_top_ を作ったときの読み (待っている間はここまでを変換した形で見せる)
     bool live_pending_ = false;
     std::vector<u16> live_cands_;
+    std::vector<u16> live_quasi_;
     std::vector<std::vector<TreeWord>> live_paths_;   // 打っている間の変換の経路 (kana_ の全体を変換したときだけ)
     std::vector<u16> live_sugg_;          // 提案 (Conversion::sugg。打っている間の変換のもの)
     std::vector<int> live_sugg_kinds_;

@@ -62,7 +62,7 @@ struct Session {
     void open(const std::string& a) {
         app = a;
         Core& k = core();
-        c = std::make_unique<Composer>(k.conv.ok() ? &k.conv : nullptr, &k.learning, &k.dict);
+        c = std::make_unique<Composer>(k.conv.ok() ? &k.conv : nullptr, &k.learning, &k.dict, user_dir() / L"unknown_words.json");
         if (const size_t kp = k.cached_keep()) { c->set_keep(kp); keep_saved = true; }   // 前に測った打つ速さ
         if (INPUT_LOG_ENABLED) c->perf_hook = [](const char* op, double ms) { perf_log(op, ms); };
         c->set_style_log(&k.style);
