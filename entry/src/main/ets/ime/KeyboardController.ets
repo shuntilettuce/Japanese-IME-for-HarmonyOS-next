@@ -234,6 +234,144 @@ function variantTarget(c: string, kind: string): string | undefined {
   return c !== target ? target : ring.find((r: string) => isPlainKana(r));
 }
 
+function isKanaReadingForOrder(s: string): boolean {
+  if (s.length === 0) { return false; }
+  for (let i = 0; i < s.length; i++) {
+    const x = s.charCodeAt(i);
+    if (!((x >= 0x3041 && x <= 0x3096) || x === 0x30FC)) { return false; }
+  }
+  return true;
+}
+
+function isKanaCodeForOrder(x: number): boolean {
+  return (x >= 0x3041 && x <= 0x3096) || (x >= 0x30A1 && x <= 0x30FA) || x === 0x30FC;
+}
+
+function isKanjiCodeForOrder(x: number): boolean {
+  return (x >= 0x4E00 && x <= 0x9FFF) || (x >= 0x3400 && x <= 0x4DBF);
+}
+
+function hiraCodeForOrder(x: number): number {
+  return x >= 0x30A1 && x <= 0x30FA ? x - 0x60 : x;
+}
+
+function isExtraSuggestionKindForOrder(kind: number): boolean {
+  return kind === 4 || kind === 6 || kind === 7;
+}
+
+function isExtraSurfaceForOrder(s: string): boolean {
+  if (s.length === 0) { return false; }
+  let word = false;
+  let latin = false;
+  let special = false;
+  let emoji = false;
+  for (let i = 0; i < s.length; i++) {
+    const x = s.charCodeAt(i);
+    if (isKanaCodeForOrder(x) || isKanjiCodeForOrder(x) || x === 0x3005 || x === 0x3007) { word = true; }
+    if ((x >= 0xD800 && x <= 0xDFFF) || (x >= 0x2600 && x <= 0x27BF) || (x >= 0x2B00 && x <= 0x2BFF)) { emoji = true; }
+    if ((x >= 0x61 && x <= 0x7A) || (x >= 0x41 && x <= 0x5A) || (x >= 0xFF21 && x <= 0xFF5A) ||
+      (x >= 0x0370 && x <= 0x052F) || (x >= 0x0250 && x <= 0x02AF)) { latin = true; }
+    if (x === 0x28 || x === 0x29 || x === 0x5B || x === 0x5D || x === 0x7B || x === 0x7D) { special = true; }
+  }
+  return !word && (emoji || latin || special);
+}
+
+function uniformKanaEqForOrder(s: string, r: string): boolean {
+  if (s.length === 0) { return false; }
+  let hasH = false;
+  let hasK = false;
+  let norm = '';
+  for (let i = 0; i < s.length; i++) {
+    const x = s.charCodeAt(i);
+    if (!isKanaCodeForOrder(x)) { return false; }
+    if (x >= 0x30A1 && x <= 0x30FA) { hasK = true; } else if (x !== 0x30FC) { hasH = true; }
+    norm += String.fromCharCode(hiraCodeForOrder(x));
+  }
+  if (hasH && hasK) { return false; }
+  let rn = '';
+  for (let i = 0; i < r.length; i++) { rn += String.fromCharCode(hiraCodeForOrder(r.charCodeAt(i))); }
+  return norm === rn;
+}
+
+function mixedKanaScriptForOrder(s: string): boolean {
+  let h = false;
+  let k = false;
+  for (let i = 0; i < s.length; i++) {
+    const x = s.charCodeAt(i);
+    if (x >= 0x3041 && x <= 0x3096) { h = true; } else if (x >= 0x30A1 && x <= 0x30FA) { k = true; }
+  }
+  return h && k;
+}
+
+function allKanjiForOrder(s: string): boolean {
+  if (s.length === 0) { return false; }
+  for (let i = 0; i < s.length; i++) {
+    if (!isKanjiCodeForOrder(s.charCodeAt(i))) { return false; }
+  }
+  return true;
+}
+
+function sharedKanjiForOrder(a: string, b: string): number {
+  let n = 0;
+  for (let i = 0; i < a.length; i++) {
+    const x = a.charCodeAt(i);
+    if (isKanjiCodeForOrder(x) && b.indexOf(a.charAt(i)) >= 0) { n++; }
+  }
+  return n;
+}
+
+function trailingKanaSuffixForOrder(c: string, r: string): boolean {
+  let hasKanji = false;
+  for (let i = 0; i < c.length; i++) {
+    if (isKanjiCodeForOrder(c.charCodeAt(i))) { hasKanji = true; }
+  }
+  if (!hasKanji) { return false; }
+  let tail = '';
+  for (let i = c.length - 1; i >= 0; i--) {
+    const x = c.charCodeAt(i);
+    if (!isKanaCodeForOrder(x)) { break; }
+    tail = String.fromCharCode(hiraCodeForOrder(x)) + tail;
+  }
+  if (tail.length < 2) { return false; }
+  let rn = '';
+  for (let i = 0; i < r.length; i++) { rn += String.fromCharCode(hiraCodeForOrder(r.charCodeAt(i))); }
+  return rn.endsWith(tail);
+}
+
+function isVariantOfTopForOrder(reading: string, top: string, cand: string): boolean {
+  if (cand === top) { return true; }
+  if (isExtraSurfaceForOrder(cand)) { return false; }
+  let jp = false;
+  for (let i = 0; i < cand.length; i++) {
+    const x = cand.charCodeAt(i);
+    if (isKanaCodeForOrder(x) || isKanjiCodeForOrder(x) || x === 0x3005 || x === 0x3007) { jp = true; }
+  }
+  if (!jp) { return false; }
+  if (!mixedKanaScriptForOrder(top) && uniformKanaEqForOrder(cand, reading)) { return true; }
+  let hasKanji = false;
+  for (let i = 0; i < cand.length; i++) {
+    if (isKanjiCodeForOrder(cand.charCodeAt(i))) { hasKanji = true; }
+  }
+  if (hasKanji) {
+    const shared = sharedKanjiForOrder(top, cand);
+    if (shared >= 2) { return true; }
+    if (shared >= 1 && allKanjiForOrder(top) && allKanjiForOrder(cand)) { return true; }
+    if (trailingKanaSuffixForOrder(cand, reading)) { return true; }
+  }
+  return false;
+}
+
+function lastVariantIndexForOrder(reading: string, cands: string[]): number {
+  if (cands.length === 0) { return 0; }
+  const lim = Math.min(cands.length, 20);
+  let last = 0;
+  for (let i = 1; i < lim; i++) {
+    if (isExtraSurfaceForOrder(cands[i])) { continue; }
+    if (isVariantOfTopForOrder(reading, cands[0], cands[i])) { last = i; }
+  }
+  return last;
+}
+
 // Cycles through all applicable variants of a kana character on repeated taps.
 // Order: small (if applicable) → dakuten → handakuten (if applicable) → original
 const VARIANT_CYCLE: Record<string, string> = {
@@ -4549,6 +4687,8 @@ export class InputHandler {
     if ((AppStorage.get<string>('composingText') ?? '').length === 0) {
       AppStorage.setOrCreate('suggestList', [] as string[]);
       AppStorage.setOrCreate('suggestPending', [] as string[]);
+      AppStorage.setOrCreate('suggestSplit', 0);
+      AppStorage.setOrCreate('suggestAfter', -1);
     }
     if (!DEBUG_INPUT_LOG) {
       this.updateCandidatesInner();
@@ -4569,6 +4709,45 @@ export class InputHandler {
   private afterCandidatesUpdated(): void {
     this.publishLiveTop();
     if (this.liveDisplayOn()) { this.syncPreviewText(); }
+  }
+
+  private orderSuggestions(reading: string, shown: string[]): void {
+    const list = AppStorage.get<string[]>('suggestList') ?? [];
+    const kinds = AppStorage.get<number[]>('suggestKinds') ?? [];
+    if (list.length === 0 || shown.length === 0 || !isKanaReadingForOrder(reading)) {
+      AppStorage.setOrCreate('suggestSplit', list.length);
+      AppStorage.setOrCreate('suggestAfter', -1);
+      return;
+    }
+    const last = lastVariantIndexForOrder(reading, shown);
+    if (last === 0) {
+      AppStorage.setOrCreate('suggestSplit', list.length);
+      AppStorage.setOrCreate('suggestAfter', -1);
+      return;
+    }
+    const frontS: string[] = [];
+    const frontK: number[] = [];
+    const extraS: string[] = [];
+    const extraK: number[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const k = i < kinds.length ? kinds[i] : 0;
+      if (isExtraSuggestionKindForOrder(k)) {
+        extraS.push(list[i]);
+        extraK.push(k);
+      } else {
+        frontS.push(list[i]);
+        frontK.push(k);
+      }
+    }
+    if (extraS.length === 0) {
+      AppStorage.setOrCreate('suggestSplit', list.length);
+      AppStorage.setOrCreate('suggestAfter', -1);
+      return;
+    }
+    AppStorage.setOrCreate('suggestList', frontS.concat(extraS));
+    AppStorage.setOrCreate('suggestKinds', frontK.concat(extraK));
+    AppStorage.setOrCreate('suggestSplit', frontS.length);
+    AppStorage.setOrCreate('suggestAfter', last + 1);
   }
 
   private updateCandidatesInner(): void {
@@ -4796,6 +4975,7 @@ export class InputHandler {
     AppStorage.setOrCreate('inferredCandidateSurfaces', inferred);
     AppStorage.setOrCreate('candidates', shown);
     AppStorage.setOrCreate('selectedCandidateIndex', 0);
+    this.orderSuggestions(target, shown);
     if (DEBUG_INPUT_LOG) {
       promo.forEach((mark: string, c: string) => {
         const o = origin.get(c);

@@ -824,6 +824,8 @@ export class AiConverter {
     AppStorage.setOrCreate('suggestPending', [] as string[]);
     AppStorage.setOrCreate('suggestPendingKinds', [] as number[]);
     AppStorage.setOrCreate('suggestList', [] as string[]);
+    AppStorage.setOrCreate('suggestSplit', 0);
+    AppStorage.setOrCreate('suggestAfter', -1);
     AppStorage.setOrCreate('typoTop', '');
   }
 

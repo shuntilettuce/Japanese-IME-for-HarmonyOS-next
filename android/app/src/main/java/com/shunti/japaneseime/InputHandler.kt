@@ -60,6 +60,10 @@ class InputHandler(
     /** 提案 (種類, 確定する文)。設定「提案を分けて表示する」のとき、候補の帯の上の行に出す */
     var suggestions: List<Pair<Int, String>> = emptyList()
         private set
+    var suggestionExtraFrom: Int = 0
+        private set
+    var suggestionExtraAfter: Int = 0
+        private set
     private val glyphPaint = android.graphics.Paint()
     private val glyphOk = HashMap<Int, Boolean>()   // 字ごとの控え (候補の文全体で控えると、打つたびに増え続ける)
     /** この端末のフォントで出せる字か (豆腐にならないか)。変体仮名は Android 15 から出る端末がある */
@@ -1448,10 +1452,38 @@ class InputHandler(
             cands.add(4, target)
         }
         candidates = Suppressed.filter(target, cands)   // 削除した候補を外す (HarmonyOS 版と同じ)
+        orderSuggestions(target, candidates)
         if (inputState != InputState.SELECTING) selectedCandidateIndex = 0
         else selectedCandidateIndex = selectedCandidateIndex.coerceAtMost(cands.size - 1)
         showComposing()
         host.render()
+    }
+
+    private fun orderSuggestions(reading: String, cands: List<String>) {
+        if (suggestions.isEmpty() || cands.isEmpty() || !isKanaReadingForOrder(reading)) {
+            suggestionExtraFrom = suggestions.size
+            suggestionExtraAfter = 0
+            return
+        }
+        val last = lastVariantIndexForOrder(reading, cands)
+        if (last == 0) {
+            suggestionExtraFrom = suggestions.size
+            suggestionExtraAfter = 0
+            return
+        }
+        val front = ArrayList<Pair<Int, String>>()
+        val extra = ArrayList<Pair<Int, String>>()
+        for (sg in suggestions) {
+            if (isExtraSuggestionKindForOrder(sg.first)) extra.add(sg) else front.add(sg)
+        }
+        if (extra.isEmpty()) {
+            suggestionExtraFrom = suggestions.size
+            suggestionExtraAfter = 0
+            return
+        }
+        suggestions = front + extra
+        suggestionExtraFrom = front.size
+        suggestionExtraAfter = last + 1
     }
 
     /**
@@ -1571,4 +1603,123 @@ internal fun variantTarget(c: String, kind: InputHandler.Variant, cycle: Map<Str
     val set = if (kind == InputHandler.Variant.HANDAKU) HANDAKU_CHARS else SMALL_CHARS
     val target = ring.firstOrNull { it in set } ?: return null
     return if (c != target) target else ring.firstOrNull { isPlainKana(it) }
+}
+
+private fun isKanaReadingForOrder(s: String): Boolean {
+    if (s.isEmpty()) return false
+    for (c in s) {
+        val x = c.code
+        if (!((x in 0x3041..0x3096) || x == 0x30FC)) return false
+    }
+    return true
+}
+
+private fun isKanaCpForOrder(x: Int): Boolean = (x in 0x3041..0x3096) || (x in 0x30A1..0x30FA) || x == 0x30FC
+private fun isKanjiCpForOrder(x: Int): Boolean = (x in 0x4E00..0x9FFF) || (x in 0x3400..0x4DBF)
+private fun hiraCpForOrder(x: Int): Int = if (x in 0x30A1..0x30FA) x - 0x60 else x
+
+private fun isExtraSuggestionKindForOrder(kind: Int): Boolean = kind == 4 || kind == 6 || kind == 7
+
+private fun isExtraSurfaceForOrder(s: String): Boolean {
+    if (s.isEmpty()) return false
+    var word = false
+    var latin = false
+    var special = false
+    var emoji = false
+    var i = 0
+    while (i < s.length) {
+        val cp = s.codePointAt(i)
+        if (isKanaCpForOrder(cp) || isKanjiCpForOrder(cp) || cp == 0x3005 || cp == 0x3007) word = true
+        if ((cp in 0x1F000..0x1FAFF) || (cp in 0x2600..0x27BF) || (cp in 0x2B00..0x2BFF)) emoji = true
+        if (cp in 'a'.code..'z'.code || cp in 'A'.code..'Z'.code || cp in 0xFF21..0xFF5A ||
+            cp in 0x0370..0x052F || cp in 0x0250..0x02AF) latin = true
+        if (cp == '('.code || cp == ')'.code || cp == '['.code || cp == ']'.code || cp == '{'.code || cp == '}'.code) special = true
+        i += Character.charCount(cp)
+    }
+    return !word && (emoji || latin || special)
+}
+
+private fun uniformKanaEqForOrder(s: String, r: String): Boolean {
+    if (s.isEmpty()) return false
+    var hasH = false
+    var hasK = false
+    val norm = StringBuilder()
+    for (c in s) {
+        val x = c.code
+        if (!isKanaCpForOrder(x)) return false
+        if (x in 0x30A1..0x30FA) hasK = true else if (x != 0x30FC) hasH = true
+        norm.append(hiraCpForOrder(x).toChar())
+    }
+    if (hasH && hasK) return false
+    val rn = StringBuilder()
+    for (c in r) rn.append(hiraCpForOrder(c.code).toChar())
+    return norm.toString() == rn.toString()
+}
+
+private fun mixedKanaScriptForOrder(s: String): Boolean {
+    var h = false
+    var k = false
+    for (c in s) {
+        val x = c.code
+        if (x in 0x3041..0x3096) h = true else if (x in 0x30A1..0x30FA) k = true
+    }
+    return h && k
+}
+
+private fun allKanjiForOrder(s: String): Boolean {
+    if (s.isEmpty()) return false
+    for (c in s) if (!isKanjiCpForOrder(c.code)) return false
+    return true
+}
+
+private fun sharedKanjiForOrder(a: String, b: String): Int {
+    var n = 0
+    for (c in a) if (isKanjiCpForOrder(c.code) && b.indexOf(c) >= 0) n++
+    return n
+}
+
+private fun trailingKanaSuffixForOrder(c: String, r: String): Boolean {
+    var hasKanji = false
+    for (ch in c) if (isKanjiCpForOrder(ch.code)) hasKanji = true
+    if (!hasKanji) return false
+    val tail = StringBuilder()
+    for (i in c.length - 1 downTo 0) {
+        val x = c[i].code
+        if (!isKanaCpForOrder(x)) break
+        tail.append(hiraCpForOrder(x).toChar())
+    }
+    if (tail.length < 2) return false
+    val t = tail.reverse().toString()
+    val rn = StringBuilder()
+    for (ch in r) rn.append(hiraCpForOrder(ch.code).toChar())
+    return rn.endsWith(t)
+}
+
+private fun isVariantOfTopForOrder(reading: String, top: String, cand: String): Boolean {
+    if (cand == top) return true
+    if (isExtraSurfaceForOrder(cand)) return false
+    var jp = false
+    for (ch in cand) if (isKanaCpForOrder(ch.code) || isKanjiCpForOrder(ch.code) || ch == '\u3005' || ch == '\u3007') jp = true
+    if (!jp) return false
+    if (!mixedKanaScriptForOrder(top) && uniformKanaEqForOrder(cand, reading)) return true
+    var hasKanji = false
+    for (ch in cand) if (isKanjiCpForOrder(ch.code)) hasKanji = true
+    if (hasKanji) {
+        val shared = sharedKanjiForOrder(top, cand)
+        if (shared >= 2) return true
+        if (shared >= 1 && allKanjiForOrder(top) && allKanjiForOrder(cand)) return true
+        if (trailingKanaSuffixForOrder(cand, reading)) return true
+    }
+    return false
+}
+
+private fun lastVariantIndexForOrder(reading: String, cands: List<String>): Int {
+    if (cands.isEmpty()) return 0
+    val lim = minOf(cands.size, 20)
+    var last = 0
+    for (i in 1 until lim) {
+        if (isExtraSurfaceForOrder(cands[i])) continue
+        if (isVariantOfTopForOrder(reading, cands[0], cands[i])) last = i
+    }
+    return last
 }

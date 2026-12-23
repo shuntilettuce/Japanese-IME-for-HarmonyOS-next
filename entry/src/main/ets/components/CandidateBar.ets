@@ -71,6 +71,8 @@ export struct CandidateBar {
   // (ひらがなの帯の中に分けて出すのはやめた。ユーザー 2026-10-15)
   @StorageLink('suggestList') suggestList: string[] = [];
   @StorageLink('suggestKinds') suggestKinds: number[] = [];
+  @StorageLink('suggestSplit') suggestSplit: number = -1;
+  @StorageLink('suggestAfter') suggestAfter: number = -1;
   @StorageLink('typoTop') typoTop: string = '';   // 1 位にした打ち間違いの直し (“ ” で囲んで見せる)
   @StorageLink('suggestFrom') suggestFrom: string = '';
   // Which chip is showing its 削除 popup (-1 = none), and the text that chip
@@ -121,6 +123,31 @@ export struct CandidateBar {
     return this.suggestList.length > 0 && this.candidates.length > 0;
   }
 
+  private frontSplit(): number {
+    return this.suggestSplit < 0 ? this.suggestList.length : Math.min(this.suggestSplit, this.suggestList.length);
+  }
+
+  private hasExtraSuggs(): boolean {
+    return this.suggestInBar() && this.frontSplit() < this.suggestList.length && this.suggestAfter > 0;
+  }
+
+  private extraAfterIndex(): number {
+    return Math.min(Math.max(this.suggestAfter, 1), this.candidates.length);
+  }
+
+  private extraSuggs(): string[] {
+    return this.suggestList.slice(this.frontSplit());
+  }
+
+  private frontSuggAt(index: number): string {
+    const j = index - 2;
+    return this.suggestInBar() && index >= 2 && j < this.frontSplit() ? (this.suggestList[j] ?? '') : '';
+  }
+
+  private extraSuggKey(index: number): string {
+    return this.hasExtraSuggs() && index === this.extraAfterIndex() - 1 ? this.extraSuggs().join('\u0001') : '';
+  }
+
   private isTypoSugg(i: number): boolean {
     return i < this.suggestKinds.length && this.suggestKinds[i] === 1;
   }
@@ -143,7 +170,7 @@ export struct CandidateBar {
       Scroll(this.scroller) {
         Row({ space: 6 }) {
           ForEach(this.candidates, (candidate: string, index: number) => {
-            if (index >= 2 && index - 2 < this.suggestList.length && this.suggestInBar()) {
+            if (index >= 2 && index - 2 < this.frontSplit() && this.suggestInBar()) {
               // 提案: 候補と交互に 1 つずつ (1 位・2 位の後ろから)。ひと固めにすると惜しい 2 位以降が遠くなった (ユーザー 2026-10-14)。
               // 縁と字を強調色に (✦ は青枠で足りるので外した、2026-10-14)。押すとその提案で確定 (学習はしない)
               Row({ space: 3 }) {
@@ -214,7 +241,27 @@ export struct CandidateBar {
             .onClick(() => {
               InputHandler.getInstance().commitCandidate(index);
             })
-          }, (candidate: string, index: number) => `${index}-${candidate}-${candidate === this.typoTop ? 'T' : ''}-${this.suggestInBar() && index >= 2 ? (this.suggestList[index - 2] ?? "") : ""}`)
+            if (this.hasExtraSuggs() && index === this.extraAfterIndex() - 1) {
+              Row({ space: 6 }) {
+                ForEach(this.extraSuggs(), (t: string, k: number) => {
+                  Row({ space: 3 }) {
+                    Text(this.isTypoSugg(this.frontSplit() + k) ? `“${t}”` : this.suggestLabel(t, this.frontSplit() + k))
+                      .fontFamily(JP_FONT_FAMILY)
+                      .fontSize(this.chipFontSize())
+                      .fontColor(kbTheme(this.isDark).textPrimary)
+                  }
+                  .justifyContent(FlexAlign.Center)
+                  .alignItems(VerticalAlign.Center)
+                  .height(this.chipHeightVp())
+                  .padding({ left: this.isLandscape ? 10 : 18, right: this.isLandscape ? 10 : 18 })
+                  .backgroundColor(kbTheme(this.isDark).candidateBg)
+                  .borderRadius(this.chipHeightVp() / 2)
+                  .border({ width: 1, color: kbTheme(this.isDark).accent })
+                  .onClick(() => { InputHandler.getInstance().commitSuggestion(this.frontSplit() + k); })
+                }, (t: string, k: number) => `${this.frontSplit() + k}-${t}`)
+              }
+            }
+          }, (candidate: string, index: number) => `${index}-${candidate}-${candidate === this.typoTop ? 'T' : ''}-${this.frontSuggAt(index)}-${this.extraSuggKey(index)}`)
         }
         .padding({ left: 4, right: 4 })
       }

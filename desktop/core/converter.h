@@ -93,6 +93,7 @@ public:
     void set_restyle(bool on) { restyle_ = on; }
     std::array<float, 2> style_weight(const u16& ctx) const { return style_.weight_of(ctx); }
     bool is_variant(const u16& surface) const;
+    bool same_variant_group(const u16& a, const u16& b) const;
     // 直前の変換で、打ち間違いの直しの道の直した所 (読みの区間の (始め, 終わり))
     std::vector<std::pair<int, int>> typo_spans() const;
     // 確定した文 (読み, 表記) の中の、書き方の対の表にある語 (書き方の記録に数える)

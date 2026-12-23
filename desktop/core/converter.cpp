@@ -636,6 +636,14 @@ bool Converter::is_variant(const u16& surface) const {
     return e_ && !surface.empty() && kkc_variant_info(e_, p16(surface), int(surface.size()), info);
 }
 
+bool Converter::same_variant_group(const u16& a, const u16& b) const {
+    int32_t ia[3], ib[3];
+    if (!e_ || a.empty() || b.empty()) return false;
+    if (!kkc_variant_info(e_, p16(a), int(a.size()), ia)) return false;
+    if (!kkc_variant_info(e_, p16(b), int(b.size()), ib)) return false;
+    return ia[0] == ib[0];
+}
+
 std::vector<u16> Converter::path_variants(const u16& reading, const u16& text) const {
     std::vector<u16> out;
     if (!e_ || reading.empty() || text.empty()) return out;

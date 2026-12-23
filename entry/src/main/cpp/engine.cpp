@@ -2755,6 +2755,7 @@ struct kkc_engine {
     // 表記の記録 (kkc_set_style: 語ごと・種類ごとの、漢字とかなで書いた回数)
     struct VarForm { ustr other; int lemma, cls; bool kanji; };
     std::unordered_map<ustr, VarForm> var;
+    std::unordered_map<ustr, int> var_groups;
     std::unordered_map<ustr, int> umarks;
     std::unordered_map<int64_t, int> fam;   // 語 × 2 + 漢字か → 回数
     int cls_n[8][2] = {};                   // 種類 → (かな, 漢字) の回数
@@ -3583,6 +3584,124 @@ bool is_emoji(const ustr& s) {
     return hit;
 }
 
+bool is_kanji_cp(char32_t c) { return (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF); }
+bool is_kana_cp(char32_t c) { return (c >= 0x3041 && c <= 0x3096) || (c >= 0x30A1 && c <= 0x30FA) || c == 0x30FC; }
+char32_t hira_cp(char32_t c) { return (c >= 0x30A1 && c <= 0x30FA) ? c - 0x60 : c; }
+bool is_jp_word_cp(char32_t c) {
+    return is_kana_cp(c) || is_kanji_cp(c) || c == 0x3005 || c == 0x3007;
+}
+
+bool is_extra_surface(const ustr& s) {
+    if (s.empty()) return false;
+    if (is_emoji(s)) return true;
+    bool word = false, latin = false, special = false;
+    for (char32_t c : s) {
+        if (is_jp_word_cp(c)) word = true;
+        else if ((c >= U'a' && c <= U'z') || (c >= U'A' && c <= U'Z') || (c >= 0xFF21 && c <= 0xFF5A) ||
+                 (c >= 0x0370 && c <= 0x052F) || (c >= 0x0250 && c <= 0x02AF))
+            latin = true;
+        if (c == U'(' || c == U')' || c == U'[' || c == U']' || c == U'{' || c == U'}') special = true;
+    }
+    return !word && (latin || special);
+}
+
+bool uniform_kana_eq(const ustr& s, const ustr& r) {
+    if (s.empty()) return false;
+    bool h = false, k = false;
+    ustr norm;
+    for (char32_t c : s) {
+        if (!is_kana_cp(c)) return false;
+        if (c >= 0x30A1 && c <= 0x30FA) k = true;
+        else if (c != 0x30FC) h = true;
+        norm.push_back(hira_cp(c));
+    }
+    if (h && k) return false;
+    ustr rn;
+    for (char32_t c : r) rn.push_back(hira_cp(c));
+    return norm == rn;
+}
+
+bool mixed_kana_script(const ustr& s) {
+    bool h = false, k = false;
+    for (char32_t c : s) {
+        if (c >= 0x3041 && c <= 0x3096) h = true;
+        else if (c >= 0x30A1 && c <= 0x30FA) k = true;
+    }
+    return h && k;
+}
+
+bool all_kanji_surface(const ustr& s) {
+    if (s.empty()) return false;
+    for (char32_t c : s) if (!is_kanji_cp(c)) return false;
+    return true;
+}
+
+int shared_kanji_count(const ustr& a, const ustr& b) {
+    int n = 0;
+    for (char32_t c : a)
+        if (is_kanji_cp(c) && std::find(b.begin(), b.end(), c) != b.end()) n++;
+    return n;
+}
+
+bool trailing_kana_suffix(const ustr& c, const ustr& r) {
+    bool has_kanji = false;
+    for (char32_t ch : c) has_kanji = has_kanji || is_kanji_cp(ch);
+    if (!has_kanji) return false;
+    ustr tail;
+    for (size_t i = c.size(); i-- > 0;) {
+        if (!is_kana_cp(c[i])) break;
+        tail.insert(tail.begin(), hira_cp(c[i]));
+    }
+    if (tail.size() < 2) return false;
+    ustr rn;
+    for (char32_t ch : r) rn.push_back(hira_cp(ch));
+    return rn.size() >= tail.size() && rn.compare(rn.size() - tail.size(), tail.size(), tail) == 0;
+}
+
+bool is_variant_of_top(const kkc_engine* e, const ustr& r, const ustr& top, const ustr& c) {
+    if (c == top) return true;
+    if (is_extra_surface(c)) return false;
+    if (!std::any_of(c.begin(), c.end(), is_jp_word_cp)) return false;
+    if (!mixed_kana_script(top) && uniform_kana_eq(c, r)) return true;
+    if (std::any_of(c.begin(), c.end(), is_kanji_cp)) {
+        const int shared = shared_kanji_count(top, c);
+        if (shared >= 2) return true;
+        if (shared >= 1 && all_kanji_surface(top) && all_kanji_surface(c)) return true;
+        if (trailing_kana_suffix(c, r)) return true;
+    }
+    if (e) {
+        auto it_top = e->var_groups.find(top), it_c = e->var_groups.find(c), it_r = e->var_groups.find(r);
+        if (it_c != e->var_groups.end()) {
+            if (it_top != e->var_groups.end() && it_top->second == it_c->second) return true;
+            if (it_r != e->var_groups.end() && it_r->second == it_c->second) return true;
+        }
+    }
+    return false;
+}
+
+void order_extras_after_variants(const kkc_engine* e, const ustr& r, std::vector<ustr>& res) {
+    if (!e || res.size() < 2 || r.empty() || !std::all_of(r.begin(), r.end(), is_kana)) return;
+    const size_t n = std::min<size_t>(res.size(), 20);
+    size_t last = 0;
+    for (size_t i = 1; i < n; i++) {
+        if (is_extra_surface(res[i])) continue;
+        if (is_variant_of_top(e, r, res[0], res[i])) last = i;
+    }
+    if (last == 0) return;
+    const ustr anchor = res[last];
+    std::vector<ustr> early, kept;
+    for (size_t i = 0; i < res.size(); i++) {
+        if (i > 0 && i < last && is_extra_surface(res[i])) early.push_back(res[i]);
+        else kept.push_back(res[i]);
+    }
+    if (early.empty()) return;
+    size_t at = 0;
+    for (; at < kept.size(); at++)
+        if (kept[at] == anchor) { at++; break; }
+    kept.insert(kept.begin() + long(at), early.begin(), early.end());
+    res.swap(kept);
+}
+
 // 日付・時刻の候補 (きょう -> 2026/10/07・2026年10月7日・10月7日(水)・令和8年10月7日、いま -> 14:40・14時40分)。
 // 端末の時計 (localtime) を使う。テスト用に環境変数 KKC_NOW (UNIX 時刻) で今を決められる。読みが当たらなければ空
 std::vector<ustr> date_candidates(const ustr& r) {
@@ -4088,6 +4207,7 @@ KKC_API int kkc_path_pos(kkc_engine* e, const uint16_t* reading, int nr, const u
 KKC_API int kkc_set_variants(kkc_engine* e, const uint16_t* tsv, int n) {
     if (!e) return -1;
     e->var.clear();
+    e->var_groups.clear();
     std::unordered_map<ustr, int> lem;
     ustr line;
     auto flush = [&]() {
@@ -4099,6 +4219,9 @@ KKC_API int kkc_set_variants(kkc_engine* e, const uint16_t* tsv, int n) {
             for (char32_t ch : col[3]) if (ch >= U'0' && ch <= U'9') cl = cl * 10 + int(ch - U'0');
             e->var.emplace(col[0], kkc_engine::VarForm{col[1], id, cl, false});
             e->var.emplace(col[1], kkc_engine::VarForm{col[0], id, cl, true});
+            e->var_groups.emplace(col[0], id);
+            e->var_groups.emplace(col[1], id);
+            if (!col[2].empty()) e->var_groups.emplace(col[2], id);
         }
         line.clear();
     };
@@ -4111,9 +4234,15 @@ KKC_API int kkc_set_variants(kkc_engine* e, const uint16_t* tsv, int n) {
 
 KKC_API int kkc_variant_info(kkc_engine* e, const uint16_t* s, int n, int32_t* out3) {
     if (!e || !out3) return 0;
-    auto v = e->var.find(from16(s, size_t(n)));
-    if (v == e->var.end()) return 0;
-    out3[0] = v->second.lemma; out3[1] = v->second.cls; out3[2] = v->second.kanji ? 1 : 0;
+    const ustr key = from16(s, size_t(n));
+    auto v = e->var.find(key);
+    if (v != e->var.end()) {
+        out3[0] = v->second.lemma; out3[1] = v->second.cls; out3[2] = v->second.kanji ? 1 : 0;
+        return 1;
+    }
+    auto g = e->var_groups.find(key);
+    if (g == e->var_groups.end()) return 0;
+    out3[0] = g->second; out3[1] = 0; out3[2] = 0;
     return 1;
 }
 
@@ -4716,6 +4845,7 @@ KKC_API int kkc_convert(kkc_engine* e, const uint16_t* ctx, int nctx, const uint
         res.swap(keep);
         if (int(res.size()) > maxout) res.resize(size_t(maxout));
     }
+    order_extras_after_variants(e, r, res);
     std::vector<uint16_t> buf;
     for (auto& s : res) { to16(s, buf); buf.push_back(0); }
     if (int(buf.size()) > cap) return -1;

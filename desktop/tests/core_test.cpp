@@ -2323,6 +2323,116 @@ int main(int argc, char** argv) {
         }
     }
 
+    {
+        Converter pv;
+        if (!pv.open(lex.data(), lex.size(), model.data(), model.size(), 1)) { printf("FAIL cand order open\n"); failures++; }
+        else {
+            std::error_code ec;
+            const fs::path vp = fs::path(argv[1]).parent_path() / "kkc_variants.tsv";
+            if (fs::exists(vp, ec)) {
+                const auto vb = slurp(vp.string().c_str());
+                pv.set_variants(std::string(vb.begin(), vb.end()));
+            }
+            auto is_extra = [](const u16& s) {
+                bool word = false, extra = false;
+                for (char16_t c : s) {
+                    const uint32_t x = uint32_t(c);
+                    if ((c >= 0x3041 && c <= 0x3096) || (c >= 0x30A1 && c <= 0x30FA) || c == 0x30FC ||
+                        (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) || c == 0x3005)
+                        word = true;
+                    if ((x >= 0xD800 && x <= 0xDFFF) || (x >= 0x2600 && x <= 0x27BF) || (x >= 0x2B00 && x <= 0x2BFF) ||
+                        (c >= u'A' && c <= u'Z') || (c >= u'a' && c <= u'z') || (x >= 0xFF21 && x <= 0xFF5A) ||
+                        c == u'(' || c == u')')
+                        extra = true;
+                }
+                return !word && extra;
+            };
+            auto check_order = [&](const std::string& name, const std::vector<u16>& cands, const std::vector<u16>& vars) {
+                if (cands.empty()) { printf("FAIL %s: no candidates\n", name.c_str()); failures++; return; }
+                int first_extra = -1;
+                for (size_t i = 0; i < cands.size(); i++)
+                    if (is_extra(cands[i])) { first_extra = int(i); break; }
+                if (first_extra < 0) { printf("FAIL %s: no emoji/Latin candidate\n", name.c_str()); failures++; return; }
+                bool ok = true;
+                for (auto& v : vars) {
+                    auto it = std::find(cands.begin(), cands.end(), v);
+                    if (it == cands.end()) { printf("FAIL %s: variant missing [%s]\n", name.c_str(), u8(v).c_str()); failures++; ok = false; continue; }
+                    const int at = int(it - cands.begin());
+                    if (at >= first_extra) {
+                        printf("FAIL %s: [%s] at %d after extra at %d\n", name.c_str(), u8(v).c_str(), at, first_extra);
+                        failures++;
+                        ok = false;
+                    }
+                }
+                if (ok) printf("ok   %s: variants before extra at %d\n", name.c_str(), first_extra);
+            };
+            struct OrderCase {
+                const char* name;
+                const char16_t* reading;
+                const char16_t* top;
+                const char* keys;
+                std::vector<const char16_t*> variants;
+            };
+            const std::vector<OrderCase> cases = {
+                {"ありがとう", u"ありがとう", u"ありがとう", "arigatou", {u"ありがとう", u"有難う", u"有り難う", u"アリガトウ", u"有りがとう"}},
+                {"きれい", u"きれい", u"綺麗", "kirei", {u"綺麗", u"きれい", u"キレイ", u"奇麗"}},
+                {"ねこ", u"ねこ", u"猫", "neko", {u"猫", u"ネコ", u"ねこ"}},
+            };
+            pv.set_suggest(false);
+            for (auto& c : cases) {
+                const auto cands = pv.convert(u"", c.reading, 30).cands;
+                if (cands.empty() || cands[0] != u16(c.top)) {
+                    printf("FAIL cand order %s engine top: [%s]\n", c.name, cands.empty() ? "" : u8(cands[0]).c_str());
+                    failures++;
+                }
+                std::vector<u16> vars;
+                for (auto* v : c.variants) vars.push_back(v);
+                check_order(std::string("cand order ") + c.name + " engine", cands, vars);
+            }
+            pv.set_suggest(true);
+            const fs::path learn_file = work / "cand_order_learned.json";
+            const fs::path dict_file = work / "cand_order_userdict.json";
+            fs::remove(learn_file, ec);
+            fs::remove(dict_file, ec);
+            Learning ol(learn_file);
+            UserDict od(dict_file);
+            Composer pc(&pv, &ol, &od);
+            pc.options.live_commit = false;
+            pc.options.private_mode = true;
+            for (auto& c : cases) {
+                keys(pc, c.keys);
+                const auto cands = pc.view().cands;
+                if (cands.empty() || cands[0] != u16(c.top)) {
+                    printf("FAIL cand order %s live top: [%s]\n", c.name, cands.empty() ? "" : u8(cands[0]).c_str());
+                    failures++;
+                }
+                std::vector<u16> vars;
+                for (auto* v : c.variants) vars.push_back(v);
+                check_order(std::string("cand order ") + c.name + " live", cands, vars);
+                keys(pc, "{esc}{esc}");
+                pc.take_commit();
+            }
+            keys(pc, "Revolution");
+            {
+                const auto cands = pc.view().cands;
+                if (!cands.empty() && cands[0] == u"Revolution") printf("ok   cand order latin typed stays first\n");
+                else { printf("FAIL cand order latin typed: [%s]\n", cands.empty() ? "" : u8(cands[0]).c_str()); failures++; }
+            }
+            keys(pc, "{esc}{esc}");
+            pc.take_commit();
+            keys(pc, "openai");
+            {
+                const auto cands = pc.view().cands;
+                if (cands.size() >= 2 && (cands[0] == u"OpenAI" || cands[1] == u"OpenAI")) printf("ok   cand order latin word stays top 2\n");
+                else { printf("FAIL cand order latin word: [%s]\n", cands.empty() ? "" : u8(cands[0]).c_str()); failures++; }
+            }
+            keys(pc, "{esc}{esc}");
+            pc.take_commit();
+            fs::remove(learn_file, ec);
+            fs::remove(dict_file, ec);
+        }
+    }
+
     printf(failures ? "\n%d FAILED\n" : "\nall ok\n", failures);
     return failures ? 1 : 0;
 }

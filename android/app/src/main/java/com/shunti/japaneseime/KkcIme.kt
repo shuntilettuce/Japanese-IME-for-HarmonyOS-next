@@ -860,14 +860,40 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
             // 提案は別の行をやめて候補の帯に強調色で。候補と交互に 1 つずつ (2 位の後ろから): ひと固めにすると惜しい 2 位以降が
             // 遠くなった (HarmonyOS 版と同じ。ユーザー 2026-10-14)
             if (input.inputState == InputHandler.InputState.COMPOSING && chips.isNotEmpty()) {
-                val top = input.candidates.firstOrNull() ?: ""
-                for ((j, g) in input.suggestions.withIndex()) {
+                val frontCount = input.suggestionExtraFrom.coerceIn(0, input.suggestions.size)
+                for (j in 0 until frontCount) {
                     val at = 2 + 2 * j
                     if (at > chips.size) break
+                    val g = input.suggestions[j]
                     // 地味に (2026-10-14): 打ち間違いの直しは “ ” で囲んだ普通の字、ほかは強調色の字だけ (枠なし)
                     val shown = if (g.first == 1) "“${g.second}”" else g.second
                     chips.add(at, shown to { input.commitSuggestion(j) })
                     suggAt.add(at)
+                }
+                val extraFrom = frontCount
+                val extraAfter = input.suggestionExtraAfter
+                if (extraFrom < input.suggestions.size && extraAfter > 0) {
+                    val k = extraAfter.coerceAtMost(input.candidates.size)
+                    var cnt = 0
+                    var pos = chips.size
+                    for (i in chips.indices) {
+                        if (i !in suggAt) {
+                            cnt++
+                            if (cnt == k) { pos = i + 1; break }
+                        }
+                    }
+                    val extraCount = input.suggestions.size - extraFrom
+                    for (offset in 0 until extraCount) {
+                        val j = extraFrom + offset
+                        val g = input.suggestions[j]
+                        val shown = if (g.first == 1) "“${g.second}”" else g.second
+                        chips.add(pos + offset, shown to { input.commitSuggestion(j) })
+                    }
+                    val shifted = HashSet<Int>()
+                    for (x in suggAt) shifted.add(if (x >= pos) x + extraCount else x)
+                    for (offset in 0 until extraCount) shifted.add(pos + offset)
+                    suggAt.clear()
+                    suggAt.addAll(shifted)
                 }
             }
         } else {
