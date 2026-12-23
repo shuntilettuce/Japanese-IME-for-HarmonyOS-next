@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - feature/windows
+      - feature/windows-arm64
     paths:
       - 'desktop/**'
       - 'entry/src/main/cpp/**'
@@ -14,6 +15,15 @@ jobs:
     runs-on: windows-11-arm
     steps:
       - uses: actions/checkout@v4
+      - name: Get the dictionary and model from the latest Windows release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = gh release list --limit 50 --json tagName --jq '[.[] | select(.tagName | startswith("windows-v"))][0].tagName'
+          gh release download $tag --pattern 'shunti-IME-windows-*.zip' --dir rel
+          Expand-Archive (Get-ChildItem rel\*.zip)[0].FullName rel\x
+          foreach ($f in 'kkc_lex.bin', 'kkc_model.bin') { Copy-Item (Get-ChildItem rel\x -Recurse -Filter $f)[0].FullName entry\src\main\resources\rawfile\ }
       - name: Build and run core test (ARM64)
         shell: cmd
         run: |

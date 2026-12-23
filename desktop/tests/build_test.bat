@@ -3,6 +3,8 @@ rem Build and run the desktop core test (core_test.exe) with MSVC (Visual Studio
 rem Usage: build_test.bat x64 or build_test.bat arm64 (default: x64)
 setlocal
 set VCVARS=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build
+rem Build Tools が無い所 (GitHub の runner など) では vswhere で Visual Studio を探す
+if not exist "%VCVARS%\vcvarsall.bat" for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "VCVARS=%%i\VC\Auxiliary\Build"
 if /I "%~1"=="arm64" goto arm64
 call "%VCVARS%\vcvars64.bat" >nul || exit /b 1
 set ROOT=%~dp0..\..
@@ -17,7 +19,8 @@ exit /b %ERRORLEVEL%
 
 :arm64
 rem ARM64: AVX2 は使わないので engine_avx2.obj をビルドしない (engine.cpp は scalar の経路)
-call "%VCVARS%\vcvarsamd64_arm64.bat" >nul || exit /b 1
+rem Arm の PC では Arm のままのコンパイラ、x64 の PC では x64 から Arm 向けに作るコンパイラ
+if /I "%PROCESSOR_ARCHITECTURE%"=="ARM64" (call "%VCVARS%\vcvarsarm64.bat" >nul || exit /b 1) else (call "%VCVARS%\vcvarsamd64_arm64.bat" >nul || exit /b 1)
 set ROOT=%~dp0..\..
 set OUT=%~dp0..\build\test_arm64
 if not exist "%OUT%" mkdir "%OUT%"
