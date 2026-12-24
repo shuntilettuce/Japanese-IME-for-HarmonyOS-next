@@ -262,6 +262,7 @@ private:
     void resize_focus(int delta);
     bool fork_merge(size_t i);     // 候補の木の二股: 文節 i から区間の終わりまでを 1 つにまとめる
     void fork_unmerge(size_t i);   // まとめたのを元の文節に戻す
+    static void drop_cand(Seg& s, size_t at);   // 候補を 1 つ外す (候補の木の数・強さ・二股の位置も合わせる)
     bool has_latin_word(const u16& raw) const;
     void simulate_raw(u16& sim, std::vector<int32_t>& span) const;
     u16 live_key_now() const;

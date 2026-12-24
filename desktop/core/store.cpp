@@ -176,6 +176,7 @@ void Learning::refresh() {
     loaded_ = true;
     stamp_ = t;
     entries_.clear();
+    idx_.clear();   // 下で読めずに戻る道でも、消した項目を指したままにしない
     version_++;
     if (!exists && s.empty()) return;
     json::Value v;
@@ -556,7 +557,12 @@ void Learning::unhide(const u16& reading, const u16& surface) {
     if (!e) return;
     const size_t n = e->counts.size();
     e->counts.erase(std::remove_if(e->counts.begin(), e->counts.end(), [&](auto& c) { return c.first == surface && c.second < 0; }), e->counts.end());
-    if (e->counts.size() != n) save();
+    if (e->counts.size() == n) return;
+    if (e->counts.empty()) {   // 空の項目を残すと save が壊れた JSON を書く
+        entries_.erase(entries_.begin() + (e - entries_.data()));
+        reindex();
+    }
+    save();
 }
 
 void Learning::unhide_all() {
@@ -567,7 +573,10 @@ void Learning::unhide_all() {
         e.counts.erase(std::remove_if(e.counts.begin(), e.counts.end(), [](auto& c) { return c.second < 0; }), e.counts.end());
         any |= e.counts.size() != n;
     }
-    if (any) save();
+    if (!any) return;
+    entries_.erase(std::remove_if(entries_.begin(), entries_.end(), [](auto& e) { return e.counts.empty(); }), entries_.end());
+    reindex();
+    save();
 }
 
 std::string Learning::hide_manual(const u16& reading, const u16& surface) {
