@@ -835,6 +835,10 @@ bool Composer::press_input(const KeyEvent& ev) {
             first_via_ = "fkey";
             transform(ev.key);
             return true;
+        case Key::Eisu:
+            flush_romaji();
+            alpha_run_ = !alpha_run_;
+            return true;
         default:   // ↑・PageUp/Down: 入力中は入力欄に渡さない
             return true;
     }
@@ -1061,6 +1065,11 @@ bool Composer::press_convert(const KeyEvent& ev) {
             return true;
         case Key::F6: case Key::F7: case Key::F8: case Key::F9: case Key::F10: case Key::Muhenkan:
             transform(ev.key);
+            return true;
+        case Key::Eisu:
+            back_to_input();
+            flush_romaji();
+            alpha_run_ = !alpha_run_;
             return true;
         default:
             return true;

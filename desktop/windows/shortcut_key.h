@@ -142,7 +142,7 @@ inline const std::vector<ShortcutFunc>& shortcut_funcs() {
         {"next_cand_down", L"次の候補", true},
         // いつでも効く
         {"ime_toggle", L"日本語入力のオン・オフ", false},
-        {"ime_on", L"日本語入力をオン", false},
+        {"ime_on", L"日本語入力をオン (オフのとき)", false},
         {"ime_off", L"日本語入力をオフ", false},
         {"private_toggle", L"学習を一時的にオフ (切替)", false},
         {"undo_commit", L"確定の取り消し", false},

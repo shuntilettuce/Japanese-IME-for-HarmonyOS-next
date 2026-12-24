@@ -63,7 +63,7 @@ static void keys(Composer& c, const std::string& seq) {
                 {"left", Key::Left}, {"right", Key::Right}, {"up", Key::Up}, {"down", Key::Down}, {"home", Key::Home},
                 {"end", Key::End}, {"tab", Key::Tab}, {"pgdn", Key::PageDown}, {"pgup", Key::PageUp}, {"f6", Key::F6},
                 {"f7", Key::F7}, {"f8", Key::F8}, {"f9", Key::F9}, {"f10", Key::F10}, {"henkan", Key::Henkan},
-                {"muhenkan", Key::Muhenkan},
+                {"muhenkan", Key::Muhenkan}, {"eisu", Key::Eisu},
             };
             bool found = false;
             for (auto& n : names) if (name == n.n) { ev.key = n.k; found = true; }
@@ -592,6 +592,29 @@ int main(int argc, char** argv) {
         if (!any_halfkana) printf("ok   migrate skip - (no halfkana)\n");
         else { printf("FAIL migrate skip -\n"); failures++; }
         printf("     shortcuts: %d\n", int(msime.size()));
+        {
+            const std::vector<std::pair<std::string, std::string>> custom = {{"Muhenkan", "ime_on"}, {"Muhenkan", "kana_cycle"}};
+            auto pick = [&](bool open) {
+                for (auto& p : custom)
+                    if (p.first == "Muhenkan" && shortcut_active(p.second, open, true)) return p.second;
+                return std::string();
+            };
+            if (pick(false) == "ime_on") printf("ok   shortcut ime_on off\n");
+            else { printf("FAIL shortcut ime_on off\n"); failures++; }
+            if (pick(true) == "kana_cycle") printf("ok   shortcut ime_on on falls through\n");
+            else { printf("FAIL shortcut ime_on on falls through\n"); failures++; }
+            if (!shortcut_active("ime_on", true, false) && !shortcut_active("ime_on", true, true) &&
+                shortcut_active("ime_off", true, false) && !shortcut_active("ime_off", true, true))
+                printf("ok   shortcut ime_on/off states\n");
+            else { printf("FAIL shortcut ime_on/off states\n"); failures++; }
+            auto pick_hira = [&](bool open) {
+                for (auto& p : msime)
+                    if (p.first == "Hiragana" && shortcut_active(p.second, open, true)) return p.second;
+                return std::string();
+            };
+            if (pick_hira(false) == "ime_on" && pick_hira(true).empty()) printf("ok   shortcut Hiragana ime_on off only\n");
+            else { printf("FAIL shortcut Hiragana ime_on off only\n"); failures++; }
+        }
     }
 
     auto lex = slurp(argv[1]);
@@ -2058,6 +2081,50 @@ int main(int argc, char** argv) {
             if (got.compare(0, 4, u"IMEを") == 0) printf("ok   caps alpha off convert: %s\n", u8(got).c_str());
             else { printf("FAIL caps alpha off convert: %s\n", u8(got).c_str()); failures++; }
         }
+    }
+
+    // ---- #75: 英数キーで入力中に英字をそのまま混ぜ、もう一度でかなに戻す
+    {
+        Composer s(&conv, &learning, &dict);
+        s.options.live_commit = false;
+        s.options.private_mode = true;
+        s.options.caps_alpha = false;
+        keys(s, "G{eisu}itHub{eisu}wo");
+        expect("eisu inline view", s.view().text, u"GitHubを");
+        if (s.pending_unconverted()) printf("ok   eisu pending unconverted\n");
+        else { printf("FAIL eisu pending unconverted\n"); failures++; }
+        keys(s, "{sp}");
+        {
+            const auto& cs = s.view().cands;
+            if (!cs.empty() && cs[0] == u"GitHubを") printf("ok   eisu conversion top GitHubを\n");
+            else {
+                printf("FAIL eisu conversion top: %s\n", cs.empty() ? "" : u8(cs[0]).c_str());
+                failures++;
+            }
+        }
+        keys(s, "{enter}");
+        expect("eisu commit GitHubを", s.take_commit(), u"GitHubを");
+        s.options.caps_alpha = true;
+        keys(s, "GitHub{eisu}wo");
+        expect("eisu ends caps alpha run", s.view().text, u"GitHubを");
+        keys(s, "{esc}{esc}");
+    }
+
+    // ---- #81: 未変換の打ちかけを保持する (フォーカス移動の持ち越し用)
+    {
+        Composer s(&conv, &learning, &dict);
+        s.options.live_commit = false;
+        s.options.private_mode = true;
+        keys(s, "k");
+        if (s.pending_unconverted() && s.view().text == u"k") printf("ok   pending unconverted k\n");
+        else { printf("FAIL pending unconverted k: [%s]\n", u8(s.view().text).c_str()); failures++; }
+        keys(s, "a");
+        expect("pending continues", s.view().text, u"か");
+        keys(s, "{esc}{esc}");
+        keys(s, "ka{sp}");
+        if (!s.pending_unconverted()) printf("ok   converted not pending\n");
+        else { printf("FAIL converted not pending\n"); failures++; }
+        keys(s, "{esc}{esc}");
     }
 
     {   // 書き方の癖 (style.h): 覚えた書き方に 1 位を入れ替える。記録が少ない・半々なら入れ替えない

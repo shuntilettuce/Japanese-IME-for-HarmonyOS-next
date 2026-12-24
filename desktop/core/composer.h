@@ -33,7 +33,7 @@ namespace shunti {
 
 enum class Key {
     Char, Space, Enter, Backspace, Delete, Escape, Left, Right, Up, Down, Home, End, Tab, PageUp, PageDown,
-    F6, F7, F8, F9, F10, Henkan, Muhenkan,
+    F6, F7, F8, F9, F10, Henkan, Muhenkan, Eisu,
 };
 
 struct KeyEvent {
@@ -204,6 +204,9 @@ public:
     }
     bool composing() const { return state_ != State::Idle; }
     bool converting() const { return state_ == State::Convert; }
+    bool pending_unconverted() const {
+        return state_ == State::Input && frozen_.empty() && restore_.empty() && (!kana_.empty() || !romaji_.pending().empty());
+    }
     // かなを直接入れる (かな入力の配列: JIS かな・NICOLA・薙刀式)。゛ ゜ は前のかなに合わせる (か + ゛ -> が)
     void type_kana(const u16& s);
 

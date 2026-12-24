@@ -34,6 +34,7 @@ public:
     // 状態 (RemoteComposer は直前の応答の写し)
     virtual bool composing() const = 0;
     virtual bool converting() const = 0;
+    virtual bool pending_unconverted() const = 0;
     virtual bool live_waiting() const = 0;
     virtual const View& view() const = 0;
     virtual const std::pair<u16, u16>& undoable() const = 0;

@@ -45,6 +45,7 @@ namespace win {
 
 namespace {
 constexpr LONG CTX_CHARS = CTX_LIMIT;   // 変換の文脈に読むカーソルの左の字数 (詳細設定の字数の上限。使う字数は Composer が切る)
+constexpr ULONGLONG CARRY_MS = 500;
 
 const wchar_t* W(const u16& s) { return reinterpret_cast<const wchar_t*>(s.c_str()); }
 
@@ -736,6 +737,17 @@ bool TextService::to_key_event(WPARAM vk, LPARAM lp, KeyEvent& ev) {
         case VK_F10: ev.key = Key::F10; return true;
         case VK_CONVERT: ev.key = Key::Henkan; return true;
         case VK_NONCONVERT: ev.key = Key::Muhenkan; return true;
+        case VK_KANA:
+        case 0xF1:
+        case 0xF2:
+            if (!composer_ || !composer_->composing() || ev.ctrl || ev.alt) return false;
+            ev.key = Key::F7;
+            return true;
+        case VK_CAPITAL:
+        case VK_OEM_ATTN:
+            if (ev.shift || ev.ctrl || ev.alt || !composer_ || !composer_->composing()) return false;
+            ev.key = Key::Eisu;
+            return true;
         case VK_MULTIPLY: ev.ch = u'*'; break;
         case VK_ADD: ev.ch = u'+'; break;
         case VK_SUBTRACT: ev.ch = u'-'; break;
@@ -828,11 +840,78 @@ bool TextService::undo_matches(ITfContext* ctx) {
     return ok;
 }
 
+HWND TextService::context_root(ITfContext* ctx) {
+    if (!ctx) return nullptr;
+    ComPtr<ITfContextView> view;
+    HWND hwnd = nullptr;
+    if (SUCCEEDED(ctx->GetActiveView(&view)) && view) view->GetWnd(&hwnd);
+    if (!hwnd) hwnd = GetFocus();
+    return hwnd ? GetAncestor(hwnd, GA_ROOT) : nullptr;
+}
+
+bool TextService::context_carry_ok(ITfContext* ctx, HWND old_root) {
+    if (!composer_ || !composer_->pending_unconverted()) return false;
+    if (!last_key_tick_ || GetTickCount64() - last_key_tick_ > CARRY_MS) return false;
+    if (!old_root) old_root = last_key_root_;
+    const HWND nr = context_root(ctx);
+    return old_root && nr && old_root == nr;
+}
+
+void TextService::carry_log(const char* where, bool ok, ULONGLONG age_ms) {
+    if constexpr (INPUT_LOG_ENABLED) {
+        std::string x = std::string("where=") + where + " ok=" + (ok ? "1" : "0") + " age_ms=" + std::to_string(age_ms);
+        if (composer_ && !composer_->options.secure_field && !composer_->options.private_mode) {
+            const u16 t = composer_->view().text;
+            if (!t.empty()) x += " pending=" + to_utf8(t);
+        }
+        input_log_simple("carry", x);
+    }
+}
+
+void TextService::expire_carry(ITfContext* ctx) {
+    if (!carry_pending_) return;
+    const ULONGLONG now = GetTickCount64();
+    const ULONGLONG age = last_key_tick_ ? now - last_key_tick_ : 0;
+    bool bad = !last_key_tick_ || age > CARRY_MS;
+    if (!bad && ctx && carry_root_) {
+        const HWND r = context_root(ctx);
+        if (r && r != carry_root_) bad = true;
+    }
+    if (!bad) return;
+    carry_pending_ = false;
+    if (composer_) composer_->cancel();
+    cand_.hide();
+    strip_.hide();
+    carry_log("expire", false, age);
+}
+
+void TextService::drop_composition(bool clear_text) {
+    if (!comp_) {
+        if (comp_ctx_) { comp_ctx_->Release(); comp_ctx_ = nullptr; }
+        return;
+    }
+    ComPtr<ITfComposition> oldcomp;
+    oldcomp.Attach(comp_);
+    comp_ = nullptr;
+    ComPtr<ITfContext> oldctx;
+    oldctx.Attach(comp_ctx_);
+    comp_ctx_ = nullptr;
+    if (!oldcomp || !oldctx) return;
+    edit(oldctx.Get(), TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, [oldcomp, clear_text](TfEditCookie ec) {
+        if (clear_text) {
+            ComPtr<ITfRange> r;
+            if (SUCCEEDED(oldcomp->GetRange(&r)) && r) r->SetText(ec, 0, L"", 0);
+        }
+        oldcomp->EndComposition(ec);
+    });
+}
+
 TextService::Action TextService::classify(WPARAM vk, LPARAM lp, KeyEvent& ev, ITfContext* ctx) {
     if (no_shortcuts_ && !composer_ && !is_open()) return Action::None;   // 常にオフのソフト: 辞書を読まない
     if (!ensure_composer()) return Action::None;
     // 手書き入力の窓 (shunti_hand.exe) などが SendInput で送ってくる字 (VK_PACKET) はアプリへ素通し。入力中なら OnKeyDown で先に確定する
     if (vk == VK_PACKET) return Action::None;
+    expire_carry(ctx);
     bool composing = composer_->composing();
     if (!composing) apply_settings();   // 設定画面で変えた分 (ファイルの更新を見るだけなので軽い)
     const bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0, alt = GetKeyState(VK_MENU) < 0;
@@ -844,6 +923,7 @@ TextService::Action TextService::classify(WPARAM vk, LPARAM lp, KeyEvent& ev, IT
         if (no_shortcuts_ && !composing) break;
         const ShortcutKey k = parse_shortcut_key(sc.first);
         if (!k.ok || k.vk != vk || k.ctrl != ctrl || k.shift != shift || k.alt != alt) continue;
+        if (!shortcut_active(sc.second, open, composing)) continue;
         KeyEvent cev;
         if (shortcut_compose_event(sc.second, cev)) {   // 入力中だけ効く機能: KeyEvent にして composer に渡す
             if (!composing || !composer_->will_handle(cev)) continue;
@@ -853,8 +933,8 @@ TextService::Action TextService::classify(WPARAM vk, LPARAM lp, KeyEvent& ev, IT
             return Action::Compose;
         }
         if (sc.second == "ime_toggle") return Action::Toggle;
-        if (sc.second == "ime_on") { if (!open) return Action::Open; continue; }
-        if (sc.second == "ime_off") { if (open && !composing) return Action::Close; continue; }
+        if (sc.second == "ime_on") return Action::Open;
+        if (sc.second == "ime_off") return Action::Close;
         if (sc.second == "private_toggle") return Action::Private;
         if (sc.second == "undo_commit") {   // 確定した直後だけ (Ctrl+Backspace と同じ)
             if (!composing && open && !composer_->undoable().first.empty() && !read_only_context(ctx) && undo_matches(ctx)) return Action::Undo;
@@ -907,6 +987,25 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* ctx, WPARAM wp, LPARAM lp, BOOL*
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
     };
     if (wp == VK_PACKET && composer_ && composer_->composing()) finish_composition(TF_ES_SYNC);   // 送られた字を、入力中の文の後ろに置く
+    if (composer_ && composer_->composing() && comp_ctx_ && ctx && comp_ctx_ != ctx) {
+        const HWND old_root = context_root(comp_ctx_);
+        if (context_carry_ok(ctx, old_root)) {
+            carry_pending_ = true;
+            carry_root_ = old_root ? old_root : last_key_root_;
+            drop_composition(true);
+            const ULONGLONG age = last_key_tick_ ? GetTickCount64() - last_key_tick_ : 0;
+            carry_log("key_context", true, age);
+        } else {
+            carry_pending_ = false;
+            finish_composition(TF_ES_SYNC);
+            if (composer_ && composer_->composing() && comp_ctx_ && comp_ctx_ != ctx) {
+                drop_composition(true);
+                composer_->cancel();
+                cand_.hide();
+                strip_.hide();
+            }
+        }
+    }
     Action a = classify(wp, lp, ev, ctx);
     // 確定したあとの Backspace (直したしるし。消した中身は記録しない)
     if (INPUT_LOG_ENABLED && a == Action::None && wp == VK_BACK && composer_ && !composer_->composing() && !secure_ && !composer_->options.private_mode && is_open())
@@ -923,13 +1022,16 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* ctx, WPARAM wp, LPARAM lp, BOOL*
         case Action::Toggle: set_open(!is_open()); remember_app_open(is_open()); show_mode_tip(ctx); break;
         case Action::Compose: {
             if (ctx && composer_ && !composer_->composing()) cache_caret(ctx);   // 入力が始まる前のキャレットの位置を覚える
+            last_key_tick_ = GetTickCount64();
+            last_key_root_ = context_root(ctx);
+            const bool moved = carry_pending_ || (composer_ && composer_->composing() && !comp_ctx_);
             ComPtr<ITfContext> keep(ctx);
             perf_log("classify", perf_ms(perf_t0));
-            edit(ctx, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, [this, keep, ev, perf_t0, perf_ms](TfEditCookie ec) {
+            edit(ctx, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, [this, keep, ev, perf_t0, perf_ms, moved](TfEditCookie ec) {
                 if (!composer_) return;
                 perf_log("key_wait", perf_ms(perf_t0));   // キーを受けてから編集が始まるまで
                 const auto perf_t1 = std::chrono::steady_clock::now();
-                if (!composer_->composing()) { begin_input(ec, keep.Get()); layout_units_.clear(); layout_units_ok_ = false; }
+                if (!composer_->composing() || moved) { begin_input(ec, keep.Get()); layout_units_.clear(); layout_units_ok_ = false; carry_pending_ = false; }
                 // 配列で受け持たないキー: Backspace は配列の記録も 1 つ戻す。字は記録に無い字が混ざるので記録を使わない
                 if (ev.key == Key::Backspace && !layout_units_.empty()) layout_units_.pop_back();
                 else if (ev.key == Key::Char) layout_units_ok_ = false;
@@ -1331,15 +1433,16 @@ void TextService::set_attributes(TfEditCookie ec, ITfContext* ctx, ITfRange* com
 
 void TextService::end_composition(TfEditCookie ec, ITfContext* ctx) {
     if (!comp_) return;
+    ITfComposition* old = comp_;
+    comp_ = nullptr;
+    if (comp_ctx_) { comp_ctx_->Release(); comp_ctx_ = nullptr; }
     ComPtr<ITfRange> r;
-    if (SUCCEEDED(comp_->GetRange(&r))) {
+    if (SUCCEEDED(old->GetRange(&r))) {
         ComPtr<ITfProperty> prop;
         if (SUCCEEDED(ctx->GetProperty(GUID_PROP_ATTRIBUTE, &prop))) prop->Clear(ec, r.Get());
     }
-    comp_->EndComposition(ec);
-    comp_->Release();
-    comp_ = nullptr;
-    if (comp_ctx_) { comp_ctx_->Release(); comp_ctx_ = nullptr; }
+    old->EndComposition(ec);
+    old->Release();
 }
 
 void TextService::apply(TfEditCookie ec, ITfContext* ctx) {
@@ -1880,6 +1983,7 @@ void TextService::update_candidates(TfEditCookie ec, ITfContext* ctx, const View
 }
 
 void TextService::finish_composition(DWORD when) {
+    carry_pending_ = false;
     if (!composer_ || !composer_->composing() || !comp_ctx_) {
         if (composer_ && composer_->composing()) composer_->cancel();
         cand_.hide();
@@ -1959,13 +2063,24 @@ void TextService::notice_action(int kind) {
 }
 
 STDMETHODIMP TextService::OnCompositionTerminated(TfEditCookie, ITfComposition* comp) {
-    // アプリが入力中の文字を終わらせた (クリックで別の所に移ったなど)。文字はそのまま残るので、こちらは忘れるだけ
-    if (comp_ && comp == comp_) {
-        comp_->Release();
-        comp_ = nullptr;
-        if (comp_ctx_) { comp_ctx_->Release(); comp_ctx_ = nullptr; }
+    if (!comp_ || comp != comp_) return S_OK;
+    ComPtr<ITfContext> oldctx;
+    if (comp_ctx_) oldctx.Attach(comp_ctx_);
+    const HWND old_root = oldctx ? context_root(oldctx.Get()) : nullptr;
+    comp_ctx_ = nullptr;
+    comp_->Release();
+    comp_ = nullptr;
+    const ULONGLONG now = GetTickCount64();
+    const ULONGLONG age = last_key_tick_ ? now - last_key_tick_ : 0;
+    if (composer_ && composer_->pending_unconverted() && last_key_tick_ && age <= CARRY_MS) {
+        carry_pending_ = true;
+        carry_root_ = old_root ? old_root : last_key_root_;
+        carry_log("terminated", true, age);
+    } else {
+        carry_pending_ = false;
+        if (composer_) composer_->cancel();
+        carry_log("terminated", false, age);
     }
-    if (composer_) composer_->cancel();
     cand_.hide();
     strip_.hide();
     return S_OK;
@@ -2026,7 +2141,35 @@ bool TextService::is_secure_field(TfEditCookie ec, ITfContext* ctx) {
 STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr* focus, ITfDocumentMgr*) {
     PerfScope perf("set_focus");
     if (INPUT_LOG_ENABLED && composer_) composer_->log_simple("field", "");
+    ComPtr<ITfContext> newctx;
+    if (focus) focus->GetTop(&newctx);
+    const HWND old_root = carry_pending_ ? carry_root_ : (comp_ctx_ ? context_root(comp_ctx_) : last_key_root_);
+    if (newctx && context_carry_ok(newctx.Get(), old_root)) {
+        sync_app_open();
+        if (is_open() && context_carry_ok(newctx.Get(), old_root)) {
+            carry_pending_ = true;
+            carry_root_ = old_root ? old_root : last_key_root_;
+            const ULONGLONG age = last_key_tick_ ? GetTickCount64() - last_key_tick_ : 0;
+            drop_composition(true);
+            cand_.hide();
+            strip_.hide();
+            layout_.reset();
+            layout_down_.clear();
+            if (composer_) composer_->reset_history();
+            carry_log("focus", true, age);
+            ComPtr<ITfContext> keep = newctx;
+            edit(keep.Get(), TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, [this, keep](TfEditCookie ec) {
+                if (!carry_pending_ || !composer_ || !composer_->pending_unconverted()) return;
+                if (comp_ctx_ && comp_ctx_ != keep.Get()) return;
+                begin_input(ec, keep.Get());
+                apply(ec, keep.Get());
+                if (comp_ && comp_ctx_ == keep.Get()) carry_pending_ = false;
+            });
+            return S_OK;
+        }
+    }
     // 別の入力欄に移った: 入力中のものは確定し、文脈の代わりに覚えていた文を忘れる
+    carry_pending_ = false;
     finish_composition();
     cand_.hide();
     strip_.hide();
@@ -2034,10 +2177,7 @@ STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr* focus, ITfDocumentMgr*) {
     layout_down_.clear();
     if (composer_) composer_->reset_history();
     sync_app_open();
-    if (focus) {
-        ComPtr<ITfContext> ctx;
-        if (SUCCEEDED(focus->GetTop(&ctx)) && ctx) cache_caret(ctx.Get());
-    }
+    if (newctx) cache_caret(newctx.Get());
     return S_OK;
 }
 

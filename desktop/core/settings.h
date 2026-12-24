@@ -56,6 +56,12 @@ inline std::vector<std::pair<std::string, std::string>> default_shortcuts(const 
     return build_default_shortcuts(keymap, keymap_ctrl_chars(keymap), true, true, true);
 }
 
+inline bool shortcut_active(const std::string& func, bool open, bool composing) {
+    if (func == "ime_on") return !open;
+    if (func == "ime_off") return open && !composing;
+    return true;
+}
+
 struct Settings {
     std::string theme = "auto";      // 候補の窓の色: auto (Windows に合わせる)・light・dark
     bool space_fullwidth = true;     // 何も打っていないときの空白を全角に (Shift で逆)

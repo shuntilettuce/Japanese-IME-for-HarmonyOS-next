@@ -1309,8 +1309,15 @@ void shortcut_select() {
 void shortcut_add() {
     std::string key, func;
     if (!shortcut_fields(key, func)) return;
-    for (auto& p : g_s.shortcuts) {   // 同じキーは上書き
-        if (p.first == key) { p.second = func; shortcut_refresh(); adv_save(); return; }
+    const bool state_func = func == "ime_on" || func == "ime_off";
+    for (auto& p : g_s.shortcuts) {
+        if (p.first != key) continue;
+        if (p.second == func) { shortcut_refresh(); adv_save(); return; }
+        if (state_func || p.second == "ime_on" || p.second == "ime_off") continue;
+        p.second = func;
+        shortcut_refresh();
+        adv_save();
+        return;
     }
     g_s.shortcuts.push_back({key, func});
     shortcut_refresh();
@@ -1694,6 +1701,7 @@ void create_advanced_controls() {
     make(L"BUTTON", T(79), BS_PUSHBUTTON | WS_TABSTOP, 642, ry + 296, 60, 25, ADV_SDEL);
     make(L"BUTTON", T(80), BS_PUSHBUTTON | WS_TABSTOP, 800, ry + 296, 60, 25, ADV_SUP);
     make(L"BUTTON", T(81), BS_PUSHBUTTON | WS_TABSTOP, 868, ry + 296, 60, 25, ADV_SDOWN);
+    make(L"STATIC", T(321), 0, 506, ry + 322, 432, 18, 0);
     shortcut_refresh();
     ry += 351;
     rgroup(T(82), ry, ADV_ROMAJI_LIST_H + 66);

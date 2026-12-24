@@ -129,6 +129,11 @@ private:
     void update_candidates(TfEditCookie ec, ITfContext* ctx, const View& v);
     void end_composition(TfEditCookie ec, ITfContext* ctx);
     void finish_composition(DWORD when = TF_ES_ASYNCDONTCARE);
+    HWND context_root(ITfContext* ctx);
+    bool context_carry_ok(ITfContext* ctx, HWND old_root);
+    void drop_composition(bool clear_text);
+    void expire_carry(ITfContext* ctx);
+    void carry_log(const char* where, bool ok, ULONGLONG age_ms);
     bool init_key_sink();
     void uninit_key_sink();
     bool init_preserved_keys();
@@ -157,6 +162,10 @@ private:
     void remember_caret(TfEditCookie ec, ITfContext* ctx, ITfContextView* view, const RECT& rc);
     RECT caret_rc_ = {};
     HWND caret_root_ = nullptr;
+    ULONGLONG last_key_tick_ = 0;
+    HWND last_key_root_ = nullptr;
+    bool carry_pending_ = false;
+    HWND carry_root_ = nullptr;
     size_t caret_text_len_ = 0;   // 覚えたときのキャレットの左の文の長さ
     ULONGLONG caret_at_ = 0;      // 覚えた時刻 (GetTickCount64)
     RECT last_rc_ = {};
