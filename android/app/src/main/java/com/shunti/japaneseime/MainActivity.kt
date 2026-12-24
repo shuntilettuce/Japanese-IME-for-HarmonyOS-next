@@ -270,12 +270,15 @@ class MainActivity : Activity() {
         col.addView(text("選んだ候補を覚えて、次から前に出します。覚えた中身はこの端末の中だけに保存します。", 14f, secondary = true))
         col.addView(switch("AI学習 (確定した文から、この端末の中で変換を育てます)", settings.aiLearn) { settings.aiLearn = it }, lp(top = 4))
         col.addView(text("最初はオフです。次にキーボードを開いたときから変わります。", 12f, secondary = true))
+        col.addView(switch("読みを推し量って覚える", settings.inferReadings) { settings.inferReadings = it }, lp(top = 8))
+        col.addView(text("消した読みや文の途中で消した続きから読みを推し量って覚えます", 12f, secondary = true))
         col.addView(button("学習をリセット") {
             AlertDialog.Builder(this)
                 .setTitle("学習をリセット")
                 .setMessage("覚えた変換をすべて消します。元に戻せません。")
                 .setPositiveButton("消す") { _, _ ->
                     Learning.get(this).apply { clear(); save() }
+                    UnknownWordsStore.get(this).clear()
                     // AI学習の中身も、どのモデルの分も (ai_learn.bin と ai_learn_<モデルの印>.bin。キーボードは次に開いたときに初めの値に戻る)
                     filesDir.listFiles()?.filter { it.name.startsWith("ai_learn") && it.name.endsWith(".bin") }?.forEach { it.delete() }
                     SentenceFlow.init(this); SentenceFlow.clear()

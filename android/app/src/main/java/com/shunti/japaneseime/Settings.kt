@@ -120,6 +120,11 @@ class Settings(context: Context) {
         get() = p.getBoolean("aiLearn", false)
         set(v) = p.edit().putBoolean("aiLearn", v).apply()
 
+    /** 読みを推し量って覚える (既定オン): 消した読み・文の途中で消した続きから読みを推し量って覚える */
+    var inferReadings: Boolean
+        get() = p.getBoolean("inferReadings", true)
+        set(v) = p.edit().putBoolean("inferReadings", v).apply()
+
     var liveCommit: Boolean
         get() = false   // 設定は廃止 (2026-10-14)
         set(v) = p.edit().putBoolean("liveCommit", v).apply()

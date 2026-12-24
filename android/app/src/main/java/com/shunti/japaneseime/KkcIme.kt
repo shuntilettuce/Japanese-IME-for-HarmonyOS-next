@@ -96,6 +96,8 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         learning = Learning.get(this)
         SentenceFlow.init(this)
         settings = Settings(this)
+        UnknownWordsStore.get(this)
+        UnknownWordLearner.infer = settings.inferReadings
         haptics = Haptics(this)
         recent = RecentSymbols(getSharedPreferences("shunti", MODE_PRIVATE), tables.DEFAULT_RECENT_SYMBOLS)
         voiceLearn = VoiceLearn(this)
@@ -152,6 +154,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
 
     override fun onDestroy() {
         clipboard?.removePrimaryClipChangedListener(clipListener)
+        UnknownWordsStore.get(this).saveNow()
         learning.save()
         recent.save()
         ai = null   // この後に届く変換の結果で、閉じたエンジンを使わないように
@@ -453,6 +456,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         qwerty?.glide = settings.glideEnabled   // グライド入力 (設定で変えた)
         if (settings.glideEnabled) ai?.glidePrepare(0)
         Suppressed.load(this)   // 設定の画面で戻した候補を読み直す
+        UnknownWordLearner.infer = settings.inferReadings
         if (settings.voiceEnabled && hasMic()) voice?.prepare()   // 声の部品を前もって開く (初回は音素の辞書を作る)
         syncUserWords()
     }
@@ -767,6 +771,18 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
 
     override fun learningChanged() = syncUserWords()
 
+    override fun saveUnknownWords() {
+        UnknownWordsStore.get(this).scheduleSave()
+    }
+
+    override fun saveUnknownWordsNow() {
+        UnknownWordsStore.get(this).saveNow()
+    }
+
+    override fun toast(message: String) {
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
     /**
      * 提案が無いときの提案の行。提案を分けて出す設定では場所を空けたまま (INVISIBLE) にする:
      * 出し入れでキーボードの高さが変わると、打っている最中にキーが上下してフリックが暴発した (ユーザー 2026-10-09)
@@ -929,6 +945,8 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
             for (i in chips.indices) if (i !in suggAt) candAt[i] = k++
         }
         for ((i, c) in chips.withIndex()) {
+            val candIndex = candAt[i]
+            val surface = if (candIndex != null) input.candidates.getOrNull(candIndex) else null
             val tv = TextView(this).apply {
                 text = if (c.first == MIC_MARK) "" else if (c.first.startsWith(CLIP_PREFIX)) clipLabel(c.first.removePrefix(CLIP_PREFIX)) else c.first
                 if (c.first == MIC_MARK) setCompoundDrawablesRelativeWithIntrinsicBounds(
@@ -936,19 +954,40 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
                 typeface = JpFont.get(context)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
                 setTextColor(theme.getValue(if (i == sel) "onAccent" else if (i == micAt) "accent" else "textPrimary"))
-                if (i == sel) setBackgroundColor(theme.getValue("accent"))
-                // 提案は青枠を残す (消すと余計に浮いた。ユーザー 2026-10-14)
-                else if (i in suggAt) background = android.graphics.drawable.InsetDrawable(android.graphics.drawable.GradientDrawable().apply {
-                    cornerRadius = 18 * dp
-                    setStroke((1 * dp).toInt().coerceAtLeast(1), theme.getValue("accent"))
-                }, 0, (6 * dp).toInt(), 0, (6 * dp).toInt())
+                val isQuasi = surface != null && input.quasiCandidates.contains(surface)
+                if (isQuasi) {
+                    val bg = android.graphics.drawable.GradientDrawable().apply {
+                        cornerRadius = 18 * dp
+                        setColor(theme.getValue(if (i == sel) "accent" else "candidateBg"))
+                        setStroke((1 * dp).toInt().coerceAtLeast(1), theme.getValue("textSecondary"), 2 * dp, 2 * dp)
+                    }
+                    background = bg
+                } else if (i == sel) {
+                    setBackgroundColor(theme.getValue("accent"))
+                } else if (i in suggAt) {
+                    // 提案は青枠を残す (消すと余計に浮いた。ユーザー 2026-10-14)
+                    background = android.graphics.drawable.InsetDrawable(android.graphics.drawable.GradientDrawable().apply {
+                        cornerRadius = 18 * dp
+                        setStroke((1 * dp).toInt().coerceAtLeast(1), theme.getValue("accent"))
+                    }, 0, (6 * dp).toInt(), 0, (6 * dp).toInt())
+                }
+                if (surface != null && input.inferredCandidates.contains(surface)) {
+                    val dotPx = (5 * dp).toInt().coerceAtLeast(1)
+                    val dot = android.graphics.drawable.GradientDrawable().apply {
+                        shape = android.graphics.drawable.GradientDrawable.OVAL
+                        setColor(theme.getValue(if (i == sel) "onAccent" else "accent"))
+                        setBounds(0, 0, dotPx, dotPx)
+                    }
+                    setCompoundDrawablesRelative(dot, null, null, null)
+                    compoundDrawablePadding = (4 * dp).toInt()
+                }
                 setPadding((12 * dp).toInt(), 0, (12 * dp).toInt(), 0)
                 gravity = Gravity.CENTER_VERTICAL
                 setOnClickListener {
                     tick()
                     c.second()
                 }
-                candAt[i]?.let { ci ->
+                candIndex?.let { ci ->
                     val cand = input.candidates.getOrNull(ci) ?: return@let
                     setOnLongClickListener { v ->
                         tick()

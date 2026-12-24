@@ -35,6 +35,9 @@ class InputHandler(
         fun post(r: () -> Unit)   // いまの処理が終わってから r を呼ぶ
         fun postDelayed(ms: Long, r: () -> Unit)   // ms ミリ秒の後に r を呼ぶ
         fun learningChanged()   // 学習が変わった: 2 回以上選んだ語を変換の網に入れ直す
+        fun saveUnknownWords()
+        fun saveUnknownWordsNow()
+        fun toast(message: String)
     }
 
     /** BUNSETSU = 文節ごとに選ぶ (HarmonyOS 版と同じ。読み全体を AI 変換した 1 位の語の区切りで分ける) */
@@ -51,6 +54,11 @@ class InputHandler(
         private set
     var candidates: List<String> = emptyList()
         private set
+    var inferredCandidates: List<String> = emptyList()
+        private set
+    var quasiCandidates: List<String> = emptyList()
+        private set
+    private var composingWatermark = ""
     var selectedCandidateIndex = 0
         private set
     var typoTop = ""   // 1 位にした打ち間違いの直し (候補の帯で “ ” で囲む)
@@ -129,6 +137,18 @@ class InputHandler(
     }
     private val hostUndoStack = ArrayList<HostOp>()
 
+    init {
+        UnknownWordLearner.hasWord = { r, s -> host.ai?.hasWord(r, s) ?: false }
+        UnknownWordLearner.onKnownAssembly = { r, s ->
+            learning.recordChoice(r, s, null, -1)
+            saveLearningSoon()
+        }
+        UnknownWordLearner.onInferred = { r, s ->
+            host.saveUnknownWords()
+            host.toast(inferredNotice(s, r))
+        }
+    }
+
     // ---------------------------------------------------------------- 入力欄の出入り
     /** 数字の入力欄 (電話番号・数値) か。数字はそのまま入れる (変換の候補を出さない) */
     private var numericField = false
@@ -178,6 +198,8 @@ class InputHandler(
 
     fun onInputStop() {
         resetComposition(touchField = false)   // 字は標準の処理が確定した。ここで消すと、範囲を付け直して消してしまう
+        endUnknownWordRun()
+        host.saveUnknownWordsNow()
         learning.save()
         SentenceFlow.save()
     }
@@ -427,7 +449,9 @@ class InputHandler(
         alphaRun = false
         if (inputState == InputState.COMPOSING && flushRomaji()) updateCandidates()
         if (inputState == InputState.IDLE || composingText.isEmpty()) {
-            insertText(if (inputMode == InputMode.ALPHANUMERIC) " " else "　")
+            val full = inputMode != InputMode.ALPHANUMERIC
+            insertText(if (full) "　" else " ")
+            if (full) endUnknownWordRun()
             return
         }
         if (inputState == InputState.COMPOSING && bunsetsuAvailable) {   // 空白キーの「変換」は「文節」に (ユーザー 2026-11-05)
@@ -448,7 +472,10 @@ class InputHandler(
     fun handleBackspace() {
         if (dropIfTaken()) return
         when (inputState) {
-            InputState.IDLE -> deleteBeforeCursor()
+            InputState.IDLE -> {
+                deleteBeforeCursor()
+                if (!UnknownWordLearner.truncate()) UnknownWordLearner.abandonRun()
+            }
             InputState.BUNSETSU -> leaveBunsetsu()
             InputState.SELECTING -> {
                 inputState = InputState.COMPOSING
@@ -465,13 +492,20 @@ class InputHandler(
                     composingText = composingText.dropLast(1)
                 }
                 if (conversionEnd > composingText.length) conversionEnd = 0
+                noteDeletedTailIfFrozen(composingText, romaji.pending())
                 if (composingText.isEmpty() && romaji.pending().isEmpty()) {
                     inputState = InputState.IDLE
                     reclaimComposing()
                     composingShown = ""
                     host.ic?.setComposingText("", 1)
                     host.ic?.finishComposingText()
+                    if (composingWatermark.isNotEmpty()) {
+                        UnknownWordLearner.noteAbandonedReading(composingWatermark)
+                        composingWatermark = ""
+                    }
                     candidates = emptyList()
+                    inferredCandidates = emptyList()
+                    quasiCandidates = emptyList()
                     host.render()
                     return
                 }
@@ -499,6 +533,7 @@ class InputHandler(
                     ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
                 }
                 SentenceFlow.boundary()   // 送信・改行で文が終わった
+                endUnknownWordRun()
                 predictions = emptyList()
                 host.render()
             }
@@ -539,6 +574,7 @@ class InputHandler(
         if (composingText.isNotEmpty()) {
             insertLearned(if (confirm && !privateField) learning.confirmKana(composingText, ctx) else null, composingText, composingText)
         }
+        endUnknownWordRun()
         resetComposition()
     }
 
@@ -612,6 +648,8 @@ class InputHandler(
         if (!Suppressed.suppress(ctx, reading, surface)) return ""
         learning.forgetChoice(reading, surface)
         learning.save()
+        UnknownWordLearner.forget(reading, surface)
+        host.saveUnknownWords()
         userDict.list().filter { it.reading == reading && it.word == surface }.forEach { userDict.remove(it) }
         if (bunsetsu) {
             // 文節の今の表記は候補の一覧とは別に持っているので、それを消したら残った候補の先頭に替える
@@ -672,9 +710,41 @@ class InputHandler(
         return learning.undoOf(done + listOfNotNull(whole))
     }
 
+    private fun isKnownConversion(reading: String, surface: String): Boolean {
+        if (UnknownWordLearner.candidates(reading).contains(surface)) return true
+        return host.ai?.canProduce(reading, surface) ?: false
+    }
+
+    private fun observeUnknownWord(reading: String, surface: String) {
+        if (quasiCandidates.contains(surface)) {
+            UnknownWordLearner.confirmQuasi(reading, surface)
+        }
+        UnknownWordLearner.observe(reading, surface) { r, s -> isKnownConversion(r, s) }
+        host.saveUnknownWords()
+    }
+
+    private fun endUnknownWordRun() {
+        UnknownWordLearner.endRun { r, s -> isKnownConversion(r, s) }
+        host.saveUnknownWords()
+    }
+
+    private fun noteDeletedTailIfFrozen(composing: String, pending: String) {
+        if (pending.isNotEmpty()) return
+        val fk = host.ai?.frozenKana() ?: return
+        if (fk.isEmpty() || composing != fk) return
+        val wm = composingWatermark
+        if (wm.length > fk.length && wm.startsWith(fk)) {
+            UnknownWordLearner.noteDeletedTail(wm.substring(fk.length))
+            composingWatermark = composing
+        }
+    }
+
     private fun commitChosen(text: String) {
         val (reading, tail) = splitAtConversionEnd(composingText)
-        insertLearned(if (privateField || isNonLearningCandidate(reading, text)) null else learnCommit(reading, text), text, if (tail.isEmpty()) reading else null)
+        val nonLearning = privateField || isNonLearningCandidate(reading, text)
+        val undo = if (nonLearning) null else learnCommit(reading, text)
+        if (!nonLearning) observeUnknownWord(reading, text)
+        insertLearned(undo, text, if (tail.isEmpty()) reading else null)
         if (!privateField) host.ai?.aiLearn(ctx, reading, text)   // AI学習 (設定でオンのときだけ学ぶ)
         ctx += text
         if (tail.isNotEmpty()) {
@@ -808,8 +878,13 @@ class InputHandler(
         if (inputState != InputState.COMPOSING) return
         // 確定した文節も数える (PC の固定した文節と同じ。学習のある読みだけ)
         var left = ctx
-        val done = if (privateField) emptyList() else host.ai?.frozenChunks().orEmpty().mapNotNull { (k, s) ->
+        val chunks = host.ai?.frozenChunks().orEmpty()
+        val done = if (privateField) emptyList() else chunks.mapNotNull { (k, s) ->
             learning.confirm(k, s, left).also { left += s }
+        }
+        if (!privateField) {
+            for ((k, s) in chunks) UnknownWordLearner.observe(k, s) { r, t -> isKnownConversion(r, t) }
+            host.saveUnknownWords()
         }
         insertLearned(learning.undoOf(done), fs)
         if (!privateField) host.ai?.aiLearn(ctx, fk, fs)
@@ -834,8 +909,11 @@ class InputHandler(
         fieldHadComposing = false
         composingUndoStack.clear()
         composingText = ""
+        composingWatermark = ""
         conversionEnd = 0
         candidates = emptyList()
+        inferredCandidates = emptyList()
+        quasiCandidates = emptyList()
         selectedCandidateIndex = 0
         bSegs.clear()
         bChosen.clear()
@@ -964,6 +1042,11 @@ class InputHandler(
 
     private fun showBunsetsu() {
         candidates = Suppressed.filter(bSegs[bCur], bunsetsuCandidates(bCur))   // 削除した候補を外す (HarmonyOS 版と同じ)
+        val flags = UnknownWordLearner.inferredFlags(bSegs[bCur], candidates)
+        val inferred = ArrayList<String>()
+        for (i in candidates.indices) if (flags[i]) inferred.add(candidates[i])
+        inferredCandidates = inferred
+        quasiCandidates = emptyList()
         selectedCandidateIndex = 0
         showComposing()
         host.render()
@@ -1007,7 +1090,9 @@ class InputHandler(
                 if (u != null) done.add(u)
                 left += bChosen[i]
                 r0 += bSegs[i].length
+                UnknownWordLearner.observe(bSegs[i], bChosen[i]) { r, s -> isKnownConversion(r, s) }
             }
+            host.saveUnknownWords()
         }
         insertLearned(if (privateField) null else learning.undoOf(done), text, reading)
         if (!privateField) host.ai?.aiLearn(ctx, reading, text)
@@ -1066,6 +1151,7 @@ class InputHandler(
             ic.setSelection(op.at + op.text.length, op.at + op.text.length)
             if (ic.getTextBeforeCursor(op.text.length, 0)?.toString() == op.text) {
                 ic.deleteSurroundingText(op.text.length, 0)
+                UnknownWordLearner.abandonRun()
                 // その確定で覚えたことも戻す (PC と同じ)。節が閉じて数えた文の流れは戻らない
                 op.learn?.let { learning.restore(it); saveLearningSoon() }
                 repeat(op.text.length) { SentenceFlow.backspace() }
@@ -1081,6 +1167,7 @@ class InputHandler(
     /** 入力欄に文字を確定する (出口はここ 1 箇所。取消のための記録もここ)。raw = 貼り付けなど: 括弧を組にしない */
     fun insertText(text: String, raw: Boolean = false) {
         val ic = host.ic ?: return
+        if (text.isNotEmpty()) UnknownWordLearner.noteCommit()
         retype = null           // 打ち直しの判定は insertLearned が付け直す
         pasteFrom = null        // 自分で入れた (アプリに頼んだ貼り付けが失敗して自分で入れたときも、ここで記録する)
         reclaimComposing()      // 確定は未確定の範囲を置き換える。範囲が無いと見えている字の後ろに足されてしまう
@@ -1313,6 +1400,11 @@ class InputHandler(
         }
         livePending = true
         candidates = host.ai?.provisional(conversionTarget()) ?: emptyList()
+        quasiCandidates = emptyList()
+        val flags = UnknownWordLearner.inferredFlags(conversionTarget(), candidates)
+        val inferred = ArrayList<String>()
+        for (i in candidates.indices) if (flags[i]) inferred.add(candidates[i])
+        inferredCandidates = inferred
         suggestions = emptyList()
         showComposing()
         host.render()
@@ -1333,12 +1425,19 @@ class InputHandler(
         livePending = false
         if (inputState == InputState.BUNSETSU) return   // 文節の候補は文節ごとに出す (裏の変換の結果が届いても上書きしない)
         if (composingText.isEmpty()) {
+            if (composingWatermark.isNotEmpty()) {
+                UnknownWordLearner.noteAbandonedReading(composingWatermark)
+                composingWatermark = ""
+            }
             candidates = emptyList()
+            inferredCandidates = emptyList()
+            quasiCandidates = emptyList()
             suggestions = emptyList()
             showComposing()   // ローマ字の打ちかけだけのとき
             host.render()
             return
         }
+        if (composingText.length > composingWatermark.length) { composingWatermark = composingText }
         val target = conversionTarget()
         val fullKatakana = toKatakana(target)
         val ai = host.ai
@@ -1358,6 +1457,9 @@ class InputHandler(
         if (target !in cands) cands.add(target)
         // 日付・時刻と数字の書き換えは 1 位のすぐ後ろに
         var insAt = if (cands.isNotEmpty()) 1 else 0
+        for (u in UnknownWordLearner.candidates(target)) {
+            if (u !in cands) cands.add(insAt++, u)
+        }
         for (d in DateTimePredictor.predict(target, Calendar.getInstance()) + NumberFormatter.predict(target)) {
             if (d !in cands) cands.add(insAt++, d)
         }
@@ -1441,6 +1543,10 @@ class InputHandler(
         } else {
             suggestions = emptyList()
         }
+        val quasi = UnknownWordLearner.quasiCandidates(target)
+        for (q in quasi) {
+            if (q !in cands) cands.add(q)
+        }
         // 半角カタカナ (ほかに出す手段が無かった。ユーザー 2026-10-13)。いちばん後ろに
         val half = toHalfKatakana(toKatakana(target))
         if (half != toKatakana(target) && half !in cands) cands.add(half)
@@ -1452,6 +1558,11 @@ class InputHandler(
             cands.add(4, target)
         }
         candidates = Suppressed.filter(target, cands)   // 削除した候補を外す (HarmonyOS 版と同じ)
+        quasiCandidates = quasi
+        val flags = UnknownWordLearner.inferredFlags(target, candidates)
+        val inferred = ArrayList<String>()
+        for (i in candidates.indices) if (flags[i]) inferred.add(candidates[i])
+        inferredCandidates = inferred
         orderSuggestions(target, candidates)
         if (inputState != InputState.SELECTING) selectedCandidateIndex = 0
         else selectedCandidateIndex = selectedCandidateIndex.coerceAtMost(cands.size - 1)
