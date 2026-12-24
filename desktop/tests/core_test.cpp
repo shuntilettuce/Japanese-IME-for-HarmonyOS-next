@@ -760,7 +760,7 @@ int main(int argc, char** argv) {
         printf("\n");
     }
 
-    // ---- 予測: サ変接続の名詞 (する の付く名詞) も出す。言いかけの形 (よろしけれ) は出さないまま
+    // ---- 予測: 言い切れる語 (サ変接続などの名詞・接尾で終わる語・連体詞) は出す。言いかけの形 (よろしけれ) と地名は出さないまま
     {
         auto check = [&](const u16& prefix, const u16& word, bool want) {
             const auto r = conv.complete(prefix, 8);
@@ -772,7 +772,19 @@ int main(int argc, char** argv) {
         check(u"だうん", u"ダウンロード", true);
         check(u"いんたー", u"インターネット", true);
         check(u"べんき", u"勉強", true);
+        check(u"じぶ", u"自分", true);
+        check(u"じょうき", u"状況", true);
+        check(u"きほんて", u"基本的", true);
+        check(u"あんぜんせ", u"安全性", true);
+        check(u"おおき", u"大きな", true);
+        check(u"こうい", u"こういう", true);
         check(u"すまーと", u"スマートフォン", true);
+        check(u"ほっかい", u"北海道", false);
+        check(u"いんたー", u"IC", false);   // 接尾だけの項目 (東京IC)
+        const auto inter = conv.complete(u"いんたー", 1);
+        expect("complete いんたー: top", inter.empty() ? u"" : inter[0], u"インターネット");
+        const auto fork = conv.complete(u"ふぉーく", 1);
+        expect("complete ふぉーく: top", fork.empty() ? u"" : fork[0], u"フォークリフト");
         check(u"よろし", u"よろしけれ", false);
         check(u"ありが", u"ありがたかっ", false);
     }

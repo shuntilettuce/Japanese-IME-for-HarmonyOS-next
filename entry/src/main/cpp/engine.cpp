@@ -5105,9 +5105,14 @@ KKC_API int kkc_user_add_pos(kkc_engine* e, const uint16_t* r, int nr, const uin
 // 固有名詞 (Mozc の ID: 固有名詞一般 1920・人名 1921・名 1922・姓 1923・組織 1929)。読みの続く語 (予測) には出さない:
 // 「いく」で 生田絵梨花・育、「おつ」で 尾辻舞・乙骨耐軒 が並んでいた (ユーザー 2026-10-17)。名前は読みを打ち切れば変換の候補に出る
 static bool proper_noun_lid(int lid) { return (lid >= 1920 && lid <= 1923) || lid == 1929; }
-// サ変接続の名詞 (Mozc の ID 1841〜1849: インストール・勉強・会議)。「する」が付くのが普通で「ね」へのつながりは高い (5064) が、
-// 言い切れる語なので KKC_FRAG では除かない
-static bool sahen_noun_rid(int rid) { return rid >= 1841 && rid <= 1849; }
+// 「ね」へのつながりは高くても言い切れる語なので、KKC_FRAG では除かない品詞 (Mozc の ID): 名詞と接尾 1841〜2056
+// (インストール・自分・状況・基本的・安全性)、連体詞 2659〜2671 (大きな・こういう)。
+// 固有名詞 1920〜1929 は除いたまま (地名も入れると ふぉーく の 1 位が フォークランド になった)。
+// 接尾だけの項目 (左も接尾 1936〜2041: 東京IC の IC・階建て) も除いたまま (語の後ろに付く前提のコストなので、いんたー の 1 位が IC になった)
+static bool whole_word(int lid, int rid) {
+    if (lid >= 1936 && lid <= 2041) return false;
+    return (rid >= 1841 && rid <= 2056 && !(rid >= 1920 && rid <= 1929)) || (rid >= 2659 && rid <= 2671);
+}
 
 // 予測で、打っていない性的な語・罵倒の語を足さない (ちゃっとえ → チャットエッチ が出た。ユーザー 2026-11-07)。
 // 表記にこの字列を含む語は、その読みを打っているとき (えっち まで打った) だけ出す。変換そのものには関わらない
@@ -5173,7 +5178,7 @@ KKC_API int kkc_complete(kkc_engine* e, const uint16_t* prefix, int np, int max_
         // 順位は語のコスト (よく使う語ほど低い)。ただし後ろに終助詞「ね」が付きにくい語 (よろしけれ・いただい など
         // 活用の途中の形) は、言い切れないので除く
         for (uint32_t j = L.e_first[i]; j < L.e_first[i + 1]; j++)
-            if (L.ent(j).cost < ENG_COST && (sahen_noun_rid(L.ent(j).rid) || L.conn(L.ent(j).rid, ne_lid) <= KKC_FRAG) && !proper_noun_lid(L.ent(j).lid))
+            if (L.ent(j).cost < ENG_COST && (whole_word(L.ent(j).lid, L.ent(j).rid) || L.conn(L.ent(j).rid, ne_lid) <= KKC_FRAG) && !proper_noun_lid(L.ent(j).lid))
                 found.push_back({L.ent(j).cost, j});
     }
     std::sort(found.begin(), found.end(), [](const C& a, const C& b) { return a.cost < b.cost; });
