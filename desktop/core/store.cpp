@@ -1122,6 +1122,22 @@ std::string UserDict::add(const u16& reading, const u16& word, const std::string
     return "";
 }
 
+std::string UserDict::update(const u16& old_reading, const u16& old_word, const u16& reading, const u16& word, const std::string& pos, const std::string& group, const std::string& pack) {
+    refresh();
+    Entry en;
+    std::string err = make_entry(reading, word, pos, group, pack, en);
+    if (!err.empty()) return err;
+    Entry* target = nullptr;
+    for (auto& e : entries_) {
+        if (e.reading == old_reading && e.word == old_word) target = &e;
+        else if (e.reading == en.reading && e.word == en.word) return "もう登録してあります";
+    }
+    if (!target) return "編集する語が見つかりません。ほかで消されたか、書き換えられています";
+    *target = std::move(en);
+    save();
+    return "";
+}
+
 std::string UserDict::make_entry(const u16& reading0, const u16& word0, const std::string& pos, const std::string& group, const std::string& pack, Entry& out) const {
     auto trim = [](u16 s) {
         while (!s.empty() && (s.back() == u' ' || s.back() == 0x3000)) s.pop_back();

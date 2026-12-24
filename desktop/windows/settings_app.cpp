@@ -1,6 +1,6 @@
 // shunti IME の設定 (shunti_settings.exe)。Windows の標準の部品だけで作った小さな窓。
 // 変えるとすぐ %APPDATA%\shunti IME\settings.json に書き、IME は次に打ち始めたときに読み直す。
-// ユーザー辞書 (userdict.json) の登録・削除と、学習 (learned.json) のリセットもここで行う。
+// ユーザー辞書 (userdict.json) の登録・編集・削除と、学習 (learned.json) のリセットもここで行う。
 #include "update.h"
 #include <windows.h>
 #include <commctrl.h>
@@ -124,10 +124,17 @@ void save() {
         MessageBoxW(g_wnd, T(12), L"shunti IME", MB_ICONWARNING);
 }
 
+// 品詞の欄の何番目か。無ければ -1
+int pos_index(const UserDict::Entry& e) {
+    const auto& ps = pos_items();
+    for (size_t i = 0; i < ps.size(); i++)
+        if (e.pos == ps[i].pos && (e.pos != "verb" || e.group == ps[i].group || (e.group.empty() && std::string(ps[i].group) == "godan"))) return int(i);
+    return -1;
+}
+
 std::wstring pos_label(const UserDict::Entry& e) {
-    for (auto& p : pos_items())
-        if (e.pos == p.pos && (e.pos != "verb" || e.group == p.group || (e.group.empty() && std::string(p.group) == "godan"))) return p.label;
-    return W8(e.pos);
+    const int i = pos_index(e);
+    return i >= 0 ? std::wstring(pos_items()[size_t(i)].label) : W8(e.pos);
 }
 
 // ---------------- 名前を入れる小さな窓 (パックの名前。読み込みのときは「パックとして保存する」のチェックつき) ----------------
@@ -224,7 +231,10 @@ std::vector<std::string> g_dm_empty;             // 作ったばかりで語が�
 std::vector<uint32_t> g_dm_rows;                 // 右の一覧の行 → 辞書の語の番号 (一覧は表示する行だけ字を問い合わせる形。10 万語でも止まらないように)
 int g_dm_sel = 0;                                // 0 = すべて、1 = 未収録、2 以降 = パック
 std::string g_dm_target;                         // 新規登録の登録先のパック (空 = 未収録)。左でパック・未収録を選ぶとそれに合わせる
-enum { DM_PACKS = 700, DM_LIST, DM_READING, DM_WORD, DM_POS, DM_ADD, DM_DEL, DM_MOVETO, DM_MOVE, DM_NEW, DM_RENAME, DM_DROP, DM_IMPORT, DM_FORMAT, DM_EXPORT, DM_TARGET, DM_MOVELBL };
+enum { DM_PACKS = 700, DM_LIST, DM_READING, DM_WORD, DM_POS, DM_ADD, DM_DEL, DM_MOVETO, DM_MOVE, DM_NEW, DM_RENAME, DM_DROP, DM_IMPORT, DM_FORMAT, DM_EXPORT, DM_TARGET, DM_MOVELBL, DM_EDIT, DM_EDITCANCEL, DM_FORM };
+bool g_dm_editing = false;                       // 新規登録の欄で、登録した語 (g_dm_edit_old) を編集している
+std::pair<u16, u16> g_dm_edit_old;
+std::string g_dm_edit_target;                    // 編集の前の登録先 (終わったら戻す)
 
 // 今の左の選択に当たるパックの名前。すべてなら null
 const std::string* dm_filter() {
@@ -322,6 +332,7 @@ std::vector<std::pair<u16, u16>> dm_selected() {
 void dm_move_visibility() {
     const BOOL on = ListView_GetSelectedCount(g_dm_list) > 0;
     for (int id : {DM_MOVELBL, DM_MOVETO, DM_MOVE, DM_DEL}) EnableWindow(GetDlgItem(g_dm, id), on);
+    EnableWindow(GetDlgItem(g_dm, DM_EDIT), ListView_GetSelectedCount(g_dm_list) == 1);
 }
 
 std::wstring dlg_text(HWND h, int id) {
@@ -331,12 +342,64 @@ std::wstring dlg_text(HWND h, int id) {
     return s;
 }
 
+// 品詞が英字の語なら、読みの欄は使わない (綴りが読みになる)
+void dm_pos_changed() {
+    const int p = std::max(0, int(SendDlgItemMessageW(g_dm, DM_POS, CB_GETCURSEL, 0, 0)));
+    const bool latin = std::string(pos_items()[size_t(p)].pos) == "latin";
+    if (latin) SetDlgItemTextW(g_dm, DM_READING, L"");
+    EnableWindow(GetDlgItem(g_dm, DM_READING), !latin);
+}
+
+// 編集の間は下の欄だけを使えるようにする (途中で語やパックが変わらないように)
+void dm_edit_mode(bool on) {
+    g_dm_editing = on;
+    SetDlgItemTextW(g_dm, DM_FORM, T(on ? 309 : 276));
+    SetDlgItemTextW(g_dm, DM_ADD, T(on ? 248 : 278));
+    ShowWindow(GetDlgItem(g_dm, DM_EDITCANCEL), on ? SW_SHOW : SW_HIDE);
+    for (int id : {DM_PACKS, DM_LIST, DM_NEW, DM_RENAME, DM_DROP, DM_MOVELBL, DM_MOVETO, DM_MOVE, DM_EDIT, DM_DEL, DM_IMPORT, DM_EXPORT, DM_FORMAT})
+        EnableWindow(GetDlgItem(g_dm, id), !on);
+}
+
+void dm_edit_begin() {
+    const int row = ListView_GetNextItem(g_dm_list, -1, LVNI_SELECTED);
+    const auto& es = g_dict->entries();
+    if (g_dm_editing || ListView_GetSelectedCount(g_dm_list) != 1 || row < 0 || size_t(row) >= g_dm_rows.size() || g_dm_rows[size_t(row)] >= es.size()) return;
+    const UserDict::Entry e = es[g_dm_rows[size_t(row)]];
+    g_dm_edit_old = {e.reading, e.word};
+    g_dm_edit_target = g_dm_target;
+    g_dm_target = e.pack;
+    const auto f = std::find(g_dm_names.begin(), g_dm_names.end(), e.pack);
+    SendDlgItemMessageW(g_dm, DM_TARGET, CB_SETCURSEL, f == g_dm_names.end() ? 0 : WPARAM(1 + (f - g_dm_names.begin())), 0);
+    SetDlgItemTextW(g_dm, DM_READING, W(e.reading).c_str());
+    SetDlgItemTextW(g_dm, DM_WORD, W(e.word).c_str());
+    SendDlgItemMessageW(g_dm, DM_POS, CB_SETCURSEL, WPARAM(std::max(0, pos_index(e))), 0);
+    dm_pos_changed();
+    HWND word = GetDlgItem(g_dm, DM_WORD);
+    SetFocus(word);
+    SendMessageW(word, EM_SETSEL, 0, -1);
+    dm_edit_mode(true);
+}
+
+void dm_edit_end() {
+    dm_edit_mode(false);
+    SetFocus(g_dm_list);
+    g_dm_target = g_dm_edit_target;
+    SetDlgItemTextW(g_dm, DM_READING, L"");
+    SetDlgItemTextW(g_dm, DM_WORD, L"");
+    SendDlgItemMessageW(g_dm, DM_POS, CB_SETCURSEL, 0, 0);
+    dm_pos_changed();
+    dm_refresh();
+}
+
+// 新規登録・編集の保存
 void dm_add() {
     const int p = std::max(0, int(SendDlgItemMessageW(g_dm, DM_POS, CB_GETCURSEL, 0, 0)));
     const auto& pi = pos_items()[size_t(p)];
     const std::wstring r = std::string(pi.pos) == "latin" ? L"" : dlg_text(g_dm, DM_READING), w = dlg_text(g_dm, DM_WORD);
-    const std::string err = g_dict->add(U(r), U(w), pi.pos, pi.group, g_dm_target);
+    const std::string err = g_dm_editing ? g_dict->update(g_dm_edit_old.first, g_dm_edit_old.second, U(r), U(w), pi.pos, pi.group, g_dm_target)
+                                         : g_dict->add(U(r), U(w), pi.pos, pi.group, g_dm_target);
     if (!err.empty()) { MessageBoxW(g_dm, W8(err).c_str(), T(13), MB_ICONINFORMATION); return; }
+    if (g_dm_editing) { dm_edit_end(); return; }
     SetDlgItemTextW(g_dm, DM_READING, L"");
     SetDlgItemTextW(g_dm, DM_WORD, L"");
     dm_refresh();
@@ -429,8 +492,11 @@ void import_words(HWND owner);
 LRESULT CALLBACK dm_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_COMMAND) {
         const int id = LOWORD(w), code = HIWORD(w);
-        if (id == IDCANCEL) DestroyWindow(h);
-        else if (id == IDOK) {   // 読み・単語の欄で Enter → 追加
+        if (id == IDCANCEL) {
+            if (g_dm_editing && GetKeyState(VK_ESCAPE) < 0) dm_edit_end();   // 編集中の Esc は編集だけをやめる
+            else DestroyWindow(h);
+        }
+        else if (id == IDOK) {   // 読み・単語の欄で Enter → 追加・保存
             const HWND f = GetFocus();
             if (f == GetDlgItem(h, DM_READING) || f == GetDlgItem(h, DM_WORD)) dm_add();
         }
@@ -443,13 +509,10 @@ LRESULT CALLBACK dm_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             const int t = int(SendDlgItemMessageW(h, DM_TARGET, CB_GETCURSEL, 0, 0));
             g_dm_target = t >= 1 && size_t(t - 1) < g_dm_names.size() ? g_dm_names[size_t(t - 1)] : "";
         }
-        else if (id == DM_POS && code == CBN_SELCHANGE) {
-            const int p = std::max(0, int(SendDlgItemMessageW(h, DM_POS, CB_GETCURSEL, 0, 0)));
-            const bool latin = std::string(pos_items()[size_t(p)].pos) == "latin";
-            if (latin) SetDlgItemTextW(h, DM_READING, L"");
-            EnableWindow(GetDlgItem(h, DM_READING), !latin);
-        }
+        else if (id == DM_POS && code == CBN_SELCHANGE) dm_pos_changed();
         else if (id == DM_ADD) dm_add();
+        else if (id == DM_EDIT) dm_edit_begin();
+        else if (id == DM_EDITCANCEL) dm_edit_end();
         else if (id == DM_DEL) dm_delete();
         else if (id == DM_MOVE) dm_move();
         else if (id == DM_NEW) dm_new_pack();
@@ -462,6 +525,7 @@ LRESULT CALLBACK dm_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_NOTIFY) {
         auto* nm = reinterpret_cast<NMHDR*>(l);
         if (nm->idFrom == DM_LIST && nm->code == LVN_KEYDOWN && reinterpret_cast<NMLVKEYDOWN*>(l)->wVKey == VK_DELETE) dm_delete();
+        if (nm->idFrom == DM_LIST && nm->code == NM_DBLCLK && reinterpret_cast<NMITEMACTIVATE*>(l)->iItem >= 0) dm_edit_begin();
         if (nm->idFrom == DM_LIST && nm->code == LVN_ITEMCHANGED && (reinterpret_cast<NMLISTVIEW*>(l)->uChanged & LVIF_STATE)) dm_move_visibility();
         if (nm->idFrom == DM_LIST && nm->code == LVN_ODSTATECHANGED) dm_move_visibility();   // Shift で範囲を選んだとき
         if (nm->idFrom == DM_LIST && nm->code == LVN_GETDISPINFOW) dm_dispinfo(reinterpret_cast<NMLVDISPINFOW*>(l));
@@ -469,6 +533,7 @@ LRESULT CALLBACK dm_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     if (m == WM_DESTROY) {
         g_dm = nullptr;
+        g_dm_editing = false;
         g_dm_empty.clear();
         EnableWindow(g_wnd, TRUE);
         SetForegroundWindow(g_wnd);
@@ -515,13 +580,14 @@ void open_dict_manager() {
         c.cx = S(widths[i]);
         ListView_InsertColumn(g_dm_list, i, &c);
     }
-    // 一覧の下: 選んだ語の削除と、ほかのパックへの移動
+    // 一覧の下: 選んだ語の編集 (1 つだけ選んだとき。ダブルクリックでも)・削除と、ほかのパックへの移動
     make(L"STATIC", T(264), 0, 222, 266, 140, 20, DM_MOVELBL);
-    make(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 366, 262, 220, 240, DM_MOVETO);
-    make(L"BUTTON", T(265), BS_PUSHBUTTON | WS_TABSTOP, 592, 261, 84, 25, DM_MOVE);
+    make(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 366, 262, 130, 240, DM_MOVETO);
+    make(L"BUTTON", T(265), BS_PUSHBUTTON | WS_TABSTOP, 502, 261, 84, 25, DM_MOVE);
+    make(L"BUTTON", T(309), BS_PUSHBUTTON | WS_TABSTOP, 616, 261, 84, 25, DM_EDIT);
     make(L"BUTTON", T(79), BS_PUSHBUTTON | WS_TABSTOP, 706, 261, 84, 25, DM_DEL);
-    // 新規登録 (仕切った欄。登録先のパックも選ぶ)
-    make(L"BUTTON", T(276), BS_GROUPBOX, 222, 296, 568, 118, 0);
+    // 新規登録と編集 (仕切った欄。登録先のパックも選ぶ)
+    make(L"BUTTON", T(276), BS_GROUPBOX, 222, 296, 568, 118, DM_FORM);
     make(L"STATIC", T(118), 0, 236, 321, 44, 20, 0);
     make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 282, 318, 190, 23, DM_READING);
     make(L"STATIC", T(119), 0, 486, 321, 44, 20, 0);
@@ -533,7 +599,8 @@ void open_dict_manager() {
     make(L"STATIC", T(277), 0, 486, 352, 60, 20, 0);
     make(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 548, 348, 140, 240, DM_TARGET);
     make(L"BUTTON", T(278), BS_PUSHBUTTON | WS_TABSTOP, 692, 347, 84, 25, DM_ADD);
-    make(L"STATIC", T(279), 0, 236, 384, 540, 20, 0);
+    make(L"STATIC", T(279), 0, 236, 384, 450, 20, 0);
+    ShowWindow(make(L"BUTTON", T(249), BS_PUSHBUTTON | WS_TABSTOP, 692, 379, 84, 25, DM_EDITCANCEL), SW_HIDE);
     // ファイル: 読み込み (パックとして保存するかを聞く)・書き出し (左で選んでいるもの: すべて・未収録・そのパック)
     make(L"BUTTON", T(121), BS_PUSHBUTTON | WS_TABSTOP, 222, 428, 200, 25, DM_IMPORT);
     make(L"BUTTON", T(266), BS_PUSHBUTTON | WS_TABSTOP, 530, 427, 98, 25, DM_EXPORT);

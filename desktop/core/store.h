@@ -164,6 +164,8 @@ public:
     std::vector<u16> lookup(const u16& reading) const;
     // 登録。うまく登録できなければ理由 (UTF-8)。できたら空
     std::string add(const u16& reading, const u16& word, const std::string& pos, const std::string& group, const std::string& pack = "");
+    // 登録した語 (old_reading, old_word) を、並びの場所はそのままで書き換える。できなければ理由 (UTF-8) を返し、元の語を残す
+    std::string update(const u16& old_reading, const u16& old_word, const u16& reading, const u16& word, const std::string& pos, const std::string& group, const std::string& pack);
     void remove(const u16& reading, const u16& word);
     // まとめて消す (読み, 表記)。消した数。保存は 1 回だけ
     int remove_many(const std::vector<std::pair<u16, u16>>& items);

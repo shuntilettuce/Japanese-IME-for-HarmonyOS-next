@@ -1555,6 +1555,24 @@ int main(int argc, char** argv) {
         if (n != 4 || np != 3 || csv.find("\"A,B\"") == std::string::npos || csv.find("\"say \"\"hi\"\"\"") == std::string::npos) { printf("FAIL pack export %d %d\n", n, np); failures++; }
         if (again.remove_pack("遊び", false) != 3 || !again.packs().empty() || again.entries().size() != 4) { printf("FAIL pack remove\n"); failures++; }
     }
+    {   // 編集: 同じ場所で書き換える。ほかの語と重なる・形の違うもの・無い語は、元のまま理由を返す
+        std::error_code ec;
+        fs::remove(work / "userdict_edit.json", ec);
+        UserDict d(work / "userdict_edit.json");
+        d.add(u"いち", u"一語", "noun", "");
+        d.add(u"に", u"二語", "noun", "", "組");
+        const bool same = d.update(u"いち", u"一語", u"いち", u"一語", "person", "", "").empty();   // 品詞だけ替える
+        const bool ok = d.update(u"いち", u"一語", u"ぐぐる", u"ググる", "verb", "godan", "組").empty();
+        const bool dup = !d.update(u"ぐぐる", u"ググる", u"に", u"二語", "noun", "", "").empty();
+        const bool bad = !d.update(u"ぐぐる", u"ググる", u"漢字", u"ググる", "noun", "", "").empty();
+        const bool gone = !d.update(u"いち", u"一語", u"さん", u"三語", "noun", "", "").empty();
+        UserDict again(work / "userdict_edit.json");   // ファイルから読み直しても残る
+        again.refresh();
+        const auto& es = again.entries();
+        if (!same || !ok || !dup || !bad || !gone || es.size() != 2 || es[0].reading != u"ぐぐる" || es[0].word != u"ググる" ||
+            es[0].pos != "verb" || es[0].group != "godan" || es[0].pack != "組" || es[1].word != u"二語") { printf("FAIL userdict update\n"); failures++; }
+        fs::remove(work / "userdict_edit.json", ec);
+    }
     {   // 10 万語の辞書: 読み込み・読み直し・網に入れる・変換の速さ (8000 語で 2 分止まった。2026-11-18)
         const u16 kana = u"あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわ";
         const int N = 100000;
