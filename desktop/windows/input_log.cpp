@@ -126,6 +126,13 @@ void input_log_simple(const char* kind, const std::string& extra) {
            json::quote(extra) + tail_fields());
 }
 
+void input_log_unk(const char* what, const u16& reading, const u16& surface, const std::string& extra) {
+    std::string x = what ? what : "";
+    if (!extra.empty()) x += " " + extra;
+    append("{\"t\":" + std::to_string(now_ms()) + ",\"k\":\"unk\",\"r\":" + json::quote(to_utf8(reading)) + ",\"s\":" +
+           json::quote(to_utf8(surface)) + ",\"i\":-1,\"n\":0,\"x\":" + json::quote(x) + tail_fields());
+}
+
 void input_log_key(const std::string& key, const u16& shown) {
     append("{\"t\":" + std::to_string(now_ms()) + ",\"k\":\"key\",\"r\":" + json::quote(to_utf8(shown)) +
            ",\"s\":\"\",\"i\":-1,\"n\":0,\"x\":" + json::quote(key) + tail_fields());

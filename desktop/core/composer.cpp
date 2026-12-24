@@ -337,7 +337,13 @@ void Composer::unknown_sync() {
 
 void Composer::unknown_observe_segment(const u16& reading, const u16& surface) {
     unknown_sync();
-    if (unknown_.is_quasi(reading, surface)) unknown_.confirm_quasi(reading, surface);
+    const bool quasi = unknown_.is_quasi(reading, surface);
+    if (unk_trace)
+        unk_trace("observe_segment", reading, surface,
+                  std::string("enabled=") + (unknown_.enabled() ? "1" : "0") + " quiet=" + (quiet() ? "1" : "0") +
+                      " eligible=" + (unknown_eligible(reading, surface) ? "1" : "0") + " infer=" + (unknown_.infer ? "1" : "0") +
+                      " quasi=" + (quasi ? "1" : "0"));
+    if (quasi) unknown_.confirm_quasi(reading, surface);
     unknown_.observe(reading, surface, [this](const u16& r, const u16& s) { return unknown_known(r, s); });
 }
 
@@ -353,6 +359,8 @@ void Composer::unknown_observe_tail(const u16& reading, const u16& surface) {
 }
 
 void Composer::unknown_save() {
+    // 組み立てた読みが消した読みと合ったら、次の打鍵を待たずに確定のその場で判定する (知らせを確定の直後に出す)
+    if (unknown_.enabled() && unknown_.run_matches_abandoned()) { unknown_end_run(); return; }
     if (unknown_.enabled()) unknown_.save();
 }
 
@@ -375,9 +383,19 @@ void Composer::unknown_note_commit() {
 
 // 読みを消し切って確定せずに戻った: 消した読みを一度だけ覚える。
 void Composer::unknown_note_abandoned() {
-    if (!unknown_.enabled() || quiet() || composing_watermark_.empty()) return;
+    if (!unknown_.enabled() || quiet() || composing_watermark_.empty()) {
+        if (unk_trace)
+            unk_trace("note_abandoned", composing_watermark_, u16(),
+                      std::string("stored=0 enabled=") + (unknown_.enabled() ? "1" : "0") + " quiet=" + (quiet() ? "1" : "0") +
+                          " watermark_len=" + std::to_string(composing_watermark_.size()));
+        return;
+    }
     unknown_sync();
     unknown_.note_abandoned_reading(composing_watermark_);
+    if (unk_trace)
+        unk_trace("note_abandoned", composing_watermark_, u16(),
+                  std::string("stored=") + (unknown_.abandoned_reading() == composing_watermark_ ? "1" : "0") +
+                      " infer=" + (unknown_.infer ? "1" : "0") + " enabled=1 quiet=0");
 }
 
 // 固定した前の分 (確定した所) を残して、残りの読みを消し切った: 残りの読みを覚える。

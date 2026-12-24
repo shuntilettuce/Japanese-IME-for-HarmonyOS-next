@@ -161,7 +161,19 @@ void UnknownWordLearner::refresh() {
 
 // 変更があれば JSON を組み立てて atomic に書く。
 bool UnknownWordLearner::save() {
-    if (!enabled() || !loaded_ || !dirty_) return false;
+    const auto path_text = [&] { return to_utf8(file_.u16string()); };
+    if (!enabled()) {
+        if (trace) trace("save", u16(), u16(), "ok=0 reason=disabled");
+        return false;
+    }
+    if (!loaded_) {
+        if (trace) trace("save", u16(), u16(), "ok=0 reason=not_loaded path=" + path_text());
+        return false;
+    }
+    if (!dirty_) {
+        if (trace) trace("save", u16(), u16(), "ok=0 reason=not_dirty path=" + path_text());
+        return false;
+    }
     std::string out = "{";
     for (size_t i = 0; i < entries_.size(); i++) {
         if (i) out += ",";
@@ -182,11 +194,15 @@ bool UnknownWordLearner::save() {
         out += "}";
     }
     out += "}";
-    if (!write_file_atomic(file_, out)) return false;
+    if (!write_file_atomic(file_, out)) {
+        if (trace) trace("save", u16(), u16(), "ok=0 reason=write_failed path=" + path_text());
+        return false;
+    }
     dirty_ = false;
     std::error_code ec;
     const auto t = std::filesystem::last_write_time(file_, ec);
     stamp_ = ec ? std::filesystem::file_time_type{} : t;
+    if (trace) trace("save", u16(), u16(), "ok=1 path=" + path_text() + " entries=" + std::to_string(entries_.size()));
     return true;
 }
 
@@ -338,6 +354,13 @@ void UnknownWordLearner::clear_run() {
 void UnknownWordLearner::flush(const KnownFn& known) {
     const bool assembled = run_surfaces_.size() >= 2 || run_truncated_;
     if (!assembled || run_surfaces_.empty()) {
+        if (trace) {
+            u16 r, s;
+            for (const auto& x : run_readings_) r += x;
+            for (const auto& x : run_surfaces_) s += x;
+            trace("flush", r, s, std::string("assembled=0 truncated=") + (run_truncated_ ? "1" : "0") +
+                                      " fragments=" + std::to_string(run_surfaces_.size()));
+        }
         clear_run();
         return;
     }
@@ -348,9 +371,17 @@ void UnknownWordLearner::flush(const KnownFn& known) {
     const bool run_ok = run_started_ok_;
     const uint64_t run_commit = run_commit_;
     const std::chrono::steady_clock::time_point run_started = run_started_;
+    const bool truncated = run_truncated_;
+    const size_t fragment_count = run_surfaces_.size();
     clear_run();
-    if (!valid_reading(reading) || !valid_surface(surface)) return;
-    if (known && known(reading, surface)) {
+    const bool valid_r = valid_reading(reading), valid_s = valid_surface(surface);
+    if (trace)
+        trace("flush", reading, surface, std::string("assembled=1 valid_r=") + (valid_r ? "1" : "0") + " valid_s=" + (valid_s ? "1" : "0") +
+                                           " fragments=" + std::to_string(fragment_count) + " truncated=" + (truncated ? "1" : "0"));
+    if (!valid_r || !valid_s) return;
+    const bool is_known = known && known(reading, surface);
+    if (trace) trace("flush_known", reading, surface, is_known ? "known=1" : "known=0");
+    if (is_known) {
         if (on_known_assembly) on_known_assembly(reading, surface);
         abandoned_reading_.clear();
         deleted_tail_.clear();
@@ -440,12 +471,23 @@ void UnknownWordLearner::flush(const KnownFn& known) {
     abandoned_reading_.clear();
     deleted_tail_.clear();
     deleted_at_ = {};
+    const char* best_level = !best.ok ? "none" : level_name(best.level);
+    if (best_level[0] == '\0') best_level = "none";
+    if (trace) {
+        std::string ex = std::string("infer=") + (infer ? "1" : "0") + " exact=" + (exact ? "1" : "0") +
+                         " best_ok=" + (best.ok ? "1" : "0") + " best_level=" + best_level;
+        if (best.ok) ex += " best_reading=" + to_utf8(best.reading);
+        trace("flush_inferred", reading, surface, ex);
+    }
     bump(reading, surface, 1);
+    if (trace) trace("flush_bump", reading, surface, "bumped=1");
     if (infer && best.ok) {
         if (best.level == Confidence::Low) {
             offer_quasi(best.reading, surface, Confidence::Low);
+            if (trace) trace("flush_inferred_saved", best.reading, surface, "level=low quasi=1");
         } else {
             bump(best.reading, surface, 1, true, best.level);
+            if (trace) trace("flush_inferred_saved", best.reading, surface, std::string("level=") + best_level + " notice=1");
             if (on_inferred) on_inferred(best.reading, surface);
         }
     }

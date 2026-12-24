@@ -42,6 +42,8 @@ public:
     using InferredFn = std::function<void(const u16&, const u16&)>;
     // 辞書の照合 (読み, 表記)。MID の区切り照合に使う。変換器の has_word を渡す。
     using DictFn = std::function<bool(const u16&, const u16&)>;
+    // デバッグ用の記録 (Windows のデバッグビルドだけが受け取る)。what = 何をしたか、extra = 補足。
+    using TraceFn = std::function<void(const char* what, const u16& reading, const u16& surface, const std::string& extra)>;
 
     explicit UnknownWordLearner(std::filesystem::path file = {}) : file_(std::move(file)) {
         now = [] { return std::chrono::steady_clock::now(); };
@@ -56,6 +58,7 @@ public:
     KnownAssemblyFn on_known_assembly;
     LearnedFn on_learn;
     InferredFn on_inferred;
+    TraceFn trace;
     // MID の照合に使う辞書引き。空なら HIGH とカタカナのひらがな形だけを照合する。
     DictFn has_word;
     // 読みを推し量って覚えるか (設定)。オフなら A・B の推し量りをしない。

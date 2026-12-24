@@ -26,6 +26,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include "../windows/host_proto.h"
 #endif
 
 using namespace shunti;
@@ -106,7 +107,8 @@ int main(int argc, char** argv) {
         v.typed_fixed = true;
         v.typed_mark = {true, false, true};
         v.caret = 5; v.anchor = 2; v.cand_open = true;
-        v.cands = {u"今日は", u"京は"}; v.cand_notes = {u"", u"地名"}; v.cand_sel = 1;
+        v.cands = {u"今日は", u"京は"}; v.cand_notes = {u"", u"地名"}; v.cand_inferred = {true, false}; v.cand_sel = 1;
+        v.notice = u"覚えた"; v.notice_id = 7;
         v.sugg = {u"今日はいい天気"}; v.sugg_text = {u"いい天気"}; v.sugg_kinds = {3}; v.sugg_sel = -1;
         v.post = {u"です"};
         TreeWord tw;
@@ -114,8 +116,9 @@ int main(int argc, char** argv) {
         v.tree.resize(1);
         v.tree[0].main = {tw}; v.tree[0].p = 0.75f;
         v.tree_rs = 1; v.tree_re = 4; v.cand_short = 2; v.cand_scores = {0.9f, 0.1f}; v.cand_fork = 1;
+        v.typed_heat = {0.5f, 1.5f};
         ComposerOptions o;
-        o.live_wait = true; o.half_symbols = u"!?"; o.ctx_max = 40; o.rctx_max = 7; o.punct = 2; o.private_mode = true;
+        o.live_wait = true; o.half_symbols = u"!?"; o.ctx_max = 40; o.rctx_max = 7; o.punct = 2; o.private_mode = true; o.infer_readings = false;
         KeyEvent k;
         k.key = Key::Char; k.ch = u'R'; k.shift = true;
         wire::Writer w;
@@ -128,19 +131,45 @@ int main(int argc, char** argv) {
         const KeyEvent k2 = wire::get_key(r);
         const bool same = r.ok() && r.done() && v2.text == v.text && v2.spans.size() == 2 && v2.spans[1].len == 10 && v2.typed == v.typed &&
                           v2.typed_fixed && v2.typed_mark == v.typed_mark && v2.caret == 5 && v2.anchor == 2 && v2.cand_open && v2.cands == v.cands &&
-                          v2.cand_notes == v.cand_notes && v2.cand_sel == 1 && v2.sugg == v.sugg && v2.sugg_text == v.sugg_text &&
+                          v2.cand_notes == v.cand_notes && v2.cand_inferred == v.cand_inferred && v2.cand_sel == 1 &&
+                          v2.notice == v.notice && v2.notice_id == v.notice_id && v2.sugg == v.sugg && v2.sugg_text == v.sugg_text &&
                           v2.sugg_kinds == v.sugg_kinds && v2.sugg_sel == -1 && v2.post == v.post && v2.tree.size() == 1 &&
                           v2.tree[0].main.size() == 1 && v2.tree[0].main[0].surface == u"今日" && v2.tree[0].main[0].alts.size() == 1 &&
                           v2.tree[0].main[0].alts[0].second == 0.5f && v2.tree[0].p == 0.75f && v2.tree_re == 4 && v2.cand_short == 2 &&
-                          v2.cand_scores == v.cand_scores && v2.cand_fork == 1 && o2.live_wait && o2.half_symbols == u"!?" && o2.ctx_max == 40 &&
-                          o2.rctx_max == 7 && o2.punct == 2 && o2.private_mode && k2.key == Key::Char && k2.ch == u'R' && k2.shift;
+                          v2.cand_scores == v.cand_scores && v2.cand_fork == 1 && v2.typed_heat == v.typed_heat && o2.live_wait &&
+                          o2.half_symbols == u"!?" && o2.ctx_max == 40 &&
+                          o2.rctx_max == 7 && o2.punct == 2 && o2.private_mode && !o2.infer_readings && k2.key == Key::Char && k2.ch == u'R' && k2.shift;
         printf("%s wire roundtrip\n", same ? "ok  " : "FAIL");
         if (!same) failures++;
+        // 前の版 (proto 1): infer_readings と cand_inferred・notice を送らない。読むと既定のまま。すでに入っている古い DLL 用
+        wire::Writer w1;
+        wire::put(w1, v, 1);
+        wire::put(w1, o, 1);
+        wire::put(w1, k);
+        wire::Reader r1(w1.buf.data(), w1.buf.size());
+        const View v1 = wire::get_view(r1, 1);
+        const ComposerOptions o1 = wire::get_options(r1, 1);
+        const KeyEvent k1 = wire::get_key(r1);
+        const bool same1 = r1.ok() && r1.done() && w1.buf.size() < w.buf.size() && v1.text == v.text && v1.cands == v.cands &&
+                           v1.cand_notes == v.cand_notes && v1.cand_sel == 1 && v1.cand_inferred.empty() && v1.notice.empty() &&
+                           v1.notice_id == 0 && v1.sugg == v.sugg && v1.sugg_text == v.sugg_text && v1.post == v.post &&
+                           v1.tree.size() == 1 && v1.cand_scores == v.cand_scores && v1.cand_fork == 1 && v1.typed_heat == v.typed_heat &&
+                           o1.live_wait && o1.half_symbols == u"!?" && o1.ctx_max == 40 && o1.rctx_max == 7 && o1.punct == 2 &&
+                           o1.private_mode && o1.infer_readings && k1.key == Key::Char && k1.ch == u'R' && k1.shift;
+        printf("%s wire roundtrip proto 1 (old DLL)\n", same1 ? "ok  " : "FAIL");
+        if (!same1) failures++;
         bool all_cut_bad = true;   // 途中で切れたものは ok() が false (読みすぎない)
         for (size_t n = 0; n + 1 < w.buf.size(); n += 7) {
             wire::Reader rc(w.buf.data(), n);
             wire::get_view(rc);
             wire::get_options(rc);
+            wire::get_key(rc);
+            if (rc.ok()) { all_cut_bad = false; break; }
+        }
+        for (size_t n = 0; n + 1 < w1.buf.size(); n += 7) {
+            wire::Reader rc(w1.buf.data(), n);
+            wire::get_view(rc, 1);
+            wire::get_options(rc, 1);
             wire::get_key(rc);
             if (rc.ok()) { all_cut_bad = false; break; }
         }
@@ -154,6 +183,16 @@ int main(int argc, char** argv) {
         wire::get_view(rb);
         printf("%s wire huge count is rejected\n", !rb.ok() ? "ok  " : "FAIL");
         if (rb.ok()) failures++;
+#ifdef _WIN32
+        // 常駐と DLL の版の決め方・パイプの名前 (版を含めない・古い版つきも残す)
+        using namespace shunti::win;
+        const bool neg = host::agree_version(1, 2, 1, 2) == 2 && host::agree_version(1, 2, 2, 3) == 2 &&
+                         host::agree_version(2, 3, 1, 2) == 2 && host::agree_version(3, 4, 1, 2) == 0 &&
+                         host::agree_version(1, 2, 3, 4) == 0 && host::pipe_name().find(L"-v") == std::wstring::npos &&
+                         host::legacy_pipe_name(1).find(L"-v1-") != std::wstring::npos;
+        printf("%s host proto agreement and pipe names\n", neg ? "ok  " : "FAIL");
+        if (!neg) failures++;
+#endif
     }
 
     // ---- 打ち間違いの直しの強さ・文脈を読む字数 (詳細設定) が保存して読み直せる 2026-11-06
@@ -2414,9 +2453,7 @@ int main(int argc, char** argv) {
                 expect("unknown notice: first piece committed", uc.take_commit(), u"俊");
                 keys(uc, "chi{sp}{enter}");
                 expect("unknown notice: second piece committed", uc.take_commit(), u"値");
-                expect("unknown notice: not before next input", uc.view().notice, u"");
-                keys(uc, "ne{sp}");
-                expect("unknown notice: inferred notice in view", uc.view().notice,
+                expect("unknown notice: inferred notice right after the last piece", uc.view().notice,
                        u"「俊値」を「しゅんち」で覚えました (候補から消すと忘れます)");
                 fs::remove(udf, ec);
                 fs::remove(lf, ec);

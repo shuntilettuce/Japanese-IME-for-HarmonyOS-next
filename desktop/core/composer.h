@@ -190,6 +190,15 @@ public:
     bool calibrated() const { return calibrated_; }
     // 遅さの計測 (12/06): 打っている間の変換の段階ごとの時間 (ms) を渡す。PC 版のデバッグ用のビルドだけが受ける
     std::function<void(const char*, double)> perf_hook;
+    // 未知語学習の記録 (デバッグ用のビルドだけ)。what = 何をしたか、extra = 補足
+    using UnkTraceFn = std::function<void(const char* what, const u16& reading, const u16& surface, const std::string& extra)>;
+    UnkTraceFn unk_trace;
+    void set_unk_trace(UnkTraceFn f) {
+        unk_trace = std::move(f);
+        unknown_.trace = unk_trace ? UnknownWordLearner::TraceFn([this](const char* what, const u16& r, const u16& s, const std::string& extra) {
+            if (unk_trace) unk_trace(what, r, s, extra);
+        }) : UnknownWordLearner::TraceFn();
+    }
     bool composing() const { return state_ != State::Idle; }
     bool converting() const { return state_ == State::Convert; }
     // かなを直接入れる (かな入力の配列: JIS かな・NICOLA・薙刀式)。゛ ゜ は前のかなに合わせる (か + ゛ -> が)
