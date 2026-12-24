@@ -2265,7 +2265,9 @@ export struct SettingsBar {
                 .fontSize(16)
                 .fontColor(kbTheme(this.isDark).textPrimary)
                 .width('100%')
-              Text(row.split('\t')[0])
+              Text((row.split('\t')[2] ?? '').length > 0
+                ? `${row.split('\t')[0]} ・ ${row.split('\t')[2]}`
+                : row.split('\t')[0])
                 .fontFamily(JP_FONT_FAMILY)
                 .fontSize(10)
                 .fontColor(kbTheme(this.isDark).textSecondary)

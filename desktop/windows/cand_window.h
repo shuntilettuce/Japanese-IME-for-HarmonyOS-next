@@ -68,6 +68,10 @@ private:
     std::vector<u16> sugg_;
     std::wstring notice_;             // 新語追加の確認の本文 (窓の下に 10 秒ほど、または操作まで)
     ULONGLONG notice_until_ = 0;
+    int notice_lines_ = 0;            // 画面に収まらないときは 2 行に折り返す
+    int notice_body_h_ = 0;
+    std::wstring notice_l1_, notice_l2_;
+    int work_w_ = 0;                  // 親のモニタの作業領域の幅 (窓の上限を決める)
     RECT notice_title_rc_ = {}, notice_body_rc_ = {};
     RECT notice_cancel_rc_ = {}, notice_add_rc_ = {}, notice_edit_rc_ = {};
     std::vector<std::pair<int, int>> sugg_x_;   // 提案の札の左右 (当たり判定)

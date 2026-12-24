@@ -15,7 +15,13 @@ import java.io.File
  * 読みがちょうど一致したときは、候補の先頭にも出す (InputHandler)。端末の中のファイル (filesDir/userdict.json) にだけ保存する。
  */
 class UserDict private constructor(private val file: File) {
-    class Entry(val reading: String, val word: String, val pos: String = "noun", val group: String = "")
+    class Entry(
+        val reading: String,
+        val word: String,
+        val pos: String = "noun",
+        val group: String = "",
+        val pack: String = "",
+    )
 
     /** 網に入れる形: 読み・表記と、品詞を写す代表語の同じ形 */
     /** lid >= 0: 学習した語。辞書のその品詞の仲間の項目としてだけ置く (PC 版 UserDict::Form の lid。2026-11-09) */
@@ -32,7 +38,15 @@ class UserDict private constructor(private val file: File) {
             val a = JSONArray(file.readText())
             for (i in 0 until a.length()) {
                 val o = a.getJSONObject(i)
-                entries.add(Entry(o.getString("r"), o.getString("w"), o.optString("p", "noun"), o.optString("g", "")))
+                entries.add(
+                    Entry(
+                        o.getString("r"),
+                        o.getString("w"),
+                        o.optString("p", "noun"),
+                        o.optString("g", ""),
+                        o.optString("k", ""),
+                    )
+                )
             }
         }.onFailure { entries.clear(); keepBroken(file) }
     }
@@ -46,16 +60,33 @@ class UserDict private constructor(private val file: File) {
 
     /** 登録。読みはひらがなにそろえる。うまく登録できなければ理由 (できたら null) */
     @Synchronized
-    fun add(reading: String, word: String, pos: String, group: String): String? {
+    fun add(reading: String, word: String, pos: String, group: String, pack: String = ""): String? {
         val r = toHiragana(reading.trim())
         val w = word.trim()
         if (r.isEmpty() || w.isEmpty()) return "読みと単語を入れてください"
         if (r.any { it !in 'ぁ'..'ゖ' && it != 'ー' }) return "読みはひらがなで入れてください"
         checkForm(r, w, pos, group)?.let { return it }
         if (entries.any { it.reading == r && it.word == w }) return "もう登録してあります"
-        entries.add(Entry(r, w, pos, if (pos == "verb") group else ""))
+        entries.add(Entry(r, w, pos, if (pos == "verb") group else "", pack))
         save()
         return null
+    }
+
+    /** 同じ (読み, 表記) がまだ無ければ、品詞を名詞として指定のパックへまとめて足す。足した数 */
+    @Synchronized
+    fun addMissing(items: List<Pair<String, String>>, pack: String): Int {
+        var added = 0
+        for ((reading, word) in items) {
+            val r = toHiragana(reading.trim())
+            val w = word.trim()
+            if (r.isEmpty() || w.isEmpty()) continue
+            if (r.any { it !in 'ぁ'..'ゖ' && it != 'ー' }) continue
+            if (entries.any { it.reading == r && it.word == w }) continue
+            entries.add(Entry(r, w, "noun", "", pack))
+            added++
+        }
+        if (added > 0) save()
+        return added
     }
 
     @Synchronized
@@ -71,7 +102,11 @@ class UserDict private constructor(private val file: File) {
     private fun save() {
         version++
         val a = JSONArray()
-        for (e in entries) a.put(JSONObject().put("r", e.reading).put("w", e.word).put("p", e.pos).put("g", e.group))
+        for (e in entries) {
+            val o = JSONObject().put("r", e.reading).put("w", e.word).put("p", e.pos).put("g", e.group)
+            if (e.pack.isNotEmpty()) o.put("k", e.pack)
+            a.put(o)
+        }
         writeAtomic(file, a.toString())
     }
 

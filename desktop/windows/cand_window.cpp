@@ -314,13 +314,14 @@ void CandWindow::show(const std::vector<u16>& cands, int sel, const RECT& anchor
     cands_ = cands;
     sel_ = std::clamp(sel, -1, int(cands.size()) - 1);   // -1 = まだ選んでいない (打っている間の候補)
     page_ = std::max(sel_, 0) / Composer::PAGE;
-    layout();
-
-    // 文節の下に出す (候補の字の頭を文節の頭にそろえる)。画面の下に入らなければ上に
     HMONITOR mon = MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi = {sizeof mi};
     GetMonitorInfoW(mon, &mi);
     RECT wa = mi.rcWork;
+    work_w_ = int(wa.right - wa.left);
+    layout();
+
+    // 文節の下に出す (候補の字の頭を文節の頭にそろえる)。画面の下に入らなければ上に
     int x = tree_.empty() ? anchor.left - pad_ - num_w_ : anchor.left - MulDiv(14, int(dpi_), 96);   // 木は最初の札を文字の頭に
     int y = anchor.bottom + MulDiv(2, int(dpi_), 96);
     if (y + height_ > wa.bottom) y = anchor.top - height_ - MulDiv(2, int(dpi_), 96);
@@ -403,6 +404,10 @@ void CandWindow::layout() {
     GetTextMetricsW(dc, &tm);
     footer_h_ = sugg_.empty() ? tm.tmHeight + MulDiv(6, int(dpi_), 96) : pill_h + MulDiv(2, int(dpi_), 96);
     notice_h_ = 0;
+    notice_lines_ = 0;
+    notice_body_h_ = 0;
+    notice_l1_.clear();
+    notice_l2_.clear();
     notice_title_rc_ = notice_body_rc_ = notice_cancel_rc_ = notice_add_rc_ = notice_edit_rc_ = {};
     int n_title_h = 0, n_body_h = 0, n_btn_h = 0, n_gap = MulDiv(8, int(dpi_), 96);
     int n_btn_w[3] = {0, 0, 0};
@@ -422,9 +427,33 @@ void CandWindow::layout() {
             n_btn_w[i] = text_width(dc, labels[i], int(wcslen(labels[i]))) + MulDiv(24, int(dpi_), 96);
             btn_total += n_btn_w[i] + (i ? n_gap : 0);
         }
+        SelectObject(dc, font_);   // 本文は候補と同じ大きさの字で測る
         const int body_w = text_width(dc, notice_.c_str(), int(notice_.size()));
-        text_w = std::max(text_w, std::max(btn_total, std::min(body_w, MulDiv(720, int(dpi_), 96))));
-        notice_h_ = pad_ + n_title_h + n_gap + n_body_h + n_gap + n_btn_h + pad_;
+        // 本文全体が入る幅を取る。作業領域の約 60% を超えるなら 2 行に折り返す
+        const int max_win_w = work_w_ > 0 ? std::max(MulDiv(240, int(dpi_), 96), int(work_w_ * 60 / 100))
+                                          : std::max(MulDiv(240, int(dpi_), 96), MulDiv(720, int(dpi_), 96));
+        const int max_body_w = std::max(MulDiv(120, int(dpi_), 96), max_win_w - pad_ * 2 - num_w_);
+        int body_want = body_w;
+        if (body_w > max_body_w && notice_.size() > 1) {
+            notice_lines_ = 2;
+            size_t split = 1;
+            for (size_t n = 1; n < notice_.size(); n++) {
+                if (text_width(dc, notice_.c_str(), int(n)) > max_body_w) break;
+                split = n;
+            }
+            if (split >= notice_.size()) split = notice_.size() - 1;
+            notice_l1_ = notice_.substr(0, split);
+            notice_l2_ = notice_.substr(split);
+            body_want = std::max(text_width(dc, notice_l1_.c_str(), int(notice_l1_.size())),
+                                 text_width(dc, notice_l2_.c_str(), int(notice_l2_.size())));
+            body_want = std::min(body_want, max_body_w);
+        } else {
+            notice_lines_ = 1;
+            body_want = std::min(body_w, max_body_w);
+        }
+        notice_body_h_ = n_body_h * notice_lines_;
+        text_w = std::max(text_w, std::max(btn_total, body_want));
+        notice_h_ = pad_ + n_title_h + n_gap + notice_body_h_ + n_gap + n_btn_h + pad_;
     }
     SelectObject(dc, old);
     ReleaseDC(hwnd_, dc);
@@ -449,8 +478,8 @@ void CandWindow::layout() {
         int y = height_ - notice_h_ + pad_;
         notice_title_rc_ = {pad_, y, width_ - pad_, y + n_title_h};
         y += n_title_h + n_gap;
-        notice_body_rc_ = {pad_, y, width_ - pad_, y + n_body_h};
-        y += n_body_h + n_gap;
+        notice_body_rc_ = {pad_, y, width_ - pad_, y + notice_body_h_};
+        y += notice_body_h_ + n_gap;
         const int total = n_btn_w[0] + n_btn_w[1] + n_btn_w[2] + 2 * n_gap;
         int x = std::max(pad_, width_ - pad_ - total);
         notice_cancel_rc_ = {x, y, x + n_btn_w[0], y + n_btn_h};
@@ -973,7 +1002,15 @@ void CandWindow::paint_notice(HDC dc) {
     DrawTextW(dc, T(315), -1, &notice_title_rc_, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
     SelectObject(dc, font_);
     SetTextColor(dc, c.text);
-    DrawTextW(dc, notice_.c_str(), int(notice_.size()), &notice_body_rc_, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
+    if (notice_lines_ > 1) {
+        RECT r1 = notice_body_rc_, r2 = notice_body_rc_;
+        r1.bottom = r1.top + (r1.bottom - r1.top) / 2;
+        r2.top = r1.bottom;
+        DrawTextW(dc, notice_l1_.c_str(), int(notice_l1_.size()), &r1, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+        DrawTextW(dc, notice_l2_.c_str(), int(notice_l2_.size()), &r2, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+    } else {
+        DrawTextW(dc, notice_.c_str(), int(notice_.size()), &notice_body_rc_, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+    }
     SelectObject(dc, small_);
     auto button = [&](const RECT& r, const wchar_t* label, bool primary, bool outline) {
         HBRUSH br = CreateSolidBrush(primary ? c.accent : c.bg);

@@ -178,6 +178,10 @@ public:
     std::string export_bytes(Format f, const std::string* pack, int* n = nullptr) const;
     // パックの名前 (出てくる順。未収録は含まない)
     std::vector<std::string> packs() const;
+    // 同じ (読み, 表記) がまだ無ければ、指定のパックにまとめて足す (1 回だけ保存)。足した数
+    int add_missing(const std::vector<std::pair<u16, u16>>& items, const std::string& pack, const std::string& pos = "noun");
+    // 指定のパックにある (読み, 表記) を消す。消したら true
+    bool remove_from_pack(const u16& reading, const u16& word, const std::string& pack);
     // 語 (読み, 表記) をパックへ移す (空なら未収録へ)。移した数
     int move_to_pack(const std::vector<std::pair<u16, u16>>& items, const std::string& pack);
     // パックの名前を変える (同じ名前のパックがあれば 1 つにまとまる)

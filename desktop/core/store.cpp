@@ -901,6 +901,33 @@ std::vector<std::string> UserDict::packs() const {
 // (読み, 表記) を 1 つの鍵に (表の検索用。読みにも表記にも 0 の字は入らない)
 static u16 pair_key(const u16& r, const u16& w) { return r + u16(1, u'\0') + w; }
 
+int UserDict::add_missing(const std::vector<std::pair<u16, u16>>& items, const std::string& pack, const std::string& pos) {
+    refresh();
+    std::unordered_set<u16> have;
+    have.reserve(entries_.size() * 2 + items.size() + 16);
+    for (auto& e : entries_) have.insert(pair_key(e.reading, e.word));
+    int n = 0;
+    for (auto& it : items) {
+        Entry en;
+        if (!make_entry(it.first, it.second, pos, "", pack, en).empty()) continue;
+        if (!have.insert(pair_key(en.reading, en.word)).second) continue;
+        entries_.push_back(std::move(en));
+        n++;
+    }
+    if (n) save();
+    return n;
+}
+
+bool UserDict::remove_from_pack(const u16& reading, const u16& word, const std::string& pack) {
+    refresh();
+    auto it = std::find_if(entries_.begin(), entries_.end(),
+                           [&](const Entry& e) { return e.reading == reading && e.word == word && e.pack == pack; });
+    if (it == entries_.end()) return false;
+    entries_.erase(it);
+    save();
+    return true;
+}
+
 int UserDict::move_to_pack(const std::vector<std::pair<u16, u16>>& items, const std::string& pack) {
     refresh();
     std::unordered_set<u16> want;

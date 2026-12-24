@@ -319,6 +319,9 @@ Composer::Composer(Converter* conv, Learning* learning, UserDict* dict, std::fil
         notice_id_ = next_notice_id();
     };
     unknown_.has_word = [this](const u16& r, const u16& s) { return conv_ && conv_->has_word(r, s); };
+    unknown_.on_register = [this](const std::vector<std::pair<u16, u16>>& items) {
+        if (dict_) dict_->add_missing(items, UNKNOWN_WORD_PACK, "noun");
+    };
 }
 
 bool Composer::unknown_known(const u16& reading, const u16& surface) {
@@ -1035,7 +1038,11 @@ bool Composer::press_convert(const KeyEvent& ev) {
                 if (x == s.reading || x == to_katakana(s.reading)) return true;
                 if (!quiet()) {
                     if (learning_) learning_->hide(s.reading, x, !options.private_mode);
-                    if (unknown_.enabled() && unknown_.forget(s.reading, x)) unknown_save();
+                    if (unknown_.enabled()) {
+                        const bool forgot = unknown_.forget(s.reading, x);
+                        if (dict_) dict_->remove_from_pack(s.reading, x, UNKNOWN_WORD_PACK);
+                        if (forgot) unknown_save();
+                    }
                 }
                 log({"hide", s.reading, x, left_context(focus_), s.cands, s.sel});
                 const size_t at = size_t(std::find(s.cands.begin(), s.cands.end(), x) - s.cands.begin());

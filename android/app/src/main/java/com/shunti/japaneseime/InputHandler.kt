@@ -154,6 +154,12 @@ class InputHandler(
             learning.recordChoice(r, s, null, -1)
             saveLearningSoon()
         }
+        UnknownWordLearner.onRegister = { pairs ->
+            if (pairs.isNotEmpty() && userDict.addMissing(pairs, UnknownWordLearner.UNKNOWN_PACK) > 0) {
+                host.learningChanged()
+            }
+        }
+        UnknownWordLearner.registerLearnedWords()
         UnknownWordLearner.onInferred = { _, _ ->
             host.saveUnknownWords()
             val p = UnknownWordLearner.pendingProposal()
@@ -777,7 +783,9 @@ class InputHandler(
         learning.save()
         UnknownWordLearner.forget(reading, surface)
         host.saveUnknownWords()
-        userDict.list().filter { it.reading == reading && it.word == surface }.forEach { userDict.remove(it) }
+        val removed = userDict.list().filter { it.reading == reading && it.word == surface }
+        removed.forEach { userDict.remove(it) }
+        if (removed.isNotEmpty()) host.learningChanged()
         if (bunsetsu) {
             // 文節の今の表記は候補の一覧とは別に持っているので、それを消したら残った候補の先頭に替える
             if (bChosen[bCur] == surface) {

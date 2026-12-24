@@ -37,6 +37,9 @@
 // 外れを消してもらう方が体感が良い。テストが追従できるよう公開している。
 export const LEARN_THRESHOLD = 2;
 
+// 未知語学習で覚えた語を入れるユーザー辞書のパック名
+export const UNKNOWN_WORD_PACK = '未知語';
+
 // Word-shape bounds for the joined result. A single-character surface is
 // allowed on purpose: trimming a longer conversion down to one kanji (かける →
 // 翔ける → 翔) is exactly the 単漢字 case this exists for, and such a run only
@@ -140,6 +143,14 @@ export type LearnedWordFn = (reading: string, surface: string, confirmed: boolea
 // HIGH/MID はここでは覚えず pending に残す。confirmInferred で初めて覚える。
 export type InferredFn = (reading: string, surface: string) => void;
 
+export interface LearnedWordPair {
+  reading: string;
+  surface: string;
+}
+
+// 学習した語をユーザー辞書の「未知語」パックへ登録する通知
+export type RegisterWordsFn = (pairs: LearnedWordPair[]) => void;
+
 export interface PendingProposal {
   reading: string;
   surface: string;
@@ -150,6 +161,7 @@ export class UnknownWordLearner {
   static onKnownAssembly: KnownAssemblyFn | undefined = undefined;
   static onLearn: LearnedWordFn | undefined = undefined;
   static onInferred: InferredFn | undefined = undefined;
+  static onRegister: RegisterWordsFn | undefined = undefined;
   // MID の照合に使う辞書引き (読み, 表記)。空なら HIGH とカタカナのひらがな形だけを照合する。
   static hasWord: DictWordFn | undefined = undefined;
   // 未知語を覚えるか (設定)。オフなら組み立ての観察・学習・提案・候補出しをしない (保存は残す)。
@@ -447,6 +459,9 @@ export class UnknownWordLearner {
     UnknownWordLearner.deletedTail = '';
     UnknownWordLearner.deletedAt = 0;
     UnknownWordLearner.bump(reading, surface, 1);
+    if (UnknownWordLearner.count(reading, surface) === LEARN_THRESHOLD) {
+      UnknownWordLearner.registerWord(reading, surface);
+    }
     if (UnknownWordLearner.infer && best.ok) {
       if (best.level === Confidence.Low) {
         UnknownWordLearner.offerQuasi(best.reading, surface, Confidence.Low);
@@ -495,6 +510,9 @@ export class UnknownWordLearner {
         }
       }
     }
+    if (UnknownWordLearner.count(reading, surface) === LEARN_THRESHOLD) {
+      UnknownWordLearner.registerWord(reading, surface);
+    }
   }
 
   // 確認待ちの新語 (無ければ undefined)。
@@ -516,6 +534,7 @@ export class UnknownWordLearner {
     const s = surface.length > 0 ? surface : p.surface;
     UnknownWordLearner.pending = undefined;
     UnknownWordLearner.bump(r, s, 1, true, p.level);
+    UnknownWordLearner.registerWord(r, s);
     return true;
   }
 
@@ -764,6 +783,27 @@ export class UnknownWordLearner {
     if (entry === undefined) { return false; }
     const s = entry[surface];
     return s !== undefined && s.inferred;
+  }
+
+  private static registerWord(reading: string, surface: string): void {
+    if (!UnknownWordLearner.learn || UnknownWordLearner.onRegister === undefined) { return; }
+    UnknownWordLearner.onRegister([{ reading: reading, surface: surface }]);
+  }
+
+  // すでに学習済みの語 (しきい値に届いたもの・推し量って確認したもの) を登録へ渡す (読み込み時の移行)
+  static registerLearnedWords(): void {
+    if (!UnknownWordLearner.learn || UnknownWordLearner.onRegister === undefined) { return; }
+    const pairs: LearnedWordPair[] = [];
+    for (const reading of Object.keys(UnknownWordLearner.counts)) {
+      const entry = UnknownWordLearner.counts[reading];
+      for (const surface of Object.keys(entry)) {
+        const s = entry[surface];
+        if (s.count >= LEARN_THRESHOLD || s.inferred) {
+          pairs.push({ reading: reading, surface: surface });
+        }
+      }
+    }
+    if (pairs.length > 0) { UnknownWordLearner.onRegister(pairs); }
   }
 
   // 保存している確度 (推し量った読みで記録したもの。無ければ None)。

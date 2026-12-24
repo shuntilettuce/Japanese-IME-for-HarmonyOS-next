@@ -459,6 +459,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         Suppressed.load(this)   // 設定の画面で戻した候補を読み直す
         UnknownWordLearner.learn = settings.learnUnknownWords
         UnknownWordLearner.infer = settings.inferReadings
+        if (settings.learnUnknownWords) UnknownWordLearner.registerLearnedWords()
         if (!settings.learnUnknownWords) UnknownWordLearner.abandonRun()
         if ((!settings.learnUnknownWords || !settings.inferReadings) && (input.pendingInferred != null || input.pendingEditActive)) input.cancelPendingInferred()
         if (settings.voiceEnabled && hasMic()) voice?.prepare()   // 声の部品を前もって開く (初回は音素の辞書を作る)
@@ -877,9 +878,12 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         b.addView(TextView(this).apply {
             text = inferredNotice(p.surface, p.reading)
             typeface = JpFont.get(context)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTextColor(theme.getValue("textPrimary"))
-            maxLines = 1
+            maxLines = 2
+            setSingleLine(false)
+            ellipsize = null
+            setMaxWidth((resources.displayMetrics.widthPixels * 0.8f).toInt())
             gravity = Gravity.CENTER_VERTICAL
             setPadding((8 * dp).toInt(), 0, (8 * dp).toInt(), 0)
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (44 * dp).toInt()))

@@ -113,21 +113,27 @@ void UnknownWordLearner::refresh() {
     if (!exists) {
         if (!loaded_ || !entries_.empty()) {
             entries_.clear();
+            migrated_ = false;
             version_++;
         }
         loaded_ = true;
         stamp_ = {};
+        migrate_learned();
         return;
     }
     std::error_code tec;
     const std::filesystem::file_time_type t = std::filesystem::last_write_time(file_, tec);
     if (tec) return;
-    if (loaded_ && t == stamp_) return;
+    if (loaded_ && t == stamp_) {
+        migrate_learned();
+        return;
+    }
     std::string data;
     if (!read_file(file_, data)) return;
     loaded_ = true;
     stamp_ = t;
     entries_.clear();
+    migrated_ = false;
     version_++;
     json::Value v;
     if (!json::Parser(data).parse(v) || v.type != json::Value::Object) {
@@ -157,6 +163,30 @@ void UnknownWordLearner::refresh() {
         }
         entries_.push_back(std::move(e));
     }
+    migrate_learned();
+}
+
+// 学習済み (しきい値に届いた、または推し量った読みを確認した) 語を、ユーザー辞書へ一度だけ知らせる。
+void UnknownWordLearner::migrate_learned() {
+    if (migrated_ || !learn || !on_register) return;
+    std::vector<std::pair<u16, u16>> learned;
+    for (auto& e : entries_)
+        for (auto& s : e.surfaces)
+            if (s.count >= LEARN_THRESHOLD || s.inferred) learned.push_back({e.reading, s.word});
+    migrated_ = true;
+    if (!learned.empty()) on_register(learned);
+}
+
+int UnknownWordLearner::count_now(const u16& reading, const u16& surface) const {
+    if (const Entry* e = find_entry(reading))
+        for (auto& s : e->surfaces)
+            if (s.word == surface) return s.count;
+    return 0;
+}
+
+void UnknownWordLearner::register_word(const u16& reading, const u16& surface) {
+    if (!learn || !on_register) return;
+    on_register({{reading, surface}});
 }
 
 // 変更があれば JSON を組み立てて atomic に書く。
@@ -491,6 +521,7 @@ void UnknownWordLearner::flush(const KnownFn& known) {
     }
     bump(reading, surface, 1);
     if (trace) trace("flush_bump", reading, surface, "bumped=1");
+    if (count_now(reading, surface) == LEARN_THRESHOLD) register_word(reading, surface);
     if (infer && best.ok) {
         if (best.level == Confidence::Low) {
             offer_quasi(best.reading, surface, Confidence::Low);
@@ -563,6 +594,7 @@ void UnknownWordLearner::confirm_quasi(const u16& reading, const u16& surface) {
                     break;
                 }
     }
+    if (count_now(reading, surface) == LEARN_THRESHOLD) register_word(reading, surface);
 }
 
 bool UnknownWordLearner::confirm_inferred() {
@@ -574,6 +606,7 @@ bool UnknownWordLearner::confirm_inferred() {
     const Pending p = pending_;
     pending_ = {};
     bump(p.reading, p.surface, 1, true, p.level);
+    register_word(p.reading, p.surface);
     return true;
 }
 
@@ -586,6 +619,7 @@ bool UnknownWordLearner::confirm_inferred(const u16& reading, const u16& surface
     const Pending p = pending_;
     pending_ = {};
     bump(reading, surface, 1, true, p.level);
+    register_word(reading, surface);
     return true;
 }
 

@@ -22,6 +22,7 @@
 #include "../core/settings.h"
 #include "../core/store.h"
 #include "../core/text.h"
+#include "../core/unknown_words.h"
 #include "shortcut_key.h"
 #include "strings.h"
 
@@ -636,10 +637,19 @@ void dm_add() {
     SetFocus(GetDlgItem(g_dm, std::string(pi.pos) == "latin" ? DM_WORD : DM_READING));
 }
 
+void forget_learned_words(const std::vector<std::pair<u16, u16>>& items) {
+    if (items.empty()) return;
+    UnknownWordLearner learner(g_dir / L"unknown_words.json");
+    bool any = false;
+    for (auto& it : items) any |= learner.forget(it.first, it.second);
+    if (any) learner.save();
+}
+
 void dm_delete() {
     auto items = dm_selected();
     if (items.empty()) return;
     g_dict->remove_many(items);   // 保存は 1 回
+    forget_learned_words(items);
     dm_refresh();
 }
 
@@ -681,7 +691,13 @@ void dm_drop() {
     const std::string name = *k;
     const int r = MessageBoxW(g_dm, T(271), W8(name).c_str(), MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2);
     if (r == IDCANCEL) return;
+    std::vector<std::pair<u16, u16>> items;
+    if (r == IDYES) {
+        g_dict->refresh();
+        for (auto& e : g_dict->entries()) if (e.pack == name) items.push_back({e.reading, e.word});
+    }
     g_dict->remove_pack(name, r == IDYES);
+    forget_learned_words(items);
     g_dm_empty.erase(std::remove(g_dm_empty.begin(), g_dm_empty.end(), name), g_dm_empty.end());
     g_dm_sel = 0;
     dm_refresh();

@@ -12,14 +12,15 @@ import { promptAction } from '@kit.ArkUI';
 import { JapaneseConverter, toKatakana, toHalfKatakana } from './JapaneseConverter';
 import { KanaKanjiConverter } from './KanaKanjiConverter';
 import { UserDictStore } from './UserDictStore';
+import type { UserDictData, UserDictWordPair } from './UserDictStore';
 import { UserPosStore } from './UserPosStore';
 import type { UserPosEntry, PosKind, VerbGroup } from './ConjugationEngine';
 import { SettingsStore, KeyboardSettings, isDarkFromConfiguration, isDarkFromResourceManager, resolveIsDark } from './SettingsStore';
 import { findPredictiveCompletion } from './PredictivePhrases';
 import { NextWordPredictor } from './NextWordPredictor';
 import { PredictiveConversion } from './PredictiveConversion';
-import { UnknownWordLearner, inferredNotice } from './UnknownWordLearner';
-import type { LearnedStore } from './UnknownWordLearner';
+import { UnknownWordLearner, inferredNotice, UNKNOWN_WORD_PACK } from './UnknownWordLearner';
+import type { LearnedStore, LearnedWordPair } from './UnknownWordLearner';
 import { ShortTermMemory } from './ShortTermMemory';
 // デバッグビルドでだけ記録する (BuildProfile.DEBUG に連動、InputLog.ets 冒頭参照)。
 import { InputLog, DEBUG_INPUT_LOG, SECURE_PATTERNS } from './InputLog';
@@ -855,6 +856,10 @@ export class InputHandler {
   private unknownWordDirty: boolean = false;
   // 登録したそのままのユーザー辞書 (活用展開する前)。設定パネルの一覧用。
   private userDictRaw: Record<string, string[]> = {};
+  // ユーザー辞書のパック (「よみ\t表記」-> パック名)
+  private userDictPacks: Record<string, string> = {};
+  // 設定「未知語を覚える」を読み込み済みか (読み込み前の既定値で移行しない)
+  private learnUnknownReady: boolean = false;
   // 辞書の自由入力中に、確定文字の送り先を切り替えるための印。
   // '' = ホストアプリ / 'yomi' | 'word' = パネル内のその欄。
   private captureTarget: string = '';
@@ -980,6 +985,7 @@ export class InputHandler {
         try {
           const data = JSON.parse(String(val)) as LearnedStore;
           UnknownWordLearner.setLearned(data);
+          if (this.learnUnknownReady) { UnknownWordLearner.registerLearnedWords(); }
         } catch (_e) {
           InputHandler.keepBroken(this.unknownWordPrefs, val);
         }
@@ -1039,6 +1045,9 @@ export class InputHandler {
         }
       }, 10000);
       this.publishPendingInferred();
+    };
+    UnknownWordLearner.onRegister = (pairs: LearnedWordPair[]) => {
+      this.registerLearnedPairs(pairs);
     };
     // 必ず最後。収集の初期化で例外が出ても、上の本来の初期化を巻き込まない。
     this.setupInputLog(ctx);
@@ -1125,9 +1134,9 @@ export class InputHandler {
     if (!this.imeContext) { return; }
     const ctx = this.imeContext;
     Promise.all([
-      UserDictStore.load(ctx, true),
+      UserDictStore.loadWithPacks(ctx, true),
       UserPosStore.load(ctx, true),
-    ]).then((results: [Record<string, string[]>, Record<string, UserPosEntry>]) => {
+    ]).then((results: [UserDictData, Record<string, UserPosEntry>]) => {
       // Guarded: corrupt/unexpected persisted user data must NEVER take the
       // whole keyboard extension down. buildUserExpansion runs the
       // conjugation engine over on-disk data every launch, so a single bad
@@ -1137,10 +1146,12 @@ export class InputHandler {
       // dictionary rather than crashing — the keyboard still works.
       console.info('shuntiIME reloadUserDict loaded');
       // 設定パネルの「登録済み」一覧が出す元データ (展開前の生の登録内容)。
-      this.userDictRaw = results[0];
+      this.userDictRaw = results[0].words;
+      this.userDictPacks = results[0].packs;
+      this.publishDictRows();
       // 登録した語を AI 変換の網に入れる (AiConverter.setUserDict)
       try {
-        AiConverter.setUserDict(results[0], results[1]);
+        AiConverter.setUserDict(results[0].words, results[1]);
       } catch (e) {
         console.error('shuntiIME reloadUserDict apply failed', JSON.stringify(e));
         AiConverter.setUserDict({}, {});
@@ -1711,11 +1722,14 @@ export class InputHandler {
   applyLearnUnknownWords(enabled: boolean): void {
     AppStorage.setOrCreate('learnUnknownWords', enabled);
     UnknownWordLearner.learn = enabled;
+    this.learnUnknownReady = true;
     if (!enabled) {
       this.pendingEditActive = false;
       UnknownWordLearner.cancelInferred();
       this.clearPendingInferred();
       UnknownWordLearner.abandonRun();
+    } else {
+      UnknownWordLearner.registerLearnedWords();
     }
     this.publishDictRows();
   }
@@ -2253,6 +2267,8 @@ export class InputHandler {
         const v = entry[surface];
         const count = typeof v === 'number' ? v : v.count;
         if (count < InputHandler.SUGGEST_MIN_COUNT) { continue; }
+        const registered = this.userDictRaw[reading];
+        if (Array.isArray(registered) && registered.indexOf(surface) >= 0) { continue; }
         rows.push(`${reading}\t${surface}\t${count}`);
       }
     }
@@ -2270,7 +2286,10 @@ export class InputHandler {
     const dict = this.userDictRaw;
     const rows: string[] = [];
     for (const reading of Object.keys(dict)) {
-      for (const surface of dict[reading]) { rows.push(`${reading}\t${surface}`); }
+      for (const surface of dict[reading]) {
+        const pack = this.userDictPacks[UserDictStore.packKey(reading, surface)] ?? '';
+        rows.push(`${reading}\t${surface}\t${pack}`);
+      }
     }
     rows.sort();
     return rows;
@@ -2280,6 +2299,23 @@ export class InputHandler {
   publishDictRows(): void {
     AppStorage.setOrCreate('dictSuggestions', this.getUnknownWordSuggestions());
     AppStorage.setOrCreate('dictRegistered', this.getUserDictRows());
+  }
+
+  // 学習した未知語をユーザー辞書の「未知語」パックへ登録する (同じ語は足さない)
+  private registerLearnedPairs(pairs: LearnedWordPair[]): void {
+    if (!this.imeContext || pairs.length === 0) { return; }
+    const ctx = this.imeContext;
+    const items: UserDictWordPair[] = [];
+    for (const p of pairs) {
+      items.push({ reading: p.reading, surface: p.surface });
+    }
+    UserDictStore.addMissing(ctx, items, UNKNOWN_WORD_PACK)
+      .then((added: number) => {
+        if (added > 0) {
+          this.reloadUserDict();
+        }
+      })
+      .catch((e: ESObject) => { console.error('shuntiIME registerLearnedPairs failed', JSON.stringify(e)); });
   }
 
   // 1件を本登録する。拡張自身の preferences に書くので、次の reloadUserDict で
@@ -2650,6 +2686,7 @@ export class InputHandler {
       .then(() => {
         this.clearLearningInMemory(ctx);
         this.userDictRaw = {};
+        this.userDictPacks = {};
         AiConverter.setUserDict({}, {});
         this.publishDictRows();
         this.publishSuppressedRows();
@@ -2702,6 +2739,8 @@ export class InputHandler {
       })
       .then((next: Record<string, string[]>) => {
         this.userDictRaw = next;
+        UnknownWordLearner.forget(reading, surface);
+        this.saveUnknownWords();
         if (SuppressedCandidates.suppress(reading, surface)) {
           this.saveSuppressed();
           this.publishSuppressedRows();

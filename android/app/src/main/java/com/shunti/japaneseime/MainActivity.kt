@@ -358,9 +358,11 @@ class MainActivity : Activity() {
             }
             val posLabel = UserDict.POS_LABELS[e.pos] ?: "名詞"
             val g = if (e.pos == "verb") (if (e.group == "ichidan") "・一段" else "・五段") else ""
-            row.addView(text("${e.reading} → ${e.word}  ($posLabel$g)", 15f), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val pack = if (e.pack.isNotEmpty()) "  [${e.pack}]" else ""
+            row.addView(text("${e.reading} → ${e.word}  ($posLabel$g)$pack", 15f), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             row.addView(button("削除") {
                 dict.remove(e)
+                UnknownWordsStore.get(this).forget(e.reading, e.word)
                 refreshDict()
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             dictList.addView(row)

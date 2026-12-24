@@ -2633,6 +2633,174 @@ int main(int argc, char** argv) {
         }
 
         {
+            // 未知語学習で覚えた語は、ユーザー辞書の「未知語」パックに入れる。
+            const fs::path udf = work / "unknown_pack_dict.json";
+            const fs::path uf = work / "unknown_pack_words.json";
+            std::error_code ec;
+            fs::remove(udf, ec);
+            fs::remove(uf, ec);
+            UserDict ud(udf);
+            const int added = ud.add_missing({{u"あだち", u"足立"}, {u"あだち", u"足立"}}, UNKNOWN_WORD_PACK);
+            expect("unknown pack: add missing once", added == 1 ? u"1" : u"?", u"1");
+            expect("unknown pack: pack name and noun",
+                   ud.entries().size() == 1 && ud.entries()[0].pack == "未知語" && ud.entries()[0].pos == "noun" ? u"yes" : u"no", u"yes");
+            expect("unknown pack: existing manual entry skipped",
+                   ud.add(u"みしゅう", u"未収", "noun", "", "ゲーム").empty() &&
+                           ud.add_missing({{u"みしゅう", u"未収"}}, UNKNOWN_WORD_PACK) == 0 ? u"yes" : u"no",
+                   u"yes");
+            expect("unknown pack: remove only from 未知語",
+                   !ud.remove_from_pack(u"あだち", u"足立", "ゲーム") && ud.remove_from_pack(u"あだち", u"足立", UNKNOWN_WORD_PACK) ? u"yes" : u"no", u"yes");
+            UserDict again(udf);
+            again.refresh();
+            expect("unknown pack: other pack stays and entry persisted",
+                   again.entries().size() == 1 && again.entries()[0].pack == "ゲーム" ? u"yes" : u"no", u"yes");
+            fs::remove(udf, ec);
+
+            // しきい値に届いたとき・新語追加を確認したときに登録へ渡す (設定オフなら渡さない)
+            std::vector<u16> regs;
+            auto reg = [&](const std::vector<std::pair<u16, u16>>& items) {
+                for (auto& it : items) regs.push_back(it.first + u"|" + it.second);
+            };
+            UnknownWordLearner l(uf);
+            l.on_register = reg;
+            l.observe(u"あ", u"足", unknown);
+            l.observe(u"だち", u"立", unknown);
+            l.end_run(unknown);
+            expect("unknown pack: not registered after one assembly", regs.empty() ? u"yes" : u"no", u"yes");
+            l.observe(u"あ", u"足", unknown);
+            l.observe(u"だち", u"立", unknown);
+            l.end_run(unknown);
+            expect("unknown pack: registered at threshold", regs.size() == 1 && regs[0] == u"あだち|足立" ? u"yes" : u"no", u"yes");
+
+            regs.clear();
+            UnknownWordLearner l2;
+            l2.on_register = reg;
+            l2.note_abandoned_reading(u"おとまちうな");
+            l2.observe(u"おと", u"音", unknown);
+            l2.observe(u"まち", u"街", unknown);
+            l2.observe(u"うな", u"ウナ", unknown);
+            l2.end_run(unknown);
+            l2.confirm_inferred();
+            expect("unknown pack: confirmed proposal registered", regs.size() == 1 && regs[0] == u"おとまちうな|音街ウナ" ? u"yes" : u"no", u"yes");
+
+            regs.clear();
+            UnknownWordLearner l3;
+            l3.on_register = reg;
+            l3.note_abandoned_reading(u"おとまちうな");
+            l3.observe(u"おと", u"音", unknown);
+            l3.observe(u"まち", u"街", unknown);
+            l3.observe(u"うな", u"ウナ", unknown);
+            l3.end_run(unknown);
+            l3.confirm_inferred(u"おとまち", u"音街");
+            expect("unknown pack: edited confirmation registered", regs.size() == 1 && regs[0] == u"おとまち|音街" ? u"yes" : u"no", u"yes");
+
+            regs.clear();
+            UnknownWordLearner l4;
+            l4.on_register = reg;
+            l4.observe(u"あ", u"足", unknown);
+            l4.observe(u"だち", u"立", unknown);
+            l4.end_run(unknown);
+            l4.confirm_quasi(u"あだち", u"足立");
+            expect("unknown pack: quasi pick registered", regs.size() == 1 && regs[0] == u"あだち|足立" ? u"yes" : u"no", u"yes");
+
+            regs.clear();
+            UnknownWordLearner off;
+            off.on_register = reg;
+            off.learn = false;
+            off.observe(u"あ", u"足", unknown);
+            off.observe(u"だち", u"立", unknown);
+            off.end_run(unknown);
+            off.observe(u"あ", u"足", unknown);
+            off.observe(u"だち", u"立", unknown);
+            off.end_run(unknown);
+            expect("unknown pack: setting off stops registration", regs.empty() ? u"yes" : u"no", u"yes");
+            fs::remove(uf, ec);
+        }
+
+        {
+            // 読み込み時の移行: すでに学習済み (しきい値以上・確認済み) の語だけを一度だけ登録する
+            const fs::path uf = work / "unknown_migrate_words.json";
+            const fs::path udf = work / "unknown_migrate_dict.json";
+            std::error_code ec;
+            fs::remove(uf, ec);
+            fs::remove(udf, ec);
+            const std::string json =
+                "{"
+                "\"あだち\":{\"足立\":2},"
+                "\"おとまちうな\":{\"音街ウナ\":{\"count\":1,\"inferred\":true,\"level\":\"high\"}},"
+                "\"かける\":{\"翔\":1}"
+                "}";
+            write_file_atomic(uf, json);
+            UserDict ud(udf);
+            UnknownWordLearner l(uf);
+            l.on_register = [&](const std::vector<std::pair<u16, u16>>& items) { ud.add_missing(items, UNKNOWN_WORD_PACK); };
+            l.learn = false;
+            l.refresh();
+            expect("unknown migrate: setting off does not add", ud.entries().empty() ? u"yes" : u"no", u"yes");
+            l.learn = true;
+            l.refresh();
+            auto has_pack = [&](const u16& r, const u16& s) {
+                for (auto& e : ud.entries())
+                    if (e.reading == r && e.word == s && e.pack == "未知語") return true;
+                return false;
+            };
+            expect("unknown migrate: threshold and confirmed only",
+                   ud.entries().size() == 2 && has_pack(u"あだち", u"足立") && has_pack(u"おとまちうな", u"音街ウナ") &&
+                           !has_pack(u"かける", u"翔") ? u"yes" : u"no",
+                   u"yes");
+            l.refresh();
+            UnknownWordLearner l2(uf);
+            l2.on_register = [&](const std::vector<std::pair<u16, u16>>& items) { ud.add_missing(items, UNKNOWN_WORD_PACK); };
+            l2.refresh();
+            expect("unknown migrate: added once", ud.entries().size() == 2 ? u"yes" : u"no", u"yes");
+            fs::remove(uf, ec);
+            fs::remove(udf, ec);
+        }
+
+        {
+            // 候補から消す: 学習を忘れて、未知語パックの登録も外す
+            const fs::path udf = work / "unknown_delete_dict.json";
+            const fs::path uf = work / "unknown_delete_words.json";
+            const fs::path lf = work / "unknown_delete_learned.json";
+            std::error_code ec;
+            fs::remove(udf, ec);
+            fs::remove(uf, ec);
+            fs::remove(lf, ec);
+            UserDict ud(udf);
+            expect("unknown delete: seed 未知語 entry",
+                   ud.add(u"かわ", u"河", "noun", "", UNKNOWN_WORD_PACK).empty() &&
+                       ud.entries().size() == 1 && ud.entries()[0].pack == "未知語" ? u"yes" : u"no",
+                   u"yes");
+            write_file_atomic(uf, "{\"かわ\":{\"河\":2}}");
+            Learning ul(lf);
+            Composer uc(&conv, &ul, &ud, uf);
+            uc.options.live_commit = false;
+            keys(uc, "kawa{sp}");
+            int at = -1;
+            const auto& cs = uc.view().cands;
+            for (size_t i = 0; i < cs.size(); i++) if (cs[i] == u"河") at = int(i);
+            expect("unknown delete: candidate present", at >= 0 ? u"yes" : u"no", u"yes");
+            if (at >= 0) uc.select_candidate(at);
+            KeyEvent del;
+            del.key = Key::Delete;
+            del.ctrl = true;
+            uc.press(del);
+            ud.refresh();
+            bool still = false;
+            for (auto& w : ud.lookup(u"かわ")) still |= w == u"河";
+            expect("unknown delete: 未知語 pack entry removed", !still ? u"yes" : u"no", u"yes");
+            UnknownWordLearner chk(uf);
+            chk.refresh();
+            bool offered = false;
+            for (auto& w : chk.candidates(u"かわ")) offered |= w == u"河";
+            expect("unknown delete: learner forgotten", !offered && chk.count(u"かわ", u"河") == 0 ? u"yes" : u"no", u"yes");
+            keys(uc, "{esc}{esc}{esc}");
+            fs::remove(udf, ec);
+            fs::remove(uf, ec);
+            fs::remove(lf, ec);
+        }
+
+        {
             // 実際の打鍵: しゅんち を Esc で捨ててから しゅん→俊・ち→値 と組み立て、次の ね を始めると知らせが出る。
             // 検証をモデルの候補順に左右されないよう、ユーザー辞書で 俊・値 を先頭にし、しゅんち の結合候補 (俊値) を
             // 上位 30 個の外に置く (標準モデルでは 俊値 がちょうど 30 位に入り、既知の語と見なされるため)。
@@ -2689,6 +2857,12 @@ int main(int argc, char** argv) {
                            learned.count(u"しゅんち", u"俊値") == 2 && learned.is_inferred(u"しゅんち", u"俊値") &&
                                learned.level(u"しゅんち", u"俊値") == Confidence::High ? u"yes" : u"no",
                            u"yes");
+                    udict.refresh();
+                    bool registered = false;
+                    for (auto& e : udict.entries())
+                        registered |= e.reading == u"しゅんち" && e.word == u"俊値" && e.pack == UNKNOWN_WORD_PACK && e.pos == "noun";
+                    expect("unknown notice: registered in 未知語 pack", registered ? u"yes" : u"no", u"yes");
+                    expect("unknown notice: remove 未知語 pack entry", udict.remove_from_pack(u"しゅんち", u"俊値", UNKNOWN_WORD_PACK) ? u"yes" : u"no", u"yes");
                 }
                 {
                     fs::remove(uf, ec);
@@ -2717,6 +2891,12 @@ int main(int argc, char** argv) {
                                chk.level(u"しゅん", u"俊値") == Confidence::High &&
                                chk.count(u"しゅんち", u"俊値") == 1 && !chk.is_inferred(u"しゅんち", u"俊値") ? u"yes" : u"no",
                            u"yes");
+                    udict.refresh();
+                    bool edited_registered = false;
+                    for (auto& e : udict.entries())
+                        edited_registered |= e.reading == u"しゅん" && e.word == u"俊値" && e.pack == UNKNOWN_WORD_PACK && e.pos == "noun";
+                    expect("unknown notice: edited pair registered", edited_registered ? u"yes" : u"no", u"yes");
+                    udict.remove_from_pack(u"しゅん", u"俊値", UNKNOWN_WORD_PACK);
                 }
                 {
                     fs::remove(uf, ec);
