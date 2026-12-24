@@ -1637,6 +1637,22 @@ int main(int argc, char** argv) {
         keys(p, "atarasiisuma-towotukau{sp}{sp}");
         check("space prediction: none in a sentence", at() == int(p.view().cands.size()));
         keys(p, "{esc}{esc}{esc}");
+        // 文の途中: 打っている間は最後の文節の続きを出す。付属語で終わる文・表記の続かない語 (開始 → 会社) は出さない
+        auto has = [&](const u16& x) { const auto& cs = p.view().cands; return std::find(cs.begin(), cs.end(), x) != cs.end(); };
+        keys(p, "atarasiisuma-to");
+        check("sentence prediction: live", has(u"新しいスマートフォン") && p.view().cands[0] == u"新しいスマート");
+        keys(p, "{tab}");
+        expect("sentence prediction: tab", p.view().text, u"新しいスマートフォン");
+        keys(p, "{enter}");
+        expect("sentence prediction: commit", p.take_commit(), u"新しいスマートフォン");
+        keys(p, "atarasiisuma-to");
+        check("sentence prediction: not learned", !p.view().cands.empty() && p.view().cands[0] == u"新しいスマート");
+        keys(p, "wo");
+        check("sentence prediction: none after a particle", !has(u"新しいスマートフォンを") && !has(u"新しいスマートフォン"));
+        keys(p, "{esc}{esc}{esc}");
+        keys(p, "sigotowokaisi");
+        check("sentence prediction: surface must continue", !has(u"仕事を会社"));
+        keys(p, "{esc}{esc}{esc}");
     }
 
     // ---- 長い文
