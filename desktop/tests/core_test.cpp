@@ -760,6 +760,23 @@ int main(int argc, char** argv) {
         printf("\n");
     }
 
+    // ---- 予測: サ変接続の名詞 (する の付く名詞) も出す。言いかけの形 (よろしけれ) は出さないまま
+    {
+        auto check = [&](const u16& prefix, const u16& word, bool want) {
+            const auto r = conv.complete(prefix, 8);
+            const bool ok = (std::find(r.begin(), r.end(), word) != r.end()) == want;
+            printf("%s complete %s: %s %s\n", ok ? "ok  " : "FAIL", u8(prefix).c_str(), u8(word).c_str(), want ? "in" : "not in");
+            if (!ok) failures++;
+        };
+        check(u"いんすと", u"インストール", true);
+        check(u"だうん", u"ダウンロード", true);
+        check(u"いんたー", u"インターネット", true);
+        check(u"べんき", u"勉強", true);
+        check(u"すまーと", u"スマートフォン", true);
+        check(u"よろし", u"よろしけれ", false);
+        check(u"ありが", u"ありがたかっ", false);
+    }
+
     // ---- 1 打鍵ごとの重さ (打っている間の変換と予測)
     {
         auto ms_of = [](auto f) {
