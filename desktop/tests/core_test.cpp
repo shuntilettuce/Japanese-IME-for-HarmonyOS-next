@@ -235,26 +235,29 @@ int main(int argc, char** argv) {
         else { printf("FAIL typo/ctx level: %d %d %d\n", b.typo_level, b.ctx_left, b.ctx_right); failures++; }
     }
 
-    // ---- 見た目のテーマ (見た目の編集): 既定は HarmonyOS 版と同じ値、保存して読み直せる 2026-12-24
+    // ---- 見た目のテーマ (見た目の編集): 既定は 084ca84 の Windows 版の色と寸法、保存して読み直せる 2026-12-24
     {
         auto same_set = [](const ThemeSet& x, const ThemeSet& y) {
             return x.bg == y.bg && x.chip == y.chip && x.strip_bg == y.strip_bg && x.card == y.card && x.accent == y.accent &&
                    x.accent_soft == y.accent_soft && x.accent_strong == y.accent_strong && x.text == y.text && x.sub == y.sub &&
-                   x.sel_bg == y.sel_bg && x.sel_text == y.sel_text && x.border == y.border && x.font == y.font &&
+                   x.sel_bg == y.sel_bg && x.sel_text == y.sel_text && x.border == y.border && x.tip_bg == y.tip_bg &&
+                   x.tip_border == y.tip_border && x.tip_text == y.tip_text && x.font == y.font &&
                    x.radius == y.radius && x.font_scale == y.font_scale && x.opacity == y.opacity && x.row_spacing == y.row_spacing;
         };
         Settings d;
         const ThemeSet& l = d.theme_custom.light;
         const ThemeSet& k = d.theme_custom.dark;
-        const bool defaults = d.theme == "auto" && l.bg == "#E3E4E6" && l.chip == "#EDEEF0" && l.strip_bg == "#DADBDD" &&
-                              l.card == "#F4F2F0" && l.accent == "#2F6FED" && l.accent_soft == "#DCE7FD" && l.accent_strong == "#1E54C7" &&
-                              l.text == "#1C1C1E" && l.sub == "#7A7F87" && l.sel_bg == "#2F6FED" && l.sel_text == "#FFFFFF" &&
-                              l.border == "#D7D8DB" && l.radius == 14 && l.font_scale == 100 && l.opacity == 100 && l.row_spacing == 8 &&
-                              k.bg == "#232323" && k.chip == "#3A3A3C" && k.strip_bg == "#1C1C1C" && k.card == "#2A2A2A" &&
-                              k.accent == "#4C8DFF" && k.accent_soft == "#274070" && k.accent_strong == "#5B9BFF" &&
-                              k.text == "#F2F2F7" && k.sub == "#9A9AA0" && k.sel_bg == "#4C8DFF" && k.sel_text == "#FFFFFF" &&
-                              k.border == "#414141" && k.radius == 14 && k.font_scale == 100 && k.opacity == 100 && k.row_spacing == 8;
-        expect("theme: defaults match HarmonyOS", defaults ? u"yes" : u"no", u"yes");
+        const bool defaults = d.theme == "auto" && l.bg == "#FBFBFC" && l.chip == "#FBFBFC" && l.strip_bg == "#FBFBFC" &&
+                              l.card == "#FBFBFC" && l.accent == "#1E54C7" && l.accent_soft == "#DCE7FD" && l.accent_strong == "#2F6FED" &&
+                              l.text == "#1C1C1E" && l.sub == "#7A7F87" && l.sel_bg == "#DCE7FD" && l.sel_text == "#1C1C1E" &&
+                              l.border == "#D7D8DB" && l.tip_bg == "#FFFFFF" && l.tip_border == "#C8C8CC" && l.tip_text == "#202020" &&
+                              l.radius == 8 && l.font_scale == 100 && l.opacity == 100 && l.row_spacing == 8 && l.font.empty() &&
+                              k.bg == "#2A2A2A" && k.chip == "#2A2A2A" && k.strip_bg == "#2A2A2A" && k.card == "#2A2A2A" &&
+                              k.accent == "#5B9BFF" && k.accent_soft == "#274070" && k.accent_strong == "#2F6FED" &&
+                              k.text == "#F2F2F7" && k.sub == "#9A9AA0" && k.sel_bg == "#274070" && k.sel_text == "#FFFFFF" &&
+                              k.border == "#414141" && k.tip_bg == "#2A2A2A" && k.tip_border == "#555555" && k.tip_text == "#F2F2F7" &&
+                              k.radius == 8 && k.font_scale == 100 && k.opacity == 100 && k.row_spacing == 8 && k.font.empty();
+        expect("theme: defaults match 084ca84", defaults ? u"yes" : u"no", u"yes");
 
         Settings a;
         a.theme = "custom";
@@ -270,6 +273,9 @@ int main(int argc, char** argv) {
         a.theme_custom.light.sel_bg = "#070809";
         a.theme_custom.light.sel_text = "#0A0B0C";
         a.theme_custom.light.border = "#0D0E0F";
+        a.theme_custom.light.tip_bg = "#111213";
+        a.theme_custom.light.tip_border = "#141516";
+        a.theme_custom.light.tip_text = "#171819";
         a.theme_custom.light.font = "Yu Mincho";
         a.theme_custom.light.radius = 18;
         a.theme_custom.light.font_scale = 125;
@@ -290,7 +296,7 @@ int main(int argc, char** argv) {
                           "\"dark\":{\"accent\":\"#abcdef\"}}}");
         Settings c;
         load_settings(work / "theme_bad.json", c);
-        const bool cl = c.theme == "auto" && c.theme_custom.light.bg == "#E3E4E6" && c.theme_custom.light.radius == 32 &&
+        const bool cl = c.theme == "auto" && c.theme_custom.light.bg == "#FBFBFC" && c.theme_custom.light.radius == 32 &&
                         c.theme_custom.light.font_scale == 200 && c.theme_custom.light.opacity == 20 && c.theme_custom.light.row_spacing == 24 &&
                         c.theme_custom.dark.accent == "#ABCDEF";
         expect("theme: bad values clamped and normalized", cl ? u"yes" : u"no", u"yes");
@@ -301,9 +307,9 @@ int main(int argc, char** argv) {
         expect("theme: export/import json round-trip", imok ? u"yes" : u"no", u"yes");
         const bool act = &active_theme_set("custom", a.theme_custom, false) == &a.theme_custom.light &&
                          &active_theme_set("custom", a.theme_custom, true) == &a.theme_custom.dark &&
-                         active_theme_set("light", a.theme_custom, true).bg == "#E3E4E6" &&
-                         active_theme_set("dark", a.theme_custom, false).bg == "#232323" &&
-                         active_theme_set("auto", a.theme_custom, true).bg == "#232323";
+                         active_theme_set("light", a.theme_custom, true).bg == "#FBFBFC" &&
+                         active_theme_set("dark", a.theme_custom, false).bg == "#2A2A2A" &&
+                         active_theme_set("auto", a.theme_custom, true).bg == "#2A2A2A";
         expect("theme: auto/light/dark/custom choice", act ? u"yes" : u"no", u"yes");
     }
 

@@ -63,41 +63,47 @@ inline bool shortcut_active(const std::string& func, bool open, bool composing) 
 }
 
 // 候補の窓・読みの帯・モードの表示の色と形 (1 組 = ライトまたはダーク)。
-// 既定は HarmonyOS 版の Theme.ets と同じ値 (panel・preview・candidate・card・accent・text・divider)
+// 既定は Windows 版の元の見た目 (084ca84 以前) の色と寸法に合わせる
 struct ThemeSet {
-    std::string bg = "#E3E4E6";          // 窓の地 (panelBg)
-    std::string chip = "#EDEEF0";        // 選んでいない候補の札 (candidateBg)
-    std::string strip_bg = "#DADBDD";    // 読みの帯 (previewBg)
-    std::string card = "#F4F2F0";        // カード・副ボタンの地 (cardBg)
-    std::string accent = "#2F6FED";      // アクセント (accent)
-    std::string accent_soft = "#DCE7FD"; // アクセントの薄い色 (accentSoft)
-    std::string accent_strong = "#1E54C7"; // アクセントの濃い色 (accentStrong)
-    std::string text = "#1C1C1E";        // 本文 (textPrimary)
-    std::string sub = "#7A7F87";         // 補助の字 (textSecondary)
-    std::string sel_bg = "#2F6FED";      // 選んだ候補の地 (既定は accent)
-    std::string sel_text = "#FFFFFF";    // 選んだ候補の字 (onAccent)
-    std::string border = "#D7D8DB";      // 枠・区切り (divider)
-    std::string font;                    // フォントの名前 (空 = 既定の BIZ UDPGothic / Yu Gothic UI)
-    int radius = 14;                     // 窓の角の丸み (96 dpi の px。候補の札はこの 8/14)
+    std::string bg = "#FBFBFC";          // 窓の地 (旧 light)
+    std::string chip = "#FBFBFC";        // 選んでいない候補の行の地 (旧来は窓の地と同じ)
+    std::string strip_bg = "#FBFBFC";    // 読みの帯の地 (旧来は窓の地と同じ)
+    std::string card = "#FBFBFC";        // 新語追加の副ボタンの地 (旧来は窓の地と同じ)
+    std::string accent = "#1E54C7";      // アクセント (旧 light)
+    std::string accent_soft = "#DCE7FD"; // アクセントの薄い色
+    std::string accent_strong = "#2F6FED"; // 候補の木の配線・強さの青 (旧来の shunti IME の青)
+    std::string text = "#1C1C1E";        // 本文 (旧 light)
+    std::string sub = "#7A7F87";         // 補助の字 (旧 light)
+    std::string sel_bg = "#DCE7FD";      // 選んだ候補の地 (旧 light)
+    std::string sel_text = "#1C1C1E";    // 選んだ候補の字 (旧 light)
+    std::string border = "#D7D8DB";      // 枠・区切り (旧 light)
+    std::string tip_bg = "#FFFFFF";      // あ/A の表示の地 (旧 light)
+    std::string tip_border = "#C8C8CC";  // あ/A の表示の枠 (旧 light)
+    std::string tip_text = "#202020";    // あ/A の表示の字 (旧 light)
+    std::string font;                    // フォントの名前 (空 = 既定の BIZ UDPGothic / モード表示は Yu Gothic UI)
+    int radius = 8;                      // 角の丸みの基準 (96 dpi の px。旧来の 8)
     int font_scale = 100;                // 字の大きさ (%)
     int opacity = 100;                   // 窓の不透明さ (%)
-    int row_spacing = 8;                 // 候補の行の間 (96 dpi の px。元の 8 が 0 の基準)
+    int row_spacing = 8;                 // 候補の行の間 (96 dpi の px。旧来の 8)
 };
 inline ThemeSet theme_default_light() { return ThemeSet(); }
 inline ThemeSet theme_default_dark() {
     ThemeSet t;
-    t.bg = "#232323";
-    t.chip = "#3A3A3C";
-    t.strip_bg = "#1C1C1C";
+    t.bg = "#2A2A2A";
+    t.chip = "#2A2A2A";
+    t.strip_bg = "#2A2A2A";
     t.card = "#2A2A2A";
-    t.accent = "#4C8DFF";
+    t.accent = "#5B9BFF";
     t.accent_soft = "#274070";
-    t.accent_strong = "#5B9BFF";
+    t.accent_strong = "#2F6FED";
     t.text = "#F2F2F7";
     t.sub = "#9A9AA0";
-    t.sel_bg = "#4C8DFF";
+    t.sel_bg = "#274070";
     t.sel_text = "#FFFFFF";
     t.border = "#414141";
+    t.tip_bg = "#2A2A2A";
+    t.tip_border = "#555555";
+    t.tip_text = "#F2F2F7";
     return t;
 }
 struct ThemeCustom {
@@ -117,7 +123,7 @@ bool parse_theme_custom(const std::string& text, ThemeCustom& out);
 
 struct Settings {
     std::string theme = "auto";      // 候補の窓の色: auto (Windows に合わせる)・light・dark・custom (theme_custom)
-    ThemeCustom theme_custom;        // 自分で作った見た目 (既定は HarmonyOS 版と同じ)
+    ThemeCustom theme_custom;        // 自分で作った見た目 (既定は旧来の見た目と同じ)
     bool space_fullwidth = true;     // 何も打っていないときの空白を全角に (Shift で逆)
     int punct = 0;                   // 句読点: 0 = 、。 1 = ，． 2 = 、． 3 = ，。
     bool digits_fullwidth = false;   // 数字を全角で入れる

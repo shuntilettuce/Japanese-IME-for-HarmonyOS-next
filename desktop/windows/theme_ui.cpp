@@ -22,43 +22,11 @@ namespace win {
 
 namespace {
 
-COLORREF to_colorref(const std::string& s, COLORREF fallback) {
+COLORREF color_or(const std::string& s, const std::string& fallback) {
     int r = 0, g = 0, b = 0;
-    if (!theme_parse_color(s, r, g, b)) return fallback;
-    return RGB(r, g, b);
-}
-
-void fill_round_rect(HDC dc, const RECT& rc, int radius, COLORREF fill) {
-    const int w = rc.right - rc.left, h = rc.bottom - rc.top;
-    if (w <= 0 || h <= 0) return;
-    const int r = std::max(0, std::min(radius, std::min(w, h) / 2));
-    HBRUSH br = CreateSolidBrush(fill);
-    if (r <= 0) {
-        FillRect(dc, &rc, br);
-        DeleteObject(br);
-        return;
-    }
-    HGDIOBJ ob = SelectObject(dc, br);
-    HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
-    RoundRect(dc, rc.left, rc.top, rc.right, rc.bottom, 2 * r, 2 * r);
-    SelectObject(dc, op);
-    SelectObject(dc, ob);
-    DeleteObject(br);
-}
-
-void stroke_round_rect(HDC dc, const RECT& rc, int radius, COLORREF border, int width = 1) {
-    const int w = rc.right - rc.left, h = rc.bottom - rc.top;
-    if (w <= 0 || h <= 0) return;
-    const int r = std::max(0, std::min(radius, std::min(w, h) / 2));
-    RECT ir = {rc.left, rc.top, rc.right - 1, rc.bottom - 1};
-    HPEN pen = CreatePen(PS_SOLID, width, border);
-    HGDIOBJ op = SelectObject(dc, pen);
-    HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    const int irr = std::max(0, r - 1);
-    RoundRect(dc, ir.left, ir.top, ir.right, ir.bottom, 2 * irr, 2 * irr);
-    SelectObject(dc, ob);
-    SelectObject(dc, op);
-    DeleteObject(pen);
+    if (theme_parse_color(s, r, g, b)) return RGB(r, g, b);
+    if (theme_parse_color(fallback, r, g, b)) return RGB(r, g, b);
+    return 0;
 }
 
 // ---- DirectWrite (絵文字を含む字をカラーの絵文字で描く)
@@ -134,6 +102,19 @@ DWRITE_TEXT_ALIGNMENT dw_align(int a) {
     return a == 1 ? DWRITE_TEXT_ALIGNMENT_CENTER : a == 2 ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING;
 }
 
+HFONT make_font(const ThemeStyle& st, const std::wstring& face, int base_px96, int weight) {
+    const int scale = std::clamp(st.set.font_scale, 50, 200);
+    const int px = std::max(1, MulDiv(MulDiv(base_px96, scale, 100), st.dpi, 96));
+    return CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, face.c_str());
+}
+
+// 見本の窓の角: 実物の DWM の角 (ROUNDSMALL は 4px、ROUND は 8px) に合わせる
+int preview_corner(const ThemeStyle& st) {
+    const int r = std::clamp(st.set.radius, 0, 32);
+    if (r <= 0) return 0;
+    return MulDiv(r <= 8 ? 4 : 8, st.dpi, 96);
+}
+
 }  // namespace
 
 const wchar_t* theme_default_face() {
@@ -156,31 +137,35 @@ ThemeStyle theme_style(const ThemeSet& set, int dpi, bool dark) {
     st.set = set;
     st.dpi = std::max(48, dpi);
     st.dark = dark;
-    st.bg = to_colorref(set.bg, RGB(0xE3, 0xE4, 0xE6));
-    st.chip = to_colorref(set.chip, RGB(0xED, 0xEE, 0xF0));
-    st.strip_bg = to_colorref(set.strip_bg, RGB(0xDA, 0xDB, 0xDD));
-    st.card = to_colorref(set.card, RGB(0xF4, 0xF2, 0xF0));
-    st.accent = to_colorref(set.accent, RGB(0x2F, 0x6F, 0xED));
-    st.accent_soft = to_colorref(set.accent_soft, RGB(0xDC, 0xE7, 0xFD));
-    st.accent_strong = to_colorref(set.accent_strong, RGB(0x1E, 0x54, 0xC7));
-    st.text = to_colorref(set.text, RGB(0x1C, 0x1C, 0x1E));
-    st.sub = to_colorref(set.sub, RGB(0x7A, 0x7F, 0x87));
-    st.sel_bg = to_colorref(set.sel_bg, RGB(0x2F, 0x6F, 0xED));
-    st.sel_text = to_colorref(set.sel_text, RGB(255, 255, 255));
-    st.border = to_colorref(set.border, RGB(0xD7, 0xD8, 0xDB));
-    st.radius = MulDiv(std::clamp(set.radius, 0, 32), st.dpi, 96);
-    const int cr = set.radius <= 0 ? 0 : std::max(1, int(std::lround(set.radius * 8.0 / 14.0)));
-    st.chip_radius = MulDiv(cr, st.dpi, 96);
+    const ThemeSet& def = default_theme_set(dark);
+    st.bg = color_or(set.bg, def.bg);
+    st.chip = color_or(set.chip, def.chip);
+    st.strip_bg = color_or(set.strip_bg, def.strip_bg);
+    st.card = color_or(set.card, def.card);
+    st.accent = color_or(set.accent, def.accent);
+    st.accent_soft = color_or(set.accent_soft, def.accent_soft);
+    st.accent_strong = color_or(set.accent_strong, def.accent_strong);
+    st.text = color_or(set.text, def.text);
+    st.sub = color_or(set.sub, def.sub);
+    st.sel_bg = color_or(set.sel_bg, def.sel_bg);
+    st.sel_text = color_or(set.sel_text, def.sel_text);
+    st.border = color_or(set.border, def.border);
+    st.tip_bg = color_or(set.tip_bg, def.tip_bg);
+    st.tip_border = color_or(set.tip_border, def.tip_border);
+    st.tip_text = color_or(set.tip_text, def.tip_text);
+    const int r = std::clamp(set.radius, 0, 32);
+    st.radius = MulDiv(r, st.dpi, 96);
+    st.chip_radius = st.radius;
+    const int br96 = int(std::lround(r * 10.0 / 8.0));
+    st.button_radius = MulDiv(br96, st.dpi, 96);
     st.spacing = MulDiv(std::clamp(set.row_spacing, 0, 24), st.dpi, 96);
     st.alpha = BYTE(std::clamp(set.opacity, 20, 100) * 255 / 100);
     if (!set.font.empty()) {
         const u16 w = from_utf8(set.font);
         st.face.assign(w.begin(), w.end());
     }
-    if (st.face.empty()) {
-        const wchar_t* def = theme_default_face();
-        if (set.font.empty() || st.face.empty()) st.face = def;
-    }
+    st.tip_face = st.face.empty() ? std::wstring(L"Yu Gothic UI") : st.face;
+    if (st.face.empty()) st.face = theme_default_face();
     return st;
 }
 
@@ -190,18 +175,18 @@ ThemeStyle resolved_theme_style(const std::string& theme, const ThemeCustom& cus
 }
 
 HFONT theme_font(const ThemeStyle& st, int base_px96, int weight) {
-    const int scale = std::clamp(st.set.font_scale, 50, 200);
-    const int px = std::max(1, MulDiv(MulDiv(base_px96, scale, 100), st.dpi, 96));
-    return CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, st.face.c_str());
+    return make_font(st, st.face, base_px96, weight);
 }
 
-void apply_theme_window(HWND hwnd, const ThemeStyle& st) {
+void apply_theme_window(HWND hwnd, const ThemeStyle& st, bool corners) {
     if (!hwnd) return;
-    const DWORD pref = st.radius >= std::max(4, MulDiv(4, st.dpi, 96)) ? 2 : 1;   // DWMWCP_ROUND / DWMWCP_DONOTROUND
-    DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &pref, sizeof pref);
+    if (corners) {
+        const int r = std::clamp(st.set.radius, 0, 32);
+        const DWORD pref = r <= 0 ? 1 : r <= 8 ? 3 : 2;   // DWMWCP_DONOTROUND / ROUNDSMALL / ROUND
+        DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &pref, sizeof pref);
+    }
     // 角は DWM に丸めさせる。窓の領域 (SetWindowRgn) と常に重ねる窓 (WS_EX_LAYERED) は、
     // CS_DROPSHADOW の影が消えずに画面に残る原因になるので、透かすときだけ重ねる窓にする
-    SetWindowRgn(hwnd, nullptr, TRUE);
     const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     const bool want = st.alpha < 255;
     if (want != bool(ex & WS_EX_LAYERED)) {
@@ -211,11 +196,13 @@ void apply_theme_window(HWND hwnd, const ThemeStyle& st) {
     if (want) SetLayeredWindowAttributes(hwnd, 0, st.alpha, LWA_ALPHA);
 }
 
-void paint_rounded_panel(HDC dc, const RECT& rc, const ThemeStyle& st, COLORREF bg) {
-    const int w = rc.right - rc.left, h = rc.bottom - rc.top;
-    if (w <= 0 || h <= 0) return;
-    fill_round_rect(dc, rc, st.radius, bg);
-    stroke_round_rect(dc, rc, st.radius, st.border);
+void paint_window_panel(HDC dc, const RECT& rc, const ThemeStyle& st, COLORREF bg) {
+    HBRUSH b = CreateSolidBrush(bg);
+    FillRect(dc, &rc, b);
+    DeleteObject(b);
+    HBRUSH border = CreateSolidBrush(st.border);
+    FrameRect(dc, &rc, border);
+    DeleteObject(border);
 }
 
 bool theme_has_emoji(const wchar_t* s, int n) {
@@ -268,42 +255,51 @@ bool theme_dw_draw_alpha(HDC dc, const wchar_t* s, int n, RECT r, COLORREF c, HF
 
 void paint_candidate_row(HDC dc, const ThemeRowPaint& p, const ThemeStyle& st, HFONT font, HFONT small_font) {
     const int d = st.dpi;
+    if (!p.selected && st.chip != st.bg) {
+        HBRUSH cb = CreateSolidBrush(st.chip);
+        FillRect(dc, &p.chip, cb);
+        DeleteObject(cb);
+    }
     if (p.selected) {
-        // 選んだ行: 地より少し明るい灰色を横いっぱいに敷き、左端に accent の細い棒
-        fill_round_rect(dc, p.chip, 0, st.chip);
-        const int bw = std::max(2, MulDiv(3, d, 96));
-        RECT bar = {p.chip.left, p.chip.top, p.chip.left + bw, p.chip.bottom};
-        fill_round_rect(dc, bar, 0, st.accent);
+        HBRUSH sb = CreateSolidBrush(st.sel_bg);
+        HGDIOBJ ob = SelectObject(dc, sb);
+        HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
+        const int r = st.chip_radius;
+        RoundRect(dc, p.chip.left, p.chip.top + 1, p.chip.right, p.chip.bottom - 1, r, r);
+        SelectObject(dc, op);
+        SelectObject(dc, ob);
+        DeleteObject(sb);
     }
     HGDIOBJ oldf = SelectObject(dc, font);
-    SetBkMode(dc, TRANSPARENT);
-    const std::wstring num = std::to_wstring(p.number);
-    SetTextColor(dc, st.sub);
+    wchar_t num[4] = {};
+    const int num_len = swprintf(num, 4, L"%d", p.number);
     RECT nr = p.num;
-    DrawTextW(dc, num.c_str(), int(num.size()), &nr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+    SetTextColor(dc, p.selected ? st.accent : st.sub);
+    DrawTextW(dc, num, num_len, &nr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
     RECT tr = p.text;
     if (p.inferred) {
         const int dd = MulDiv(6, d, 96);
         const int cx = tr.left + MulDiv(4, d, 96);
-        const int cy = (tr.top + tr.bottom) / 2;
+        const int cy = p.chip.top + (p.chip.bottom - p.chip.top) / 2;
         HBRUSH db = CreateSolidBrush(st.accent);
-        HGDIOBJ ob = SelectObject(dc, db);
-        HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
+        HGDIOBJ ob2 = SelectObject(dc, db);
+        HGDIOBJ op2 = SelectObject(dc, GetStockObject(NULL_PEN));
         Ellipse(dc, cx, cy - dd / 2, cx + dd, cy + dd / 2);
-        SelectObject(dc, op);
-        SelectObject(dc, ob);
+        SelectObject(dc, ob2);
+        SelectObject(dc, op2);
         DeleteObject(db);
         tr.left += MulDiv(11, d, 96);
     }
     if (p.text_ptr && p.text_len > 0) {
-        SetTextColor(dc, st.text);
+        SetTextColor(dc, p.selected ? st.sel_text : st.text);
         theme_draw_text(dc, p.text_ptr, p.text_len, tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
     }
     if (small_font && p.note_ptr && p.note_len > 0) {
         SelectObject(dc, small_font);
-        SetTextColor(dc, st.sub);
+        SetTextColor(dc, p.selected ? st.sel_text : st.sub);
         RECT nrc = tr;
         DrawTextW(dc, p.note_ptr, p.note_len, &nrc, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+        SelectObject(dc, font);
     }
     SelectObject(dc, oldf);
 }
@@ -328,10 +324,11 @@ CandidateMetrics theme_candidate_metrics(HDC dc, const ThemeStyle& st, HFONT fon
 
 void paint_candidate_rows(HDC dc, const RECT& rc, const CandidateRowsPaint& p, const ThemeStyle& st, HFONT font, HFONT small_font) {
     const CandidateMetrics m = theme_candidate_metrics(dc, st, font, small_font);
+    const int inset = MulDiv(3, st.dpi, 96);
     for (int i = 0; i < p.count && p.rows; i++) {
         const int top = rc.top + m.pad / 2 + i * m.row_h;
         ThemeRowPaint rp;
-        rp.chip = {rc.left, top, rc.right, top + m.row_h};
+        rp.chip = {rc.left + inset, top, rc.right - inset, top + m.row_h};
         rp.num = {rc.left + m.pad, top, rc.left + m.pad + m.num_w, top + m.row_h};
         rp.text = {rc.left + m.pad + m.num_w, top, rc.right - m.pad, top + m.row_h};
         rp.text_ptr = p.rows[i].text;
@@ -376,18 +373,25 @@ void paint_notice(HDC dc, const NoticePaint& p, const ThemeStyle& st, HFONT font
         DrawTextW(dc, p.body1, p.body1_len, &br, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
     }
     SelectObject(dc, small_font);
-    auto button = [&](const RECT& r, const wchar_t* label, COLORREF fill, COLORREF border, COLORREF ink) {
+    auto button = [&](const RECT& r, const wchar_t* label, bool primary, bool outline) {
         if (!label) return;
-        const int rad = (r.bottom - r.top) / 2;
-        fill_round_rect(dc, r, rad, fill);
-        if (border != fill) stroke_round_rect(dc, r, rad, border);
-        SetTextColor(dc, ink);
+        HBRUSH br = CreateSolidBrush(primary ? st.accent : st.card);
+        HPEN pen = CreatePen(PS_SOLID, 1, primary ? st.accent : outline ? st.accent : st.border);
+        HGDIOBJ ob = SelectObject(dc, br);
+        HGDIOBJ op = SelectObject(dc, pen);
+        const int rad = st.button_radius;
+        RoundRect(dc, r.left, r.top, r.right, r.bottom, rad, rad);
+        SelectObject(dc, ob);
+        SelectObject(dc, op);
+        DeleteObject(br);
+        DeleteObject(pen);
+        SetTextColor(dc, primary ? st.sel_text : outline ? st.accent : st.text);
         RECT tr = r;
         DrawTextW(dc, label, -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
     };
-    button(p.cancel_btn, p.cancel_text, st.card, st.border, st.text);
-    button(p.add_btn, p.add_text, st.accent, st.accent, st.sel_text);
-    button(p.edit_btn, p.edit_text, st.card, st.accent, st.accent);
+    button(p.cancel_btn, p.cancel_text, false, false);
+    button(p.add_btn, p.add_text, true, false);
+    button(p.edit_btn, p.edit_text, false, true);
     SelectObject(dc, oldf);
 }
 
@@ -410,7 +414,7 @@ void paint_strip_text(HDC dc, const RECT& rc, const StripPaint& p, const ThemeSt
     for (int i = 0; i < p.text_len;) {
         const bool m = p.mark && size_t(i) < p.mark->size() && (*p.mark)[size_t(i)];
         int j = i + 1;
-        if (!p.heat) while (j < p.text_len && (p.mark && size_t(j) < p.mark->size() && (*p.mark)[size_t(j)]) == m) j++;
+        if (!p.heat || p.heat->empty()) while (j < p.text_len && (p.mark && size_t(j) < p.mark->size() && (*p.mark)[size_t(j)]) == m) j++;
         SetTextColor(dc, m ? RGB(220, 40, 40) : (p.fixed && !any) ? RGB(230, 90, 30) : heat_color(size_t(i), st.sub));
         TextOutW(dc, x, y, p.text + i, j - i);
         SIZE sz = {};
@@ -421,22 +425,28 @@ void paint_strip_text(HDC dc, const RECT& rc, const StripPaint& p, const ThemeSt
     SelectObject(dc, old);
 }
 
-void paint_key_strip(HDC dc, const RECT& rc, const StripPaint& p, const ThemeStyle& st) {
-    paint_rounded_panel(dc, rc, st, st.strip_bg);
-    HFONT f = theme_font(st, 12, FW_NORMAL);
-    paint_strip_text(dc, rc, p, st, f);
-    DeleteObject(f);
+void paint_key_strip(HDC dc, const RECT& rc, const StripPaint& p, const ThemeStyle& st, HFONT font) {
+    paint_window_panel(dc, rc, st, st.strip_bg);
+    paint_strip_text(dc, rc, p, st, font);
 }
 
 void paint_mode_tip_content(HDC dc, const RECT& rc, bool open, const ThemeStyle& st) {
-    paint_rounded_panel(dc, rc, st, st.bg);
-    HFONT f = theme_font(st, 20, FW_SEMIBOLD);
-    HGDIOBJ old = SelectObject(dc, f);
+    HBRUSH br = CreateSolidBrush(st.tip_bg);
+    HPEN pen = CreatePen(PS_SOLID, 1, st.tip_border);
+    HGDIOBJ ob = SelectObject(dc, br), op = SelectObject(dc, pen);
+    const int arc = std::clamp(st.set.radius, 0, 32) == 8 ? 10 : st.button_radius;
+    RoundRect(dc, rc.left, rc.top, rc.right, rc.bottom, arc, arc);
+    SelectObject(dc, ob);
+    SelectObject(dc, op);
+    DeleteObject(br);
+    DeleteObject(pen);
+    HFONT f = make_font(st, st.tip_face, 20, FW_SEMIBOLD);
+    HGDIOBJ of = SelectObject(dc, f);
     SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, st.text);
+    SetTextColor(dc, st.tip_text);
     RECT tr = rc;
-    DrawTextW(dc, open ? L"あ" : L"A", -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    SelectObject(dc, old);
+    DrawTextW(dc, open ? L"あ" : L"A", -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(dc, of);
     DeleteObject(f);
 }
 
@@ -508,72 +518,86 @@ void paint_theme_preview(HDC dc, const RECT& rc, const ThemeSet& set, bool dark,
     const int x0 = rc.left + (rw - D(420)) / 2;
     const int y0 = rc.top + (rh - total_h) / 2;
 
-    // 読みの帯とモードの表示
+    // 読みの帯とモードの表示 (実物と同じ描き方)
     RECT strip_rc = {x0 + D(24), y0 + (top_h - strip_h) / 2, x0 + D(24) + strip_w, y0 + (top_h - strip_h) / 2 + strip_h};
-    paint_rounded_panel(dc, strip_rc, st, st.strip_bg);
     const wchar_t* strip_text = T(351);
     StripPaint sp;
     sp.text = strip_text;
     sp.text_len = int(wcslen(strip_text));
-    sp.fixed = false;
-    paint_strip_text(dc, strip_rc, sp, st, f12);
+    paint_key_strip(dc, strip_rc, sp, st, f12);
     RECT tip_rc = {x0 + D(420) - D(24) - tip_sz, y0, x0 + D(420) - D(24), y0 + tip_sz};
     paint_mode_tip_content(dc, tip_rc, true, st);
 
     // 候補の窓 (5 つ、1 つ目を選んだ)。実物の候補の窓と同じ描き方 (paint_candidate_rows / paint_candidate_foot)
     RECT cand_rc = {x0 + D(24), y0 + top_h + gap, x0 + D(24) + cand_w, y0 + top_h + gap + cand_h};
-    paint_rounded_panel(dc, cand_rc, st, st.bg);
-    const wchar_t* row_texts[CAND_ROWS] = {T(349), T(350), T(351), T(352), T(353)};
-    const wchar_t* row_notes[CAND_ROWS] = {L"", T(3), L"", L"", L""};
-    CandidateRowsPaint::Row rows_p[CAND_ROWS];
-    for (int i = 0; i < CAND_ROWS; i++) {
-        rows_p[i].text = row_texts[i];
-        rows_p[i].text_len = int(wcslen(row_texts[i]));
-        rows_p[i].note = row_notes[i];
-        rows_p[i].note_len = int(wcslen(row_notes[i]));
+    {
+        const int saved = SaveDC(dc);
+        const int rad = preview_corner(st);
+        if (rad > 0) {
+            if (HRGN clip = CreateRoundRectRgn(cand_rc.left, cand_rc.top, cand_rc.right, cand_rc.bottom, 2 * rad, 2 * rad)) {
+                SelectClipRgn(dc, clip);
+                DeleteObject(clip);
+            }
+        }
+        paint_window_panel(dc, cand_rc, st, st.bg);
+        const wchar_t* row_texts[CAND_ROWS] = {T(349), T(350), T(351), T(352), T(353)};
+        const wchar_t* row_notes[CAND_ROWS] = {L"", T(3), L"", L"", L""};
+        CandidateRowsPaint::Row rows_p[CAND_ROWS];
+        for (int i = 0; i < CAND_ROWS; i++) {
+            rows_p[i].text = row_texts[i];
+            rows_p[i].text_len = int(wcslen(row_texts[i]));
+            rows_p[i].note = row_notes[i];
+            rows_p[i].note_len = int(wcslen(row_notes[i]));
+        }
+        CandidateRowsPaint cp;
+        cp.rows = rows_p;
+        cp.count = CAND_ROWS;
+        cp.first_number = 1;
+        cp.selected = 0;
+        paint_candidate_rows(dc, cand_rc, cp, st, f16, f12);
+        RECT fr = {cand_rc.left + pad, cand_rc.bottom - footer_h, cand_rc.right - pad, cand_rc.bottom - D(3)};
+        const std::wstring foot = L"1 / " + std::to_wstring(CAND_ROWS);
+        paint_candidate_foot(dc, fr, foot.c_str(), int(foot.size()), st, f12);
+        RestoreDC(dc, saved);
     }
-    CandidateRowsPaint cp;
-    cp.rows = rows_p;
-    cp.count = CAND_ROWS;
-    cp.first_number = 1;
-    cp.selected = 0;
-    const int saved = SaveDC(dc);
-    if (HRGN clip = CreateRoundRectRgn(cand_rc.left, cand_rc.top, cand_rc.right + 1, cand_rc.bottom + 1, 2 * st.radius, 2 * st.radius)) {
-        SelectClipRgn(dc, clip);   // 実物の窓は窓の領域で角が切られるので、選んだ行の地も同じ形に切る
-        DeleteObject(clip);
-    }
-    paint_candidate_rows(dc, cand_rc, cp, st, f16, f12);
-    RECT fr = {cand_rc.left + pad, cand_rc.bottom - footer_h, cand_rc.right - pad, cand_rc.bottom - D(3)};
-    const std::wstring foot = L"1 / " + std::to_wstring(CAND_ROWS);
-    paint_candidate_foot(dc, fr, foot.c_str(), int(foot.size()), st, f12);
-    RestoreDC(dc, saved);
 
-    // 新語追加の知らせ
+    // 新語追加の知らせ (実物と同じ描き方)
     RECT notice_rc = {x0 + D(24), cand_rc.bottom + gap, x0 + D(24) + cand_w, cand_rc.bottom + gap + notice_h};
-    paint_rounded_panel(dc, notice_rc, st, st.bg);
-    NoticePaint np;
-    np.title_text = T(315);
-    np.cancel_text = T(317);
-    np.add_text = T(318);
-    np.edit_text = T(319);
-    np.body1 = body1.c_str();
-    np.body1_len = int(body1.size());
-    if (!body2.empty()) {
-        np.body2 = body2.c_str();
-        np.body2_len = int(body2.size());
+    {
+        const int saved = SaveDC(dc);
+        const int rad = preview_corner(st);
+        if (rad > 0) {
+            if (HRGN clip = CreateRoundRectRgn(notice_rc.left, notice_rc.top, notice_rc.right, notice_rc.bottom, 2 * rad, 2 * rad)) {
+                SelectClipRgn(dc, clip);
+                DeleteObject(clip);
+            }
+        }
+        paint_window_panel(dc, notice_rc, st, st.bg);
+        NoticePaint np;
+        np.title_text = T(315);
+        np.cancel_text = T(317);
+        np.add_text = T(318);
+        np.edit_text = T(319);
+        np.body1 = body1.c_str();
+        np.body1_len = int(body1.size());
+        if (!body2.empty()) {
+            np.body2 = body2.c_str();
+            np.body2_len = int(body2.size());
+        }
+        int y = notice_rc.top + pad;
+        np.title = {notice_rc.left + pad, y, notice_rc.right - pad, y + n_title_h};
+        y += n_title_h + n_gap;
+        np.body = {notice_rc.left + pad, y, notice_rc.right - pad, y + n_body_h * body_lines};
+        y += n_body_h * body_lines + n_gap;
+        int bx = std::max(notice_rc.left + pad, notice_rc.right - pad - btn_total);
+        np.cancel_btn = {bx, y, bx + btn_w[0], y + n_btn_h};
+        bx += btn_w[0] + n_gap;
+        np.add_btn = {bx, y, bx + btn_w[1], y + n_btn_h};
+        bx += btn_w[1] + n_gap;
+        np.edit_btn = {bx, y, bx + btn_w[2], y + n_btn_h};
+        paint_notice(dc, np, st, f16, f12);
+        RestoreDC(dc, saved);
     }
-    int y = notice_rc.top + pad;
-    np.title = {notice_rc.left + pad, y, notice_rc.right - pad, y + n_title_h};
-    y += n_title_h + n_gap;
-    np.body = {notice_rc.left + pad, y, notice_rc.right - pad, y + n_body_h * body_lines};
-    y += n_body_h * body_lines + n_gap;
-    int bx = std::max(notice_rc.left + pad, notice_rc.right - pad - btn_total);
-    np.cancel_btn = {bx, y, bx + btn_w[0], y + n_btn_h};
-    bx += btn_w[0] + n_gap;
-    np.add_btn = {bx, y, bx + btn_w[1], y + n_btn_h};
-    bx += btn_w[1] + n_gap;
-    np.edit_btn = {bx, y, bx + btn_w[2], y + n_btn_h};
-    paint_notice(dc, np, st, f16, f12);
 
     SelectObject(dc, oldf);
     DeleteObject(f16);

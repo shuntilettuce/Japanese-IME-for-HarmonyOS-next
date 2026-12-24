@@ -77,6 +77,9 @@ void read_theme_set(const json::Value* v, ThemeSet& t) {
     read_theme_color(v->get("sel_bg"), t.sel_bg);
     read_theme_color(v->get("sel_text"), t.sel_text);
     read_theme_color(v->get("border"), t.border);
+    read_theme_color(v->get("tip_bg"), t.tip_bg);
+    read_theme_color(v->get("tip_border"), t.tip_border);
+    read_theme_color(v->get("tip_text"), t.tip_text);
     if (const json::Value* x = v->get("font"); x && x->type == json::Value::String) {
         std::string f = x->str;
         while (!f.empty() && (f.back() == ' ' || f.back() == '\t' || f.back() == '\r' || f.back() == '\n')) f.pop_back();
@@ -114,6 +117,9 @@ std::string theme_set_json(const ThemeSet& t, const std::string& pad) {
     o += line("sel_bg", json::quote(t.sel_bg));
     o += line("sel_text", json::quote(t.sel_text));
     o += line("border", json::quote(t.border));
+    o += line("tip_bg", json::quote(t.tip_bg));
+    o += line("tip_border", json::quote(t.tip_border));
+    o += line("tip_text", json::quote(t.tip_text));
     o += line("font", json::quote(t.font));
     o += line("radius", std::to_string(t.radius));
     o += line("font_scale", std::to_string(t.font_scale));

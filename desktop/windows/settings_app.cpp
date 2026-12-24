@@ -1894,7 +1894,19 @@ void te_choose_color(HWND h, int idx) {
     cc.lpCustColors = custom;
     cc.Flags = CC_FULLOPEN | CC_RGBINIT | CC_ANYCOLOR;
     if (!ChooseColorW(&cc)) return;
-    field = theme_color_hex(GetRValue(cc.rgbResult), GetGValue(cc.rgbResult), GetBValue(cc.rgbResult));
+    const std::string before = field;
+    const std::string next = theme_color_hex(GetRValue(cc.rgbResult), GetGValue(cc.rgbResult), GetBValue(cc.rgbResult));
+    field = next;
+    if (next != before) {   // あ/A の表示と副ボタンの地は、窓の地・枠・字と同じに追従させる
+        if (&field == &ts.bg) {
+            ts.tip_bg = next;
+            ts.card = next;
+        } else if (&field == &ts.border) {
+            ts.tip_border = next;
+        } else if (&field == &ts.text) {
+            ts.tip_text = next;
+        }
+    }
     SetDlgItemTextW(h, TE_COLOR0 + idx, W8(field).c_str());
     if (HWND c = GetDlgItem(h, TE_COLOR0 + idx)) InvalidateRect(c, nullptr, TRUE);
     if (g_te_preview) InvalidateRect(g_te_preview, nullptr, FALSE);

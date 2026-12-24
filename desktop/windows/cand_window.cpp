@@ -78,7 +78,7 @@ LRESULT CALLBACK CandWindow::proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                     RECT rc = {};
                     GetWindowRect(h, &rc);
                     SetWindowPos(h, HWND_TOPMOST, rc.left, rc.top, self->width_, self->height_, SWP_NOACTIVATE | SWP_NOZORDER);
-                    apply_theme_window(h, resolved_theme_style(self->theme, self->custom_theme, apps_dark(), self->dpi_ ? int(self->dpi_) : 96));
+                    apply_theme_window(h, resolved_theme_style(self->theme, self->custom_theme, apps_dark(), self->dpi_ ? int(self->dpi_) : 96), true);
                     InvalidateRect(h, nullptr, FALSE);
                 }
                 if (self->on_notice_timeout) self->on_notice_timeout();
@@ -158,7 +158,7 @@ void CandWindow::show(const std::vector<u16>& cands, int sel, const RECT& anchor
         if (thwnd_) DestroyWindow(thwnd_);
         thwnd_ = nullptr;
         owner_ = owner;
-        hwnd_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED, CLASS_NAME, L"", WS_POPUP, 0, 0, 1, 1,
+        hwnd_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, CLASS_NAME, L"", WS_POPUP, 0, 0, 1, 1,
                                 owner, nullptr, g_inst, nullptr);
         if (!hwnd_) return;
         SetWindowLongPtrW(hwnd_, GWLP_USERDATA, LONG_PTR(this));
@@ -167,6 +167,7 @@ void CandWindow::show(const std::vector<u16>& cands, int sel, const RECT& anchor
     UINT dpi = owner ? GetDpiForWindow(owner) : 96;
     if (!dpi) dpi = GetDpiForSystem();
     const ThemeStyle st = resolved_theme_style(theme, custom_theme, apps_dark(), int(dpi));
+    apply_theme_window(hwnd_, st, true);
     if (dpi != dpi_ || st.face != face_ || st.set.font_scale != font_scale_) {
         if (font_) DeleteObject(font_);
         if (small_) DeleteObject(small_);
@@ -213,7 +214,6 @@ void CandWindow::show(const std::vector<u16>& cands, int sel, const RECT& anchor
         if (now < notice_until_) SetTimer(hwnd_, TIMER_NOTICE, UINT(notice_until_ - now), nullptr);
     }
     SetWindowPos(hwnd_, HWND_TOPMOST, x, y, width_, height_, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    apply_theme_window(hwnd_, st);
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -695,7 +695,7 @@ void CandWindow::paint_tree(Gdiplus::Graphics& g, HDC dc) {
     auto col = [&](COLORREF r, int a = 255) { return Gdiplus::Color(BYTE(a), GetRValue(r), GetGValue(r), GetBValue(r)); };
     auto rounded = [&](Gdiplus::GraphicsPath& path, const RECT& rc) {
         const float x = float(rc.left), y = float(rc.top), w = float(rc.right - rc.left), h = float(rc.bottom - rc.top);
-        const float r = std::min(float(stl.chip_radius), std::min(w, h) / 2.f);
+        const float r = std::min(float(stl.set.radius) * float(dpi_) / 96.f, std::min(w, h) / 2.f);
         if (r <= 0.5f) { path.AddRectangle(Gdiplus::RectF(x, y, w, h)); return; }
         path.AddArc(x, y, r, r, 180, 90);
         path.AddArc(x + w - r, y, r, r, 270, 90);
@@ -703,7 +703,7 @@ void CandWindow::paint_tree(Gdiplus::Graphics& g, HDC dc) {
         path.AddArc(x, y + h - r, r, r, 90, 90);
         path.CloseFigure();
     };
-    const Gdiplus::Color outline = stl.dark ? Gdiplus::Color(255, 255, 255, 255) : Gdiplus::Color(255, GetRValue(stl.accent_strong), GetGValue(stl.accent_strong), GetBValue(stl.accent_strong));
+    const Gdiplus::Color outline = stl.dark ? Gdiplus::Color(255, 255, 255, 255) : Gdiplus::Color(255, 11, 42, 107);
     Gdiplus::Font fbig(dc, tfont_), falt(dc, talt_), ftiny(dc, tsmall_);
     Gdiplus::FontFamily fam;
     fbig.GetFamily(&fam);
@@ -766,7 +766,7 @@ void CandWindow::paint_tree(Gdiplus::Graphics& g, HDC dc) {
             for (auto& q : t.pts) pts.push_back({q.first, q.second});
             g.DrawLines(&pen, pts.data(), INT(pts.size()));
             if (!t.gray) {
-                Gdiplus::SolidBrush ring(col(blend(bg, stl.accent, 0.85f))), hole(col(bg));
+                Gdiplus::SolidBrush ring(col(blend(bg, stl.accent_strong, 0.85f))), hole(col(bg));
                 const float ro = d(4.f), ri = d(1.8f);
                 g.FillEllipse(&ring, t.pts.front().first - ro, t.pts.front().second - ro, 2 * ro, 2 * ro);
                 g.FillEllipse(&hole, t.pts.front().first - ri, t.pts.front().second - ri, 2 * ri, 2 * ri);
@@ -774,7 +774,7 @@ void CandWindow::paint_tree(Gdiplus::Graphics& g, HDC dc) {
         }
     for (size_t i = 0; i < tdots_.size(); i++) {
         const float r = d(2.8f);
-        Gdiplus::SolidBrush b(col(blend(bg, stl.accent, 0.9f)));
+        Gdiplus::SolidBrush b(col(blend(bg, stl.accent_strong, 0.9f)));
         g.FillEllipse(&b, tdots_[i].first - r, tdots_[i].second - r, 2 * r, 2 * r);
     }
     // 選んでいる文節の候補: ほかの札の別の候補と同じ小さな札 (選んでいる候補に枠、別の区切りの文は点線の枠)
@@ -787,7 +787,7 @@ void CandWindow::paint_tree(Gdiplus::Graphics& g, HDC dc) {
         Gdiplus::SolidBrush b(col(fill));
         g.FillPath(&b, &path);
         if (t.ghost) {
-            Gdiplus::Pen pen(col(blend(bg, stl.accent, 0.7f)), d(1.f));
+            Gdiplus::Pen pen(col(blend(bg, stl.accent_strong, 0.7f)), d(1.f));
             pen.SetDashStyle(Gdiplus::DashStyleDash);
             g.DrawPath(&pen, &path);
         }
@@ -802,7 +802,7 @@ void CandWindow::paint_tree(Gdiplus::Graphics& g, HDC dc) {
         g.DrawLine(&pen, float(colx_ + d(4)), float(y), float(colx_ + colw_ - d(4)), float(y));
     }
     for (auto& t : tchips_) {
-        const COLORREF fill = t.s < 0 ? blend(bg, stl.accent, 0.7f) : t.ghost ? mix(bg, strength_color(t.s), 0.8f) : strength_color(t.s);
+        const COLORREF fill = t.s < 0 ? blend(bg, stl.accent_strong, 0.7f) : t.ghost ? mix(bg, strength_color(t.s), 0.8f) : strength_color(t.s);
         const COLORREF fg = ink_on(fill);
         Gdiplus::GraphicsPath path;
         rounded(path, t.r);
@@ -902,7 +902,7 @@ void CandWindow::paint(HDC wdc) {
     HDC dc = CreateCompatibleDC(wdc);
     HBITMAP bmp = CreateCompatibleBitmap(wdc, width_, height_);
     HGDIOBJ oldb = SelectObject(dc, bmp);
-    paint_rounded_panel(dc, rc, stl, stl.bg);
+    paint_window_panel(dc, rc, stl, stl.bg);
     SetBkMode(dc, TRANSPARENT);
 
     if (cands_.empty() && sugg_.empty()) {   // 候補が無いときは新語追加の確認だけの窓
@@ -923,6 +923,7 @@ void CandWindow::paint(HDC wdc) {
 
     int start = page_ * Composer::PAGE;
     int end = std::min(int(cands_.size()), start + Composer::PAGE);
+    HGDIOBJ oldf = SelectObject(dc, font_);
     std::vector<CandidateRowsPaint::Row> rows;
     rows.reserve(size_t(std::max(0, end - start)));
     for (int i = start; i < end; i++) {
@@ -955,32 +956,34 @@ void CandWindow::paint(HDC wdc) {
         DrawTextW(dc, label.c_str(), int(label.size()), &lr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
         HPEN pen = CreatePen(PS_SOLID, 1, stl.accent);
         HGDIOBJ op = SelectObject(dc, pen);
-        const int r = stl.chip_radius, m = MulDiv(3, int(dpi_), 96);
+        HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        const int r = stl.button_radius, m = MulDiv(3, int(dpi_), 96);
         SIZE fz;
-        GetTextExtentPoint32W(dc, foot.c_str(), int(foot.size()), &fz);
+        const std::wstring ft = foot_text(int(cands_.size()));
+        GetTextExtentPoint32W(dc, ft.c_str(), int(ft.size()), &fz);
         const int limit = width_ - pad_ - fz.cx - MulDiv(8, int(dpi_), 96);
         for (size_t i = 0; i < sugg_.size() && i < sugg_x_.size(); i++) {
             const auto& xs = sugg_x_[i];
             if (xs.second > limit) break;   // 右の文字に重なる札は出さない
-            const bool selected = int(i) == sugg_sel_;
-            HBRUSH sb = CreateSolidBrush(stl.sel_bg);
-            HGDIOBJ ob = selected ? SelectObject(dc, sb) : SelectObject(dc, GetStockObject(NULL_BRUSH));
-            RoundRect(dc, xs.first, fy + m, xs.second, height_ - m, r, r);
-            SelectObject(dc, ob);
-            if (selected) {
+            if (int(i) == sugg_sel_) {
+                HBRUSH sb = CreateSolidBrush(stl.sel_bg);
+                HGDIOBJ obb = SelectObject(dc, sb);
+                RoundRect(dc, xs.first, fy + m, xs.second, height_ - m, r, r);
+                SelectObject(dc, obb);
                 DeleteObject(sb);
-                SetTextColor(dc, stl.sel_text);
             } else {
-                SetTextColor(dc, stl.accent);
+                RoundRect(dc, xs.first, fy + m, xs.second, height_ - m, r, r);
             }
             RECT tr2 = {xs.first, fy, xs.second, height_};
             theme_draw_text(dc, W(sugg_[i]), int(sugg_[i].size()), tr2, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
         }
+        SelectObject(dc, ob);
         SelectObject(dc, op);
         DeleteObject(pen);
     }
     RECT fr = {pad_, fy, width_ - pad_, height_ - MulDiv(3, int(dpi_), 96)};
     paint_candidate_foot(dc, fr, foot.c_str(), int(foot.size()), stl, small_);
+    SelectObject(dc, oldf);
     SetViewportOrgEx(dc, org.x, org.y, nullptr);
     width_ = full_w;
     height_ = full_h;
@@ -1043,7 +1046,7 @@ void KeyStrip::show(const u16& typed, bool fixed, const std::vector<bool>& mark,
             wc.lpszClassName = STRIP_CLASS_NAME;
             reg = RegisterClassExW(&wc) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
         }
-        hwnd_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED, STRIP_CLASS_NAME, L"", WS_POPUP,
+        hwnd_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, STRIP_CLASS_NAME, L"", WS_POPUP,
                                 0, 0, 1, 1, nullptr, nullptr, g_inst, nullptr);
         if (!hwnd_) return;
         SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
@@ -1075,8 +1078,8 @@ void KeyStrip::show(const u16& typed, bool fixed, const std::vector<bool>& mark,
     w_ = sz.cx + px * 2;
     h_ = tm.tmHeight + py * 2;
     const int x = anchor.left - px, y = anchor.top - h_ - MulDiv(1, int(dpi_), 96);
+    apply_theme_window(hwnd_, stl, false);
     SetWindowPos(hwnd_, HWND_TOPMOST, x, y, w_, h_, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    apply_theme_window(hwnd_, resolved_theme_style(theme, custom_theme, apps_dark(), int(dpi_)));
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -1094,7 +1097,6 @@ void KeyStrip::move_y(int y) {
 void KeyStrip::paint(HDC dc) {
     const ThemeStyle stl = resolved_theme_style(theme, custom_theme, apps_dark(), dpi_ ? int(dpi_) : 96);
     RECT r = {0, 0, w_, h_};
-    paint_rounded_panel(dc, r, stl, stl.strip_bg);
     const std::wstring txt(W(text_), text_.size());
     StripPaint sp;
     sp.text = txt.c_str();
@@ -1102,7 +1104,7 @@ void KeyStrip::paint(HDC dc) {
     sp.fixed = fixed_;
     sp.mark = &mark_;
     sp.heat = &heat_;
-    paint_strip_text(dc, r, sp, stl, font_);
+    paint_key_strip(dc, r, sp, stl, font_);
 }
 
 }  // namespace win
