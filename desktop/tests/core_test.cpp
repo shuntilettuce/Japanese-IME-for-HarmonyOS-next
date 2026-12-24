@@ -2892,6 +2892,86 @@ int main(int argc, char** argv) {
         fs::remove(df);
     }
 
+    // ---- 消した候補は、2 文節以上の文を変換し直しても戻らない (候補の木・候補の続き・別の区切り・後ろの文節の変換し直し)
+    {
+        Converter hc;
+        if (!hc.open(lex.data(), lex.size(), model.data(), model.size(), 1)) { printf("FAIL hidden/tree open\n"); failures++; }
+        const auto lf = work / "learned_hidden_tree.json", df = work / "userdict_hidden_tree.json";
+        fs::remove(lf);
+        fs::remove(df);
+        {
+            Learning hl(lf);
+            UserDict hd(df);
+            KeyEvent del;
+            del.key = Key::Delete;
+            del.ctrl = true;
+            auto has = [](const std::vector<u16>& v, const u16& x) { return std::find(v.begin(), v.end(), x) != v.end(); };
+            for (const char* typed : {"hasiwowataru", "kisyagakaetta", "kikaigakowareta"}) {
+                hl.clear();
+                Composer pc(&hc, &hl, &hd), again(&hc, &hl, &hd);
+                pc.options.cand_tree = again.options.cand_tree = true;
+                keys(pc, std::string(typed) + "{sp}");
+                const View before = pc.view();
+                const u16 gone = before.text.substr(size_t(before.spans[0].start), size_t(before.spans[0].len));
+                pc.press(del);
+                bool strip = false;   // 候補の木の帯にも残さない
+                for (auto& n : pc.view().tree) for (auto& w : n.main) for (auto& a : w.alts) strip |= a.first == gone;
+                keys(again, std::string(typed) + "{sp}");
+                const bool top = again.view().text.compare(0, gone.size(), gone) == 0;
+                keys(again, "{down}{up}");
+                bool listed = has(again.view().cands, gone);
+                for (int i = 0; i < 12; i++) keys(again, "{pgdn}");   // 候補の続きにも出ない
+                listed |= has(again.view().cands, gone);
+                if (before.spans.size() >= 2 && !strip && !top && !listed) printf("ok   hidden stays hidden %s: %s\n", typed, u8(gone).c_str());
+                else { printf("FAIL hidden %s: %s phrases %zu strip %d top %d listed %d\n", typed, u8(gone).c_str(), before.spans.size(), int(strip), int(top), int(listed)); failures++; }
+            }
+            {   // 別の区切りの候補を消したら、次の変換でも出ない
+                hl.clear();
+                Composer pc(&hc, &hl, &hd), again(&hc, &hl, &hd);
+                pc.options.cand_tree = again.options.cand_tree = true;
+                const u16 fork = u"今日歯医者に";
+                keys(pc, "kyouhaisyaniiku{sp}");
+                for (int i = 0; i < 8 && pc.view().text != fork + u"行く"; i++) keys(pc, "{sp}");
+                expect("hidden fork: picked", pc.view().text, fork + u"行く");
+                pc.press(del);
+                keys(again, "kyouhaisyaniiku{sp}{down}");
+                if (again.view().cand_open && !has(again.view().cands, fork)) printf("ok   hidden fork stays hidden\n");
+                else { printf("FAIL hidden fork is back\n"); failures++; }
+            }
+            {   // 文節を伸び縮みさせて変換し直しても戻らない
+                hl.clear();
+                hl.hide(u"わたる", u"渡る", false);
+                Composer pc(&hc, &hl, &hd);
+                pc.options.cand_tree = true;
+                keys(pc, "hasiwowataru{sp}{S-left}{S-right}");
+                if (pc.view().text.find(u"渡る") == u16::npos) printf("ok   hidden after resize: %s\n", u8(segs_of(pc.view())).c_str());
+                else { printf("FAIL hidden after resize: %s\n", u8(segs_of(pc.view())).c_str()); failures++; }
+            }
+        }
+        fs::remove(lf);
+        fs::remove(df);
+    }
+
+    // ---- 別の区切りの候補から離れるとき、まとめた文節を戻すと segs_ の場所が移る (古い参照を読んでいた。メモリ検査で見つかる)
+    {
+        Converter rc;
+        if (!rc.open(lex.data(), lex.size(), model.data(), model.size(), 1)) { printf("FAIL fork ref open\n"); failures++; }
+        for (const bool mouse : {false, true}) {
+            Composer pc(&rc, nullptr, nullptr);
+            pc.options.cand_tree = true;
+            keys(pc, "kokodehakimonowonugu{sp}{right}");
+            const u16 fork = u"履物を";
+            for (int i = 0; i < 8 && pc.view().text.find(fork) == u16::npos; i++) keys(pc, "{sp}");
+            if (pc.view().text.find(fork) == u16::npos) { printf("FAIL fork ref: no fork [%s]\n", u8(segs_of(pc.view())).c_str()); failures++; }
+            keys(pc, "{right}{S-left}{left}");   // 後ろを縮めて文節を増やす: 戻すときに segs_ の場所が足りなくなる
+            const size_t n = pc.view().spans.size();
+            if (mouse) pc.select_candidate(0);
+            else keys(pc, "{up}");
+            if (pc.view().spans.size() == n + 1 && pc.view().text.find(fork) == u16::npos) printf("ok   leave the fork (%s): %s\n", mouse ? "mouse" : "key", u8(segs_of(pc.view())).c_str());
+            else { printf("FAIL leave the fork (%s): %s\n", mouse ? "mouse" : "key", u8(segs_of(pc.view())).c_str()); failures++; }
+        }
+    }
+
     printf(failures ? "\n%d FAILED\n" : "\nall ok\n", failures);
     return failures ? 1 : 0;
 }

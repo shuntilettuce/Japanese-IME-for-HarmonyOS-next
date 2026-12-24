@@ -257,6 +257,7 @@ private:
     void enter_single(const u16& surface, std::vector<u16> cands, int sel);
     std::vector<Seg> convert_phrases(const u16& ctx, const u16& reading, std::vector<u16>* whole);
     u16 left_context(size_t seg) const;
+    void replace_hidden(size_t from);   // 消した候補が 1 位の文節を次の候補に替える
     void load_cands(size_t i);
     void load_more(size_t i);   // 最後のページに来た: 候補の続き (変換の上位をもっと + その読みの辞書の語を全部) を足す
     void resize_focus(int delta);
@@ -273,7 +274,7 @@ private:
     u16 alpha_source(const u16& reading) const;
     void back_to_input();
     bool cancel_reconvert();
-    void after_pick(Seg& s, int old);
+    void after_pick(int old);
     bool quiet() const { return options.private_mode || options.secure_field; }   // 打った文を何も残さない
     bool is_completion(const u16& reading, const u16& surface) const;
     void commit_all();
