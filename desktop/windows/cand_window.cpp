@@ -706,7 +706,6 @@ void CandWindow::paint_tree(Gdiplus::Graphics& g, HDC dc) {
         path.AddArc(x, y + h - r, r, r, 90, 90);
         path.CloseFigure();
     };
-    const Gdiplus::Color outline = stl.dark ? Gdiplus::Color(255, 255, 255, 255) : Gdiplus::Color(255, GetRValue(stl.accent_strong), GetGValue(stl.accent_strong), GetBValue(stl.accent_strong));
     Gdiplus::Font fbig(dc, tfont_), falt(dc, talt_), ftiny(dc, tsmall_);
     Gdiplus::FontFamily fam;
     fbig.GetFamily(&fam);
@@ -780,41 +779,35 @@ void CandWindow::paint_tree(Gdiplus::Graphics& g, HDC dc) {
         Gdiplus::SolidBrush b(col(blend(bg, stl.accent, 0.9f)));
         g.FillEllipse(&b, tdots_[i].first - r, tdots_[i].second - r, 2 * r, 2 * r);
     }
-    // 選んでいる文節の候補: ほかの札の別の候補と同じ小さな札 (選んでいる候補に枠、別の区切りの文は点線の枠)
-    // 小さな札の地: 強さの色 (上の札よりわずかに地に寄せる。強さが分からなければ赤)
+    // 選んでいる文節の候補: ほかの札の別の候補と同じ小さな札 (別の区切りの文は点線の枠)
+    // 小さな札の地: 強さの色 (上の札よりわずかに地に寄せる。強さが分からなければ赤)。
+    // 選んでいる候補は、見た目の編集の見本と同じく theme の sel_bg と sel_text で描く
     auto pill_fill = [&](float s) { return mix(bg, strength_color(std::max(s, 0.f)), 0.85f); };
     for (auto& t : tcands_) {
-        const COLORREF fill = pill_fill(t.s);
+        const COLORREF fill = t.sel ? stl.sel_bg : pill_fill(t.s);
+        const COLORREF fg = t.sel ? stl.sel_text : ink_on(fill);
         Gdiplus::GraphicsPath path;
         rounded(path, t.r);
         Gdiplus::SolidBrush b(col(fill));
         g.FillPath(&b, &path);
-        if (t.ghost) {
+        if (t.ghost && !t.sel) {
             Gdiplus::Pen pen(col(blend(bg, stl.accent, 0.7f)), d(1.f));
             pen.SetDashStyle(Gdiplus::DashStyleDash);
             g.DrawPath(&pen, &path);
         }
-        if (t.sel) {
-            Gdiplus::Pen pen(outline, d(1.6f));
-            g.DrawPath(&pen, &path);
-        }
-        pill_text(t.text, t.s, t.r, ink_on(fill));
+        pill_text(t.text, t.s, t.r, fg);
     }
     for (int y : tseps_) {
         Gdiplus::Pen pen(col(stl.sub, 120), d(1.f));
         g.DrawLine(&pen, float(colx_ + d(4)), float(y), float(colx_ + colw_ - d(4)), float(y));
     }
     for (auto& t : tchips_) {
-        const COLORREF fill = t.s < 0 ? blend(bg, stl.accent, 0.7f) : t.ghost ? mix(bg, strength_color(t.s), 0.8f) : strength_color(t.s);
-        const COLORREF fg = ink_on(fill);
+        const COLORREF fill = t.sel ? stl.sel_bg : t.s < 0 ? blend(bg, stl.accent, 0.7f) : t.ghost ? mix(bg, strength_color(t.s), 0.8f) : strength_color(t.s);
+        const COLORREF fg = t.sel ? stl.sel_text : ink_on(fill);
         Gdiplus::GraphicsPath path;
         rounded(path, t.r);
         Gdiplus::SolidBrush b(col(fill));
         g.FillPath(&b, &path);
-        if (t.sel) {
-            Gdiplus::Pen pen(outline, d(1.6f));
-            g.DrawPath(&pen, &path);
-        }
         if (t.ghost || t.s < 0) {
             box_text(t.text, t.ghost ? falt : fbig, t.r, fg, Gdiplus::StringAlignmentCenter);
         } else {   // 字の後ろに強さの数字を小さく
