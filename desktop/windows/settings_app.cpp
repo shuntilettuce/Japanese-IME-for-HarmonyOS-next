@@ -353,7 +353,7 @@ void dm_pos_changed() {
 // 編集の間は下の欄だけを使えるようにする (途中で語やパックが変わらないように)
 void dm_edit_mode(bool on) {
     g_dm_editing = on;
-    SetDlgItemTextW(g_dm, DM_FORM, T(on ? 309 : 276));
+    SetDlgItemTextW(g_dm, DM_FORM, T(on ? 313 : 276));
     SetDlgItemTextW(g_dm, DM_ADD, T(on ? 248 : 278));
     ShowWindow(GetDlgItem(g_dm, DM_EDITCANCEL), on ? SW_SHOW : SW_HIDE);
     for (int id : {DM_PACKS, DM_LIST, DM_NEW, DM_RENAME, DM_DROP, DM_MOVELBL, DM_MOVETO, DM_MOVE, DM_EDIT, DM_DEL, DM_IMPORT, DM_EXPORT, DM_FORMAT})
@@ -584,7 +584,7 @@ void open_dict_manager() {
     make(L"STATIC", T(264), 0, 222, 266, 140, 20, DM_MOVELBL);
     make(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 366, 262, 130, 240, DM_MOVETO);
     make(L"BUTTON", T(265), BS_PUSHBUTTON | WS_TABSTOP, 502, 261, 84, 25, DM_MOVE);
-    make(L"BUTTON", T(309), BS_PUSHBUTTON | WS_TABSTOP, 616, 261, 84, 25, DM_EDIT);
+    make(L"BUTTON", T(313), BS_PUSHBUTTON | WS_TABSTOP, 616, 261, 84, 25, DM_EDIT);
     make(L"BUTTON", T(79), BS_PUSHBUTTON | WS_TABSTOP, 706, 261, 84, 25, DM_DEL);
     // 新規登録と編集 (仕切った欄。登録先のパックも選ぶ)
     make(L"BUTTON", T(276), BS_GROUPBOX, 222, 296, 568, 118, DM_FORM);
