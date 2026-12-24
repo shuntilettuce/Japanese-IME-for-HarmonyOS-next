@@ -120,6 +120,11 @@ class Settings(context: Context) {
         get() = p.getBoolean("aiLearn", false)
         set(v) = p.edit().putBoolean("aiLearn", v).apply()
 
+    /** 未知語を覚える (既定オン): 組み立てた未知語・推し量った読み・新語追加・準候補をまとめて止める */
+    var learnUnknownWords: Boolean
+        get() = p.getBoolean("learnUnknownWords", true)
+        set(v) = p.edit().putBoolean("learnUnknownWords", v).apply()
+
     /** 読みを推し量って覚える (既定オン): 消した読み・文の途中で消した続きから読みを推し量って覚える */
     var inferReadings: Boolean
         get() = p.getBoolean("inferReadings", true)

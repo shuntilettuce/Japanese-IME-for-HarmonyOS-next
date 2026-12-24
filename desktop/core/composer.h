@@ -122,6 +122,7 @@ struct ComposerOptions {
     bool proofread = true;         // 校正: 打っている間の候補に、二重敬語・慣用句の誤り・重言を直した文を足す (2026-11-28)
     size_t rctx_max = 80;          // 後ろの文脈 (固定した前の方を直すときの、後で打った文) の字数
     bool infer_readings = true;    // 読みを推し量って覚える (消した読み・消した文の続きから推し量る)
+    bool learn_unknown_words = true;   // 未知語を覚える (組み立てた未知語・推し量った読み・新語追加・準候補)
 };
 
 class Composer {

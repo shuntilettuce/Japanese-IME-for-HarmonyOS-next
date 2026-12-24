@@ -15,7 +15,7 @@ namespace host {
 
 // ルール: やりとりの形を変えたら PROTO を上げ、常駐は前の版 (MIN_PROTO 以降) も話せるままにする。
 // (when you change the wire, bump PROTO and keep the previous version working in the host)
-constexpr int PROTO = 3;
+constexpr int PROTO = 4;
 constexpr int MIN_PROTO = 1;   // 常駐が話せる一番古い版
 
 enum Op : uint8_t {

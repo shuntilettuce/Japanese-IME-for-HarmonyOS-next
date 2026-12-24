@@ -648,6 +648,7 @@ void TextService::apply_settings() {
         composer_->options.live_commit = s.live_commit;
         composer_->options.live_display = s.live_display;
         composer_->options.infer_readings = s.infer_readings;
+        composer_->options.learn_unknown_words = s.learn_unknown_words;
         composer_->options.live_wait = s.live_wait;
         composer_->options.cand_tree = s.cand_tree;
         composer_->options.rephrase = s.rephrase;

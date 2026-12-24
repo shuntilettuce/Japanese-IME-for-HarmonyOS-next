@@ -97,6 +97,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         SentenceFlow.init(this)
         settings = Settings(this)
         UnknownWordsStore.get(this)
+        UnknownWordLearner.learn = settings.learnUnknownWords
         UnknownWordLearner.infer = settings.inferReadings
         haptics = Haptics(this)
         recent = RecentSymbols(getSharedPreferences("shunti", MODE_PRIVATE), tables.DEFAULT_RECENT_SYMBOLS)
@@ -456,8 +457,10 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         qwerty?.glide = settings.glideEnabled   // グライド入力 (設定で変えた)
         if (settings.glideEnabled) ai?.glidePrepare(0)
         Suppressed.load(this)   // 設定の画面で戻した候補を読み直す
+        UnknownWordLearner.learn = settings.learnUnknownWords
         UnknownWordLearner.infer = settings.inferReadings
-        if (!settings.inferReadings && (input.pendingInferred != null || input.pendingEditActive)) input.cancelPendingInferred()
+        if (!settings.learnUnknownWords) UnknownWordLearner.abandonRun()
+        if ((!settings.learnUnknownWords || !settings.inferReadings) && (input.pendingInferred != null || input.pendingEditActive)) input.cancelPendingInferred()
         if (settings.voiceEnabled && hasMic()) voice?.prepare()   // 声の部品を前もって開く (初回は音素の辞書を作る)
         syncUserWords()
     }

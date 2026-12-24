@@ -152,6 +152,8 @@ export class UnknownWordLearner {
   static onInferred: InferredFn | undefined = undefined;
   // MID の照合に使う辞書引き (読み, 表記)。空なら HIGH とカタカナのひらがな形だけを照合する。
   static hasWord: DictWordFn | undefined = undefined;
+  // 未知語を覚えるか (設定)。オフなら組み立ての観察・学習・提案・候補出しをしない (保存は残す)。
+  static learn: boolean = true;
   // 読みを推し量って覚えるか (設定)。オフなら A・B の推し量りをしない。
   static infer: boolean = true;
   // 時刻 (試験で 60 秒を進めるため差し替えられる)
@@ -344,6 +346,10 @@ export class UnknownWordLearner {
   // Evaluate the accumulated run and count it if it looks like a word the
   // converter cannot already produce. Always leaves the run empty.
   private static flush(isKnown: KnownWordFn): void {
+    if (!UnknownWordLearner.learn) {
+      UnknownWordLearner.clearRun();
+      return;
+    }
     const surfaces = UnknownWordLearner.runSurfaces;
     const readings = UnknownWordLearner.runReadings;
     const assembled = surfaces.length >= 2 || UnknownWordLearner.runTruncated;
@@ -463,6 +469,7 @@ export class UnknownWordLearner {
   // これでしきい値に達すれば次から本採用の候補として出る (押されたら昇進)。
   // LOW の推し量りで準候補にしていたものは、ここで学習に進めて知らせる。
   static confirmQuasi(reading: string, surface: string): void {
+    if (!UnknownWordLearner.learn) { return; }
     let wasInferred = false;
     let lv = Confidence.None;
     let oldCount = 0;
@@ -492,12 +499,17 @@ export class UnknownWordLearner {
 
   // 確認待ちの新語 (無ければ undefined)。
   static getPending(): PendingProposal | undefined {
+    if (!UnknownWordLearner.learn) { return undefined; }
     const p = UnknownWordLearner.pending;
     return p === undefined ? undefined : { reading: p.reading, surface: p.surface, level: p.level };
   }
 
   // 確認待ちの新語を覚える。reading・surface を渡したら編集後の値で覚える。
   static confirmInferred(reading: string = '', surface: string = ''): boolean {
+    if (!UnknownWordLearner.learn) {
+      UnknownWordLearner.pending = undefined;
+      return false;
+    }
     const p = UnknownWordLearner.pending;
     if (p === undefined) { return false; }
     const r = reading.length > 0 ? reading : p.reading;
@@ -517,8 +529,8 @@ export class UnknownWordLearner {
   // ひらがなで打った読みを、変換せず全部消して諦めた。次にこの読みが手作業で
   // 組み立て直されたときの確認信号として1回だけ覚えておく。
   static noteAbandonedReading(reading: string): void {
-    if (!UnknownWordLearner.infer || reading.length < MIN_READING_LEN || reading.length > MAX_READING_LEN
-        || !UnknownWordLearner.isAllHiragana(reading)) {
+    if (!UnknownWordLearner.learn || !UnknownWordLearner.infer || reading.length < MIN_READING_LEN ||
+        reading.length > MAX_READING_LEN || !UnknownWordLearner.isAllHiragana(reading)) {
       UnknownWordLearner.abandonedReading = '';
       return;
     }
@@ -529,7 +541,7 @@ export class UnknownWordLearner {
 
   // 文の途中で確定した前の分を除いた、消した残りの読み。厳密な先頭一致と辞書の読みの区切りに使う。
   static noteDeletedTail(reading: string): void {
-    if (!UnknownWordLearner.infer || reading.length < 2 || reading.length > 128 ||
+    if (!UnknownWordLearner.learn || !UnknownWordLearner.infer || reading.length < 2 || reading.length > 128 ||
         !UnknownWordLearner.isAllHiragana(reading)) {
       UnknownWordLearner.deletedTail = '';
       UnknownWordLearner.deletedAt = 0;
@@ -541,6 +553,7 @@ export class UnknownWordLearner {
 
   // 確定が起きた (読みを推し量る条件の「間に別の確定が無い」を数える)。
   static noteCommit(): void {
+    if (!UnknownWordLearner.learn) { return; }
     UnknownWordLearner.commitSeq++;
   }
 
@@ -614,6 +627,10 @@ export class UnknownWordLearner {
   // delay the truncated case (翔ける, still hiragana-tailed at commit time)
   // would be rejected before its ⌫ ever arrived.
   static observe(reading: string, surface: string, isKnown: KnownWordFn): void {
+    if (!UnknownWordLearner.learn) {
+      UnknownWordLearner.clearRun();
+      return;
+    }
     if (reading.length === 0 || surface.length === 0) {
       UnknownWordLearner.flush(isKnown);
       return;
@@ -634,6 +651,10 @@ export class UnknownWordLearner {
   // Judge the settled tail: a fragment that still carries hiragana is a word
   // boundary, so the run up to it is flushed and the tail itself discarded.
   private static settleTail(isKnown: KnownWordFn): void {
+    if (!UnknownWordLearner.learn) {
+      UnknownWordLearner.clearRun();
+      return;
+    }
     const surfaces = UnknownWordLearner.runSurfaces;
     if (surfaces.length === 0) { return; }
     if (UnknownWordLearner.isContentOnly(surfaces[surfaces.length - 1])) { return; }
@@ -648,6 +669,10 @@ export class UnknownWordLearner {
   // false (and drops the run) once the deletion eats past the run itself, since
   // the text being edited is then no longer what was just built.
   static truncate(): boolean {
+    if (!UnknownWordLearner.learn) {
+      UnknownWordLearner.clearRun();
+      return false;
+    }
     const surfaces = UnknownWordLearner.runSurfaces;
     if (surfaces.length === 0) { return false; }
     const tail = surfaces[surfaces.length - 1];
@@ -687,6 +712,10 @@ export class UnknownWordLearner {
 
   // Explicit run boundary (sentence end, field change, non-conversion commit).
   static endRun(isKnown: KnownWordFn): void {
+    if (!UnknownWordLearner.learn) {
+      UnknownWordLearner.clearRun();
+      return;
+    }
     UnknownWordLearner.settleTail(isKnown);
     UnknownWordLearner.flush(isKnown);
   }
@@ -717,6 +746,7 @@ export class UnknownWordLearner {
   }
 
   static count(reading: string, surface: string): number {
+    if (!UnknownWordLearner.learn) { return 0; }
     const entry = UnknownWordLearner.counts[reading];
     if (entry === undefined) { return 0; }
     const s = entry[surface];
@@ -729,6 +759,7 @@ export class UnknownWordLearner {
   }
 
   static isInferred(reading: string, surface: string): boolean {
+    if (!UnknownWordLearner.learn) { return false; }
     const entry = UnknownWordLearner.counts[reading];
     if (entry === undefined) { return false; }
     const s = entry[surface];
@@ -737,6 +768,7 @@ export class UnknownWordLearner {
 
   // 保存している確度 (推し量った読みで記録したもの。無ければ None)。
   static level(reading: string, surface: string): Confidence {
+    if (!UnknownWordLearner.learn) { return Confidence.None; }
     const entry = UnknownWordLearner.counts[reading];
     if (entry === undefined) { return Confidence.None; }
     const s = entry[surface];
@@ -747,6 +779,7 @@ export class UnknownWordLearner {
   static inferredFlags(reading: string, surfaces: string[]): boolean[] {
     const out: boolean[] = [];
     for (let i = 0; i < surfaces.length; i++) { out.push(false); }
+    if (!UnknownWordLearner.learn) { return out; }
     const entry = UnknownWordLearner.counts[reading];
     if (entry === undefined) { return out; }
     for (let i = 0; i < surfaces.length; i++) {
@@ -759,6 +792,7 @@ export class UnknownWordLearner {
   // Learned words for exactly this reading, most-assembled first. Empty until a
   // word has cleared LEARN_THRESHOLD.
   static candidates(reading: string): string[] {
+    if (!UnknownWordLearner.learn) { return []; }
     const entry = UnknownWordLearner.counts[reading];
     if (entry === undefined) { return []; }
     const ranked: Ranked[] = [];
@@ -773,6 +807,7 @@ export class UnknownWordLearner {
   // 途中の語。candidates() と違い正式な変換候補には混ぜず、「これ、覚えかけて
   // ます」を見せるためだけに使う (呼び出し側でうっすら区別して表示する)。
   static quasiCandidates(reading: string): string[] {
+    if (!UnknownWordLearner.learn) { return []; }
     const entry = UnknownWordLearner.counts[reading];
     if (entry === undefined) { return []; }
     const ranked: Ranked[] = [];

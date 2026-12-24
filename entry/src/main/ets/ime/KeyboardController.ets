@@ -1170,6 +1170,7 @@ export class InputHandler {
         AppStorage.setOrCreate('numericPadEnabled', s.numericPadEnabled);
         AppStorage.setOrCreate('aiLearn', s.aiLearn);
         if (this.imeContext) { AiConverter.setAiLearn(s.aiLearn, this.imeContext.filesDir); }
+        this.applyLearnUnknownWords(s.learnUnknownWords);
         this.applyInferReadings(s.inferReadings);
         AppStorage.setOrCreate('voiceEnabled', s.voiceEnabled);
         AppStorage.setOrCreate('voiceLearn', s.voiceLearn);
@@ -1706,6 +1707,26 @@ export class InputHandler {
     }
   }
 
+  // 未知語を覚える (設定、既定オン)
+  applyLearnUnknownWords(enabled: boolean): void {
+    AppStorage.setOrCreate('learnUnknownWords', enabled);
+    UnknownWordLearner.learn = enabled;
+    if (!enabled) {
+      this.pendingEditActive = false;
+      UnknownWordLearner.cancelInferred();
+      this.clearPendingInferred();
+      UnknownWordLearner.abandonRun();
+    }
+    this.publishDictRows();
+  }
+
+  setLearnUnknownWords(enabled: boolean): void {
+    this.applyLearnUnknownWords(enabled);
+    if (this.imeContext) {
+      SettingsStore.saveLearnUnknownWords(this.imeContext, enabled);
+    }
+  }
+
   // 読みを推し量って覚える (設定、既定オン)
   applyInferReadings(enabled: boolean): void {
     AppStorage.setOrCreate('inferReadings', enabled);
@@ -2223,6 +2244,7 @@ export class InputHandler {
   private static readonly SUGGEST_MIN_COUNT = 2;
 
   getUnknownWordSuggestions(): string[] {
+    if (!UnknownWordLearner.learn) { return []; }
     const counts = UnknownWordLearner.getLearned();
     const rows: string[] = [];
     for (const reading of Object.keys(counts)) {

@@ -35,7 +35,7 @@ constexpr wchar_t VERSION[] = L"0.8.6";
 
 enum Id {
     ID_PUNCT = 100, ID_SPACE, ID_DIGITS, ID_LIVE, ID_LIVEDISPLAY, ID_LIVECOMMIT, ID_SUGGEST,
-    ID_ADVANCED, ID_UPDATE, ID_RESET, ID_RECENT_SPAN, ID_RECENT_FORGET, ID_RECENT_SPAN_AI, ID_RECENT_FORGET_AI, ID_LEARN_LOG, ID_LEARN_CLEAR, ID_LICENSE, ID_GITHUB, ID_MODEL, ID_DICT, ID_CANDTREE, ID_SPACELIT, ID_LATIN, ID_CAPS, ID_TYPO, ID_PUNCTCOMMIT, ID_AILEARN, ID_CLIPHIST, ID_LOG_CUT, ID_DICTMGR, ID_REPHRASE, ID_PROOF, ID_SUPPRESSED, ID_VOICEAUTO, ID_VOICELEARN, ID_VOICERESET, ID_MODETIP, ID_INFERREAD,
+    ID_ADVANCED, ID_UPDATE, ID_RESET, ID_RECENT_SPAN, ID_RECENT_FORGET, ID_RECENT_SPAN_AI, ID_RECENT_FORGET_AI, ID_LEARN_LOG, ID_LEARN_CLEAR, ID_LICENSE, ID_GITHUB, ID_MODEL, ID_DICT, ID_CANDTREE, ID_SPACELIT, ID_LATIN, ID_CAPS, ID_TYPO, ID_PUNCTCOMMIT, ID_AILEARN, ID_CLIPHIST, ID_LOG_CUT, ID_DICTMGR, ID_REPHRASE, ID_PROOF, ID_SUPPRESSED, ID_VOICEAUTO, ID_VOICELEARN, ID_VOICERESET, ID_MODETIP, ID_INFERREAD, ID_LEARNUNK,
 };
 
 // 変換モデル (settings.json の model の値と、画面の表示)。名前は配布の呼び名 (開発名は出さない)
@@ -264,6 +264,7 @@ void save() {
     g_s.clip_history = checked(ID_CLIPHIST);
     g_s.voice_auto_commit = checked(ID_VOICEAUTO);
     g_s.mode_tip = checked(ID_MODETIP);
+    g_s.learn_unknown_words = checked(ID_LEARNUNK);
     g_s.infer_readings = checked(ID_INFERREAD);
     g_s.voice_learn = checked(ID_VOICELEARN);
     g_s.ai_learn = checked(ID_AILEARN);
@@ -1735,14 +1736,15 @@ void build() {
     y += 68;
 
     // 学習: AI学習と読みの推し量りのチェック、消去 (期間を選んで消す・全部消す) をひとまとめに (2026-11-06 ユーザー)
-    group(T(187), y, 115);
+    group(T(187), y, 140);
     make(L"BUTTON", T(195), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 22, 430, 22, ID_AILEARN);
-    make(L"BUTTON", T(312), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 47, 430, 22, ID_INFERREAD);   // 読みを推し量って覚える (既定はオン)
-    combo(24, y + 80, 90, ID_RECENT_SPAN, {T(168), T(169), T(170), T(171), T(172), T(173), T(217)});
+    make(L"BUTTON", T(320), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 47, 430, 22, ID_LEARNUNK);   // 未知語を覚える (既定はオン)
+    make(L"BUTTON", T(312), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 72, 430, 22, ID_INFERREAD);   // 読みを推し量って覚える (既定はオン)
+    combo(24, y + 105, 90, ID_RECENT_SPAN, {T(168), T(169), T(170), T(171), T(172), T(173), T(217)});
     select(ID_RECENT_SPAN, 1);
-    make(L"BUTTON", T(174), BS_PUSHBUTTON | WS_TABSTOP, 120, y + 79, 165, 25, ID_RECENT_FORGET);
-    make(L"BUTTON", T(218), BS_PUSHBUTTON | WS_TABSTOP, 291, y + 79, 165, 25, ID_LOG_CUT);
-    y += 123;
+    make(L"BUTTON", T(174), BS_PUSHBUTTON | WS_TABSTOP, 120, y + 104, 165, 25, ID_RECENT_FORGET);
+    make(L"BUTTON", T(218), BS_PUSHBUTTON | WS_TABSTOP, 291, y + 104, 165, 25, ID_LOG_CUT);
+    y += 148;
     make(L"BUTTON", T(124), BS_PUSHBUTTON | WS_TABSTOP, 10, y, 120, 25, ID_ADVANCED);
     make(L"BUTTON", T(125), BS_PUSHBUTTON | WS_TABSTOP, 138, y, 120, 25, ID_UPDATE);
     y += 35;
@@ -1784,7 +1786,9 @@ void show_settings() {
     check(ID_CLIPHIST, g_s.clip_history);
     check(ID_VOICEAUTO, g_s.voice_auto_commit);
     check(ID_MODETIP, g_s.mode_tip);
+    check(ID_LEARNUNK, g_s.learn_unknown_words);
     check(ID_INFERREAD, g_s.infer_readings);
+    EnableWindow(GetDlgItem(g_wnd, ID_INFERREAD), g_s.learn_unknown_words);
     check(ID_VOICELEARN, g_s.voice_learn);
     check(ID_AILEARN, g_s.ai_learn && g_s.learn_log);
     check(ID_LIVECOMMIT, g_s.live_commit);
@@ -1807,7 +1811,10 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             int id = LOWORD(w), code = HIWORD(w);
             if ((id == ID_PUNCT || id == ID_MODEL || id == ID_DICT || id == ID_LIVEDISPLAY) && code == CBN_SELCHANGE) { save(); if (id == ID_MODEL) show_settings(); }
             else if (id == IDCANCEL) DestroyWindow(h);   // 「閉じる」と Esc
-            else if (((id >= ID_SPACE && id <= ID_LIVECOMMIT) || id == ID_CANDTREE || id == ID_SPACELIT || id == ID_LATIN || id == ID_CAPS || id == ID_TYPO || id == ID_PUNCTCOMMIT || id == ID_CLIPHIST || id == ID_VOICEAUTO || id == ID_MODETIP || id == ID_INFERREAD || id == ID_VOICELEARN || id == ID_REPHRASE || id == ID_PROOF) && code == BN_CLICKED) save();
+            else if (((id >= ID_SPACE && id <= ID_LIVECOMMIT) || id == ID_CANDTREE || id == ID_SPACELIT || id == ID_LATIN || id == ID_CAPS || id == ID_TYPO || id == ID_PUNCTCOMMIT || id == ID_CLIPHIST || id == ID_VOICEAUTO || id == ID_MODETIP || id == ID_INFERREAD || id == ID_LEARNUNK || id == ID_VOICELEARN || id == ID_REPHRASE || id == ID_PROOF) && code == BN_CLICKED) {
+                save();
+                if (id == ID_LEARNUNK) EnableWindow(GetDlgItem(g_wnd, ID_INFERREAD), g_s.learn_unknown_words);
+            }
             else if (id == ID_AILEARN && code == BN_CLICKED) toggle_ai_learn();
             else if (id == ID_DICTMGR) open_dict_manager();
             else if (id == ID_SUPPRESSED) open_suppressed();

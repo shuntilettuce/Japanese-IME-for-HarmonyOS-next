@@ -31,6 +31,7 @@ object UnknownWordLearner {
     var onLearn: ((String, String, Boolean) -> Unit)? = null
     var onInferred: ((String, String) -> Unit)? = null
     var hasWord: ((String, String) -> Boolean)? = null
+    var learn: Boolean = true
     var infer: Boolean = true
     var now: () -> Long = { System.currentTimeMillis() }
 
@@ -203,6 +204,10 @@ object UnknownWordLearner {
     }
 
     private fun flush(isKnown: (String, String) -> Boolean) {
+        if (!learn) {
+            clearRun()
+            return
+        }
         val surfaces = runSurfaces
         val readings = runReadings
         val assembled = surfaces.size >= 2 || runTruncated
@@ -297,6 +302,10 @@ object UnknownWordLearner {
     }
 
     private fun settleTail(isKnown: (String, String) -> Boolean) {
+        if (!learn) {
+            clearRun()
+            return
+        }
         if (runSurfaces.isEmpty()) return
         if (isContentOnly(runSurfaces.last())) return
         runSurfaces.removeAt(runSurfaces.size - 1)
@@ -363,6 +372,10 @@ object UnknownWordLearner {
 
     @Synchronized
     fun observe(reading: String, surface: String, isKnown: (String, String) -> Boolean) {
+        if (!learn) {
+            clearRun()
+            return
+        }
         if (reading.isEmpty() || surface.isEmpty()) {
             flush(isKnown)
             return
@@ -380,6 +393,7 @@ object UnknownWordLearner {
 
     @Synchronized
     fun confirmQuasi(reading: String, surface: String) {
+        if (!learn) return
         var wasInferred = false
         var lv = Confidence.None
         var oldCount = 0
@@ -403,7 +417,7 @@ object UnknownWordLearner {
 
     @Synchronized
     fun noteAbandonedReading(reading: String) {
-        if (!infer || reading.length < MIN_READING_LEN || reading.length > MAX_READING_LEN || !isAllHiragana(reading)) {
+        if (!learn || !infer || reading.length < MIN_READING_LEN || reading.length > MAX_READING_LEN || !isAllHiragana(reading)) {
             abandonedReading = ""
             return
         }
@@ -414,7 +428,7 @@ object UnknownWordLearner {
 
     @Synchronized
     fun noteDeletedTail(reading: String) {
-        if (!infer || reading.length < 2 || reading.length > 128 || !isAllHiragana(reading)) {
+        if (!learn || !infer || reading.length < 2 || reading.length > 128 || !isAllHiragana(reading)) {
             deletedTail = ""
             deletedAt = 0L
             return
@@ -425,11 +439,16 @@ object UnknownWordLearner {
 
     @Synchronized
     fun noteCommit() {
+        if (!learn) return
         commitSeq++
     }
 
     @Synchronized
     fun truncate(): Boolean {
+        if (!learn) {
+            clearRun()
+            return false
+        }
         if (runSurfaces.isEmpty()) return false
         val tail = runSurfaces.last()
         if (isAllHiragana(tail)) return false
@@ -449,15 +468,23 @@ object UnknownWordLearner {
 
     @Synchronized
     fun endRun(isKnown: (String, String) -> Boolean) {
+        if (!learn) {
+            clearRun()
+            return
+        }
         settleTail(isKnown)
         flush(isKnown)
     }
 
     @Synchronized
-    fun pendingProposal(): PendingProposal? = pending
+    fun pendingProposal(): PendingProposal? = if (learn) pending else null
 
     @Synchronized
     fun confirmPending(): Boolean {
+        if (!learn) {
+            pending = null
+            return false
+        }
         val p = pending ?: return false
         pending = null
         bump(p.reading, p.surface, 1, true, p.level)
@@ -466,6 +493,10 @@ object UnknownWordLearner {
 
     @Synchronized
     fun confirmPending(reading: String, surface: String): Boolean {
+        if (!learn) {
+            pending = null
+            return false
+        }
         if (reading.isEmpty() || surface.isEmpty()) return false
         val p = pending ?: return false
         pending = null
@@ -491,7 +522,7 @@ object UnknownWordLearner {
     }
 
     @Synchronized
-    fun count(reading: String, surface: String): Int = counts[reading]?.get(surface)?.count ?: 0
+    fun count(reading: String, surface: String): Int = if (!learn) 0 else counts[reading]?.get(surface)?.count ?: 0
 
     @Synchronized
     fun isQuasi(reading: String, surface: String): Boolean {
@@ -500,14 +531,16 @@ object UnknownWordLearner {
     }
 
     @Synchronized
-    fun isInferred(reading: String, surface: String): Boolean = counts[reading]?.get(surface)?.inferred ?: false
+    fun isInferred(reading: String, surface: String): Boolean = learn && (counts[reading]?.get(surface)?.inferred ?: false)
 
     @Synchronized
-    fun level(reading: String, surface: String): Confidence = counts[reading]?.get(surface)?.level ?: Confidence.None
+    fun level(reading: String, surface: String): Confidence =
+        if (learn) counts[reading]?.get(surface)?.level ?: Confidence.None else Confidence.None
 
     @Synchronized
     fun inferredFlags(reading: String, surfaces: List<String>): BooleanArray {
         val out = BooleanArray(surfaces.size)
+        if (!learn) return out
         val entry = counts[reading] ?: return out
         for (i in surfaces.indices) {
             val s = entry[surfaces[i]]
@@ -518,6 +551,7 @@ object UnknownWordLearner {
 
     @Synchronized
     fun candidates(reading: String): List<String> {
+        if (!learn) return emptyList()
         val entry = counts[reading] ?: return emptyList()
         val ranked = ArrayList<Pair<String, Int>>()
         for ((surface, s) in entry) {
@@ -529,6 +563,7 @@ object UnknownWordLearner {
 
     @Synchronized
     fun quasiCandidates(reading: String): List<String> {
+        if (!learn) return emptyList()
         val entry = counts[reading] ?: return emptyList()
         val ranked = ArrayList<Pair<String, Int>>()
         for ((surface, s) in entry) {

@@ -330,12 +330,18 @@ bool Composer::unknown_known(const u16& reading, const u16& surface) {
 }
 
 bool Composer::unknown_eligible(const u16& reading, const u16& surface) const {
-    return !quiet() && unknown_.enabled() && !reading.empty() && !surface.empty();
+    return !quiet() && unknown_.enabled() && options.learn_unknown_words && !reading.empty() && !surface.empty();
 }
 
 void Composer::unknown_sync() {
     if (!unknown_.enabled()) return;
+    unknown_.learn = options.learn_unknown_words;
     unknown_.infer = options.infer_readings;
+    if (!unknown_.learn) {
+        if (unknown_.has_pending_inferred()) dismiss_inferred();
+        unknown_.abandon_run();
+        return;
+    }
     if (!unknown_.infer && unknown_.has_pending_inferred()) dismiss_inferred();
 }
 
@@ -374,6 +380,7 @@ void Composer::cancel_inferred() {
 
 void Composer::unknown_observe_segment(const u16& reading, const u16& surface) {
     unknown_sync();
+    if (!options.learn_unknown_words) return;
     const bool quasi = unknown_.is_quasi(reading, surface);
     if (unk_trace)
         unk_trace("observe_segment", reading, surface,
@@ -385,7 +392,7 @@ void Composer::unknown_observe_segment(const u16& reading, const u16& surface) {
 }
 
 void Composer::unknown_observe_frozen() {
-    if (quiet() || !unknown_.enabled()) return;
+    if (quiet() || !unknown_.enabled() || !options.learn_unknown_words) return;
     unknown_sync();
     for (const auto& f : frozen_) unknown_observe_segment(f.reading, f.surface);
 }
@@ -439,7 +446,7 @@ void Composer::unknown_note_abandoned() {
 void Composer::unknown_note_deleted_tail() {
     if (!unknown_.enabled() || quiet() || frozen_.empty()) return;
     unknown_sync();
-    if (!unknown_.infer) return;
+    if (!options.learn_unknown_words || !unknown_.infer) return;
     const u16 prefix = frozen_reading();
     if (prefix.empty() || composing_watermark_.size() <= prefix.size()) return;
     if (composing_watermark_.compare(0, prefix.size(), prefix) != 0) return;
@@ -465,6 +472,7 @@ static bool numpad_direct_char(char16_t c) { return is_digit(c) || c == u'+' || 
 
 bool Composer::press(const KeyEvent& ev) {
     if (!will_handle(ev)) return false;
+    unknown_sync();
     if (unknown_.enabled() && unknown_.has_pending_inferred()) dismiss_inferred();
     last_commit_ = {};   // 取り消せるのは確定の直後だけ (このキーで確定したらまた覚える)
     bool handled = false;
@@ -2712,6 +2720,7 @@ bool Composer::live_stale() const {
 }
 
 void Composer::rebuild_view() {
+    unknown_sync();
     View v;
     v.notice = notice_;
     v.notice_id = notice_id_;

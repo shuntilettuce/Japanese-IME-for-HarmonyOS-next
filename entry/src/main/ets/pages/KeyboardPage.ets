@@ -265,6 +265,7 @@ struct KeyboardPage {
       AppStorage.setOrCreate('bracketCloseMode', s.bracketCloseMode);
       AppStorage.setOrCreate('voiceEnabled', s.voiceEnabled);
       AppStorage.setOrCreate('voiceLearn', s.voiceLearn);
+      InputHandler.getInstance().applyLearnUnknownWords(s.learnUnknownWords);
       InputHandler.getInstance().applyInferReadings(s.inferReadings);
       AppStorage.setOrCreate('hapticStrength', s.hapticStrength);
       AppStorage.setOrCreate('keyboardWidthPercent', s.keyboardWidthPercent);

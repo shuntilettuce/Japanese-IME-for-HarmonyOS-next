@@ -52,6 +52,7 @@ export struct SettingsBar {
   @StorageLink('alphabetKeyboardLayout') alphabetKeyboardLayout: string = 'QWERTY';
   @StorageLink('numericPadEnabled') numericPadEnabled: boolean = false;
   @StorageLink('aiLearn') aiLearn: boolean = false;
+  @StorageLink('learnUnknownWords') learnUnknownWords: boolean = true;
   @StorageLink('inferReadings') inferReadings: boolean = true;
   @StorageLink('voiceEnabled') voiceEnabled: boolean = false;
   @StorageLink('voiceLearn') voiceLearn: boolean = false;
@@ -776,6 +777,32 @@ export struct SettingsBar {
 
       Row() {
         Column({ space: 2 }) {
+          Text('未知語を覚える')
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(14)
+            .fontColor(kbTheme(this.isDark).textPrimary)
+          Text('辞書にない語を組み立てて覚えます (読みを推し量る動き・新語追加もまとめて止めます)')
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(10)
+            .fontColor(kbTheme(this.isDark).textSecondary)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: this.learnUnknownWords })
+          .width(44)
+          .height(26)
+          .selectedColor(kbTheme(this.isDark).accent)
+          .onChange((isOn: boolean) => {
+            InputHandler.getInstance().setLearnUnknownWords(isOn);
+          })
+      }
+      .width('100%')
+      .padding({ top: 12, bottom: 12 })
+
+      Divider().color(kbTheme(this.isDark).divider)
+
+      Row() {
+        Column({ space: 2 }) {
           Text('読みを推し量って覚える')
             .fontFamily(JP_FONT_FAMILY)
             .fontSize(14)
@@ -791,12 +818,14 @@ export struct SettingsBar {
           .width(44)
           .height(26)
           .selectedColor(kbTheme(this.isDark).accent)
+          .enabled(this.learnUnknownWords)
           .onChange((isOn: boolean) => {
             InputHandler.getInstance().setInferReadings(isOn);
           })
       }
       .width('100%')
       .padding({ top: 12, bottom: 12 })
+      .opacity(this.learnUnknownWords ? 1 : 0.4)
 
       Divider().color(kbTheme(this.isDark).divider)
 

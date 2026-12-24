@@ -217,3 +217,4 @@ desktop/windows の画面に出る日本語の文言。番号は strings.json �
 | 317 | キャンセル | cand_window.cpp (新語追加のボタン) |
 | 318 | 追加 | cand_window.cpp (新語追加のボタン) |
 | 319 | 編集 | cand_window.cpp (新語追加のボタン。読みと表記を直す) |
+| 320 | 未知語を覚える | settings_app.cpp (学習の欄。既定はオン。オフで「読みを推し量って覚える」を止める。12/24) |

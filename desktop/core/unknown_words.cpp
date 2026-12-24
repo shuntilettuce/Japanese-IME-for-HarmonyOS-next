@@ -276,6 +276,7 @@ void UnknownWordLearner::offer_quasi(const u16& reading, const u16& surface, Con
 
 // しきい値に届いた表記を回数が多い順に返す。
 std::vector<u16> UnknownWordLearner::candidates(const u16& reading) {
+    if (!learn) return {};
     refresh();
     std::vector<std::pair<u16, int>> ranked;
     if (const Entry* e = find_entry(reading))
@@ -290,6 +291,7 @@ std::vector<u16> UnknownWordLearner::candidates(const u16& reading) {
 
 // まだしきい値に届いていない表記を回数が多い順に返す。
 std::vector<u16> UnknownWordLearner::quasi_candidates(const u16& reading) {
+    if (!learn) return {};
     refresh();
     std::vector<std::pair<u16, int>> ranked;
     if (const Entry* e = find_entry(reading))
@@ -303,6 +305,7 @@ std::vector<u16> UnknownWordLearner::quasi_candidates(const u16& reading) {
 }
 
 int UnknownWordLearner::count(const u16& reading, const u16& surface) {
+    if (!learn) return 0;
     refresh();
     if (const Entry* e = find_entry(reading))
         for (const auto& s : e->surfaces)
@@ -316,6 +319,7 @@ bool UnknownWordLearner::is_quasi(const u16& reading, const u16& surface) {
 }
 
 bool UnknownWordLearner::is_inferred(const u16& reading, const u16& surface) {
+    if (!learn) return false;
     refresh();
     if (const Entry* e = find_entry(reading))
         for (const auto& s : e->surfaces)
@@ -324,6 +328,7 @@ bool UnknownWordLearner::is_inferred(const u16& reading, const u16& surface) {
 }
 
 Confidence UnknownWordLearner::level(const u16& reading, const u16& surface) {
+    if (!learn) return Confidence::None;
     refresh();
     if (const Entry* e = find_entry(reading))
         for (const auto& s : e->surfaces)
@@ -332,8 +337,9 @@ Confidence UnknownWordLearner::level(const u16& reading, const u16& surface) {
 }
 
 std::vector<bool> UnknownWordLearner::inferred_flags(const u16& reading, const std::vector<u16>& surfaces) {
-    refresh();
     std::vector<bool> out(surfaces.size(), false);
+    if (!learn) return out;
+    refresh();
     const Entry* e = find_entry(reading);
     if (!e) return out;
     for (size_t i = 0; i < surfaces.size(); i++)
@@ -352,6 +358,10 @@ void UnknownWordLearner::clear_run() {
 // 積み上がった run を判定する。組み立てでなければ捨て、読みと表記の形を確かめる。
 // 既知語なら通常の学習へ回し、未知語なら回数を増やして通知する。
 void UnknownWordLearner::flush(const KnownFn& known) {
+    if (!learn) {
+        clear_run();
+        return;
+    }
     const bool assembled = run_surfaces_.size() >= 2 || run_truncated_;
     if (!assembled || run_surfaces_.empty()) {
         if (trace) {
@@ -497,6 +507,10 @@ void UnknownWordLearner::flush(const KnownFn& known) {
 // 末尾の表記が漢字などだけでなければ単語の境界とみなし、そこまでを flush して
 // 末尾の断片は捨てる。
 void UnknownWordLearner::settle_tail(const KnownFn& known) {
+    if (!learn) {
+        clear_run();
+        return;
+    }
     if (run_surfaces_.empty()) return;
     if (content_only(run_surfaces_.back())) return;
     run_surfaces_.pop_back();
@@ -506,6 +520,10 @@ void UnknownWordLearner::settle_tail(const KnownFn& known) {
 
 // 確定した 1 断片を run に積む。空の断片は境界として flush する。
 void UnknownWordLearner::observe(const u16& reading, const u16& surface, const KnownFn& known) {
+    if (!learn) {
+        clear_run();
+        return;
+    }
     refresh();
     if (reading.empty() || surface.empty()) {
         flush(known);
@@ -525,6 +543,7 @@ void UnknownWordLearner::observe(const u16& reading, const u16& surface, const K
 // 準候補をタップして確定したとき、run を経由せずに回数を 1 つ進める。
 // LOW の推し量りで準候補にしていたものは、ここで学習に進めて知らせる。
 void UnknownWordLearner::confirm_quasi(const u16& reading, const u16& surface) {
+    if (!learn) return;
     refresh();
     bool was_inferred = false;
     Confidence lv = Confidence::None;
@@ -547,6 +566,10 @@ void UnknownWordLearner::confirm_quasi(const u16& reading, const u16& surface) {
 }
 
 bool UnknownWordLearner::confirm_inferred() {
+    if (!learn) {
+        pending_ = {};
+        return false;
+    }
     if (!pending_.active) return false;
     const Pending p = pending_;
     pending_ = {};
@@ -555,6 +578,10 @@ bool UnknownWordLearner::confirm_inferred() {
 }
 
 bool UnknownWordLearner::confirm_inferred(const u16& reading, const u16& surface) {
+    if (!learn) {
+        pending_ = {};
+        return false;
+    }
     if (!pending_.active || reading.empty() || surface.empty()) return false;
     const Pending p = pending_;
     pending_ = {};
@@ -568,7 +595,7 @@ void UnknownWordLearner::cancel_inferred() {
 
 // 組み立て中の run が、消して諦めた読みとちょうど一致しているか (次の入力を始める前に判定する)。
 bool UnknownWordLearner::run_matches_abandoned() const {
-    if (abandoned_reading_.empty() || run_readings_.empty()) return false;
+    if (!learn || abandoned_reading_.empty() || run_readings_.empty()) return false;
     if (run_surfaces_.size() < 2 && !run_truncated_) return false;
     u16 reading;
     for (const auto& r : run_readings_) reading += r;
@@ -577,7 +604,7 @@ bool UnknownWordLearner::run_matches_abandoned() const {
 
 // 変換せず消した読みを覚える。読みとして不正なら消す。
 void UnknownWordLearner::note_abandoned_reading(const u16& reading) {
-    if (!infer || !valid_reading(reading)) {
+    if (!learn || !infer || !valid_reading(reading)) {
         abandoned_reading_.clear();
         return;
     }
@@ -588,7 +615,7 @@ void UnknownWordLearner::note_abandoned_reading(const u16& reading) {
 
 // 文の途中で確定した前の分を除いた、消した残りの読み。厳密な先頭一致と辞書の読みの区切りに使う。
 void UnknownWordLearner::note_deleted_tail(const u16& reading) {
-    if (!infer || reading.size() < 2 || reading.size() > 128 || !all_hiragana(reading)) {
+    if (!learn || !infer || reading.size() < 2 || reading.size() > 128 || !all_hiragana(reading)) {
         deleted_tail_.clear();
         deleted_at_ = {};
         return;
@@ -598,12 +625,17 @@ void UnknownWordLearner::note_deleted_tail(const u16& reading) {
 }
 
 void UnknownWordLearner::note_commit() {
+    if (!learn) return;
     commit_seq_++;
 }
 
 // 確定済みの末尾を 1 字削る。末尾が全部ひらがななら対応が崩れるので false を返し、
 // run は残す (呼び出し側が abandon_run する)。末尾の断片が 1 字なら run 全体を捨てる。
 bool UnknownWordLearner::truncate() {
+    if (!learn) {
+        clear_run();
+        return false;
+    }
     if (run_surfaces_.empty()) return false;
     if (all_hiragana(run_surfaces_.back())) return false;
     if (run_surfaces_.back().size() <= 1) {
@@ -622,6 +654,10 @@ void UnknownWordLearner::abandon_run() {
 
 // 明示的な run の境界。末尾を判定してから flush する。
 void UnknownWordLearner::end_run(const KnownFn& known) {
+    if (!learn) {
+        clear_run();
+        return;
+    }
     refresh();
     settle_tail(known);
     flush(known);

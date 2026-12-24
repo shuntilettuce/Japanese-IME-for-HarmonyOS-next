@@ -119,7 +119,7 @@ int main(int argc, char** argv) {
         v.tree_rs = 1; v.tree_re = 4; v.cand_short = 2; v.cand_scores = {0.9f, 0.1f}; v.cand_fork = 1;
         v.typed_heat = {0.5f, 1.5f};
         ComposerOptions o;
-        o.live_wait = true; o.half_symbols = u"!?"; o.ctx_max = 40; o.rctx_max = 7; o.punct = 2; o.private_mode = true; o.infer_readings = false;
+        o.live_wait = true; o.half_symbols = u"!?"; o.ctx_max = 40; o.rctx_max = 7; o.punct = 2; o.private_mode = true; o.infer_readings = false; o.learn_unknown_words = false;
         KeyEvent k;
         k.key = Key::Char; k.ch = u'R'; k.shift = true;
         wire::Writer w;
@@ -140,7 +140,8 @@ int main(int argc, char** argv) {
                           v2.tree[0].main[0].alts[0].second == 0.5f && v2.tree[0].p == 0.75f && v2.tree_re == 4 && v2.cand_short == 2 &&
                           v2.cand_scores == v.cand_scores && v2.cand_fork == 1 && v2.typed_heat == v.typed_heat && o2.live_wait &&
                           o2.half_symbols == u"!?" && o2.ctx_max == 40 &&
-                          o2.rctx_max == 7 && o2.punct == 2 && o2.private_mode && !o2.infer_readings && k2.key == Key::Char && k2.ch == u'R' && k2.shift;
+                          o2.rctx_max == 7 && o2.punct == 2 && o2.private_mode && !o2.infer_readings && !o2.learn_unknown_words &&
+                          k2.key == Key::Char && k2.ch == u'R' && k2.shift;
         printf("%s wire roundtrip\n", same ? "ok  " : "FAIL");
         if (!same) failures++;
         // 前の版 (proto 1): infer_readings と cand_inferred・notice を送らない。読むと既定のまま。すでに入っている古い DLL 用
@@ -158,9 +159,24 @@ int main(int argc, char** argv) {
                            v1.sugg == v.sugg && v1.sugg_text == v.sugg_text && v1.post == v.post &&
                            v1.tree.size() == 1 && v1.cand_scores == v.cand_scores && v1.cand_fork == 1 && v1.typed_heat == v.typed_heat &&
                            o1.live_wait && o1.half_symbols == u"!?" && o1.ctx_max == 40 && o1.rctx_max == 7 && o1.punct == 2 &&
-                           o1.private_mode && o1.infer_readings && k1.key == Key::Char && k1.ch == u'R' && k1.shift;
+                           o1.private_mode && o1.infer_readings && o1.learn_unknown_words && k1.key == Key::Char && k1.ch == u'R' && k1.shift;
         printf("%s wire roundtrip proto 1 (old DLL)\n", same1 ? "ok  " : "FAIL");
         if (!same1) failures++;
+        // 前の版 (proto 3): infer_readings までは送るが learn_unknown_words は送らない。読むと既定 (オン) のまま
+        wire::Writer w3;
+        wire::put(w3, v, 3);
+        wire::put(w3, o, 3);
+        wire::put(w3, k);
+        wire::Reader r3(w3.buf.data(), w3.buf.size());
+        const View v3 = wire::get_view(r3, 3);
+        const ComposerOptions o3 = wire::get_options(r3, 3);
+        const KeyEvent k3 = wire::get_key(r3);
+        const bool same3 = r3.ok() && r3.done() && v3.text == v.text && v3.notice_reading == v.notice_reading &&
+                           v3.notice_surface == v.notice_surface && o3.live_wait && o3.half_symbols == u"!?" &&
+                           o3.ctx_max == 40 && o3.rctx_max == 7 && o3.punct == 2 && o3.private_mode && !o3.infer_readings &&
+                           o3.learn_unknown_words && k3.key == Key::Char && k3.ch == u'R' && k3.shift;
+        printf("%s wire roundtrip proto 3 (previous version)\n", same3 ? "ok  " : "FAIL");
+        if (!same3) failures++;
         bool all_cut_bad = true;   // 途中で切れたものは ok() が false (読みすぎない)
         for (size_t n = 0; n + 1 < w.buf.size(); n += 7) {
             wire::Reader rc(w.buf.data(), n);
@@ -173,6 +189,13 @@ int main(int argc, char** argv) {
             wire::Reader rc(w1.buf.data(), n);
             wire::get_view(rc, 1);
             wire::get_options(rc, 1);
+            wire::get_key(rc);
+            if (rc.ok()) { all_cut_bad = false; break; }
+        }
+        for (size_t n = 0; n + 1 < w3.buf.size(); n += 7) {
+            wire::Reader rc(w3.buf.data(), n);
+            wire::get_view(rc, 3);
+            wire::get_options(rc, 3);
             wire::get_key(rc);
             if (rc.ok()) { all_cut_bad = false; break; }
         }
@@ -2451,6 +2474,48 @@ int main(int argc, char** argv) {
         }
 
         {
+            // 未知語を覚える (設定) がオフなら、組み立ての観察・学習・提案・候補出しをしない。保存した語はオンに戻すと復活する
+            UnknownWordLearner l;
+            l.learn = false;
+            std::vector<u16> inferred;
+            int learned = 0;
+            l.on_inferred = [&](const u16& r, const u16& s) { inferred.push_back(r + u"|" + s); };
+            l.on_learn = [&](const u16&, const u16&, bool) { learned++; };
+            l.note_abandoned_reading(u"おとまちうな");
+            l.note_deleted_tail(u"おとまちうなのこり");
+            l.observe(u"おと", u"音", unknown);
+            l.observe(u"まち", u"街", unknown);
+            l.observe(u"うな", u"ウナ", unknown);
+            l.end_run(unknown);
+            expect("unknown: setting off no proposal or learn callback",
+                   inferred.empty() && learned == 0 && !l.has_pending_inferred() ? u"yes" : u"no", u"yes");
+            l.learn = true;
+            l.refresh();
+            expect("unknown: setting off does not learn run",
+                   l.count(u"おとまちうな", u"音街ウナ") == 0 && l.quasi_candidates(u"おとまちうな").empty() &&
+                       l.candidates(u"おとまちうな").empty() && !l.has_pending_inferred() ? u"yes" : u"no",
+                   u"yes");
+            l.observe(u"おと", u"音", unknown);
+            l.observe(u"まち", u"街", unknown);
+            l.observe(u"うな", u"ウナ", unknown);
+            l.end_run(unknown);
+            l.observe(u"おと", u"音", unknown);
+            l.observe(u"まち", u"街", unknown);
+            l.observe(u"うな", u"ウナ", unknown);
+            l.end_run(unknown);
+            expect("unknown: setting on learns as before", has(l.candidates(u"おとまちうな"), u"音街ウナ") ? u"yes" : u"no", u"yes");
+            l.learn = false;
+            expect("unknown: setting off hides learned candidates",
+                   l.candidates(u"おとまちうな").empty() && l.quasi_candidates(u"おとまちうな").empty() &&
+                       l.count(u"おとまちうな", u"音街ウナ") == 0 && l.level(u"おとまちうな", u"音街ウナ") == Confidence::None ? u"yes" : u"no",
+                   u"yes");
+            l.learn = true;
+            l.refresh();
+            expect("unknown: setting back on restores learned candidates",
+                   has(l.candidates(u"おとまちうな"), u"音街ウナ") ? u"yes" : u"no", u"yes");
+        }
+
+        {
             // 設定がオフなら A・B の推し量りをしない
             UnknownWordLearner l;
             l.infer = false;
@@ -2471,6 +2536,13 @@ int main(int argc, char** argv) {
             Settings r;
             load_settings(work / "infer_settings.json", r);
             expect("inferred: setting saved off", !r.infer_readings ? u"yes" : u"no", u"yes");
+            Settings u;
+            expect("unknown: learn setting default on", u.learn_unknown_words ? u"yes" : u"no", u"yes");
+            u.learn_unknown_words = false;
+            save_settings(work / "learn_unknown_settings.json", u);
+            Settings ur;
+            load_settings(work / "learn_unknown_settings.json", ur);
+            expect("unknown: learn setting saved off", !ur.learn_unknown_words ? u"yes" : u"no", u"yes");
         }
 
         {
@@ -2578,6 +2650,20 @@ int main(int argc, char** argv) {
                                chk.level(u"しゅん", u"俊値") == Confidence::High &&
                                chk.count(u"しゅんち", u"俊値") == 1 && !chk.is_inferred(u"しゅんち", u"俊値") ? u"yes" : u"no",
                            u"yes");
+                }
+                {
+                    fs::remove(uf, ec);
+                    Composer uc(&uconv, &ulearn, &udict, uf);
+                    uc.options.learn_unknown_words = false;
+                    play(uc);
+                    expect("unknown notice: off shows no notice",
+                           uc.view().notice.empty() && uc.view().notice_reading.empty() &&
+                               uc.view().notice_surface.empty() ? u"yes" : u"no",
+                           u"yes");
+                    UnknownWordLearner chk(uf);
+                    chk.refresh();
+                    expect("unknown notice: off does not learn assembled run",
+                           chk.count(u"しゅんち", u"俊値") == 0 && !chk.has_pending_inferred() ? u"yes" : u"no", u"yes");
                 }
                 fs::remove(udf, ec);
                 fs::remove(lf, ec);
