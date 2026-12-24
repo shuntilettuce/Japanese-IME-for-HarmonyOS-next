@@ -24,7 +24,7 @@ public:
     // sugg = 提案 (いちばん下の行の左に札で並べる)。sugg_sel = 選んでいる提案 (-1 = 提案の列に入っていない)
     void show(const std::vector<u16>& cands, int sel, const RECT& anchor, HWND owner, const std::vector<u16>& sugg = {},
               int sugg_sel = -1, const std::vector<u16>& notes = {}, const std::vector<bool>& inferred = {},
-              const u16& notice = {});   // notes = 候補の右に薄く添える種類、inferred = 推し量って覚えた候補、notice = 下の知らせ
+              const std::wstring& notice = {});   // notes = 候補の右に薄く添える種類、inferred = 推し量って覚えた候補、notice = 下の新語追加の本文
     // 候補の木 (候補の上の帯)。rs〜re = 選んでいる文節の読みの区間。空なら帯を出さない。show の前に呼ぶ
     // short_n = 先頭の木の候補の数 (選ぶ位置がこれ未満のあいだは、これだけを出す。0 = 全部)
     void set_tree(const std::vector<TreeNode>& tree, int rs, int re, int short_n = 0, const std::vector<float>& scores = {}, int fork = -1) {
@@ -36,12 +36,17 @@ public:
     bool visible() const { return (hwnd_ && IsWindowVisible(hwnd_)) || (thwnd_ && IsWindowVisible(thwnd_)); }
     std::function<void(int)> on_click;   // 候補をマウスで選んだ (候補の番号)
     std::function<void(int)> on_sugg_click;   // 提案をマウスで選んだ (提案の番号)
+    std::function<void()> on_notice_cancel;   // 新語追加の「キャンセル」
+    std::function<void()> on_notice_add;      // 新語追加の「追加」
+    std::function<void()> on_notice_edit;     // 新語追加の「編集」
+    std::function<void()> on_notice_timeout;  // 知らせの時間切れ (キャンセルと同じ扱い)
     std::wstring label;                        // 下の行の頭の字 (空なら「提案 Shift+↓」。文の流れの続きでは「続き Tab」)
     std::string theme = "auto";          // auto (Windows に合わせる)・light・dark
 
 private:
     static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l);
     void paint(HDC dc);
+    void paint_notice(HDC dc);
     void layout();
     void layout_tree(HDC dc);
     void paint_tree(Gdiplus::Graphics& g, HDC dc);
@@ -61,8 +66,10 @@ private:
     std::vector<u16> notes_;
     std::vector<bool> inferred_;
     std::vector<u16> sugg_;
-    u16 notice_;                      // 推し量って覚えたときの短い知らせ (窓の下に 4 秒ほど)
+    std::wstring notice_;             // 新語追加の確認の本文 (窓の下に 10 秒ほど、または操作まで)
     ULONGLONG notice_until_ = 0;
+    RECT notice_title_rc_ = {}, notice_body_rc_ = {};
+    RECT notice_cancel_rc_ = {}, notice_add_rc_ = {}, notice_edit_rc_ = {};
     std::vector<std::pair<int, int>> sugg_x_;   // 提案の札の左右 (当たり判定)
     int sugg_sel_ = -1;
     int sel_ = 0, page_ = 0;

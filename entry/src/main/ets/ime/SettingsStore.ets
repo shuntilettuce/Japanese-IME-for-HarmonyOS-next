@@ -25,6 +25,10 @@ export interface KeyboardSettings {
   numericPadEnabled: boolean;
   // AI学習 (既定オフ): 確定した文から、変換の点に上乗せする小さいモデルを端末の中で育てる
   aiLearn: boolean;
+  // 未知語を覚える (既定オン): 組み立てた未知語・推し量った読み・新語追加・準候補をまとめて止める
+  learnUnknownWords: boolean;
+  // 読みを推し量って覚える (既定オン): 消した読み・消した文の続きから読みを推し量る
+  inferReadings: boolean;
   // 声の入力 (β、既定オフ)。オンなら何も入力していない時に候補バーの左端にマイクが出る
   voiceEnabled: boolean;
   // 声の入力の学習 (β、既定オフ)
@@ -120,6 +124,8 @@ const DEFAULTS: KeyboardSettings = {
   conversionEngine: 'ai',
   numericPadEnabled: false,
   aiLearn: false,
+  learnUnknownWords: true,
+  inferReadings: true,
   voiceEnabled: false,
   voiceLearn: false,
   hapticEnabled: false,
@@ -175,6 +181,8 @@ export class SettingsStore {
       const side = await prefs.get('oneHandedSide', DEFAULTS.oneHandedSide);
       const numericPad = await prefs.get('numericPadEnabled', DEFAULTS.numericPadEnabled);
       const aiLearn = await prefs.get('aiLearn', DEFAULTS.aiLearn);
+      const learnUnknownWords = await prefs.get('learnUnknownWords', DEFAULTS.learnUnknownWords);
+      const inferReadings = await prefs.get('inferReadings', DEFAULTS.inferReadings);
       const voiceEnabled = await prefs.get('voiceEnabled', DEFAULTS.voiceEnabled);
       const voiceLearn = await prefs.get('voiceLearn', DEFAULTS.voiceLearn);
       const haptic = await prefs.get('hapticEnabled', DEFAULTS.hapticEnabled);
@@ -219,6 +227,8 @@ export class SettingsStore {
         conversionEngine: DEFAULTS.conversionEngine,
         numericPadEnabled: numericPad === true,
         aiLearn: aiLearn === true,
+        learnUnknownWords: learnUnknownWords !== false,
+        inferReadings: inferReadings !== false,
         voiceEnabled: voiceEnabled === true,
         voiceLearn: voiceLearn === true,
         hapticEnabled: haptic === true,
@@ -260,6 +270,8 @@ export class SettingsStore {
         conversionEngine: DEFAULTS.conversionEngine,
         numericPadEnabled: DEFAULTS.numericPadEnabled,
         aiLearn: DEFAULTS.aiLearn,
+        learnUnknownWords: DEFAULTS.learnUnknownWords,
+        inferReadings: DEFAULTS.inferReadings,
         voiceEnabled: DEFAULTS.voiceEnabled,
         voiceLearn: DEFAULTS.voiceLearn,
         hapticEnabled: DEFAULTS.hapticEnabled,
@@ -353,6 +365,24 @@ export class SettingsStore {
     try {
       const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
       await prefs.put('aiLearn', enabled);
+      await prefs.flush();
+    } catch (_e) {}
+  }
+
+  static async saveLearnUnknownWords(context: common.Context, enabled: boolean): Promise<void> {
+    InputLog.recordSetting('learnUnknownWords', String(enabled));
+    try {
+      const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
+      await prefs.put('learnUnknownWords', enabled);
+      await prefs.flush();
+    } catch (_e) {}
+  }
+
+  static async saveInferReadings(context: common.Context, enabled: boolean): Promise<void> {
+    InputLog.recordSetting('inferReadings', String(enabled));
+    try {
+      const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
+      await prefs.put('inferReadings', enabled);
       await prefs.flush();
     } catch (_e) {}
   }

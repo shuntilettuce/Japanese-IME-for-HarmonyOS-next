@@ -144,6 +144,18 @@ private:
     int index_;
 };
 
+// 新語追加の確認 (Linux には登録の画面が無いので、追加・キャンセルだけを候補の窓に出す)
+class NoticeCandidate : public fcitx::CandidateWord {
+public:
+    NoticeCandidate(ShuntiEngine* engine, bool add)
+        : fcitx::CandidateWord(fcitx::Text(add ? "追加" : "キャンセル")), engine_(engine), add_(add) {}
+    void select(fcitx::InputContext* ic) const override { engine_->state(ic)->noticeAction(add_); }
+
+private:
+    ShuntiEngine* engine_;
+    bool add_;
+};
+
 }  // namespace
 
 Core::Core() : learning(user_dir() / "learned.json"), dict(user_dir() / "userdict.json"), style(user_dir() / "style.json") {
@@ -282,15 +294,18 @@ void ShuntiState::apply() {
         }
         panel.setCandidateList(std::move(list));
     }
-    // 読みを推し量って覚えたときの知らせ (更新の確認と同じ notify-send。裏のスレッドで、打鍵を待たせない)
-    if (v.notice_id != 0 && v.notice_id != last_notice_id_) {
-        last_notice_id_ = v.notice_id;
-        const std::string msg = to_utf8(v.notice);
-        std::thread([msg] {
-            const char* argv[] = {"notify-send", "-a", "shunti IME", "-i", "shunti-ime", "shunti IME", msg.c_str(), nullptr};
-            pid_t pid;
-            if (posix_spawnp(&pid, "notify-send", nullptr, nullptr, const_cast<char* const*>(argv), environ) == 0) waitpid(pid, nullptr, 0);
-        }).detach();
+    // 新語追加の確認 (推し量った読みの提案)。Linux にはユーザー辞書の登録画面が無いので、
+    // 編集は出さず、追加・キャンセルだけを候補の窓に出す。時間切れは無く、次の打鍵でキャンセルになる。
+    if (!v.notice.empty() && !(v.cand_open && !v.cands.empty())) {
+        panel.setAuxUp(fcitx::Text("新語追加"));
+        panel.setAuxDown(fcitx::Text(to_utf8(v.notice)));
+        auto list = std::make_unique<fcitx::CommonCandidateList>();
+        list->setPageSize(2);
+        list->setLayoutHint(fcitx::CandidateLayoutHint::Horizontal);
+        list->setLabels({"", ""});
+        list->append<NoticeCandidate>(engine_, false);
+        list->append<NoticeCandidate>(engine_, true);
+        panel.setCandidateList(std::move(list));
     }
     ic_->updatePreedit();
     ic_->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
@@ -308,6 +323,12 @@ void ShuntiState::cancel() {
 
 void ShuntiState::selectCandidate(int index) {
     composer_.select_candidate(index);
+    apply();
+}
+
+void ShuntiState::noticeAction(bool add) {
+    if (add) composer_.confirm_inferred();
+    else composer_.cancel_inferred();
     apply();
 }
 
@@ -341,7 +362,8 @@ void ShuntiEngine::applyConfig(Composer& c) const {
     c.options.digits_fullwidth = *config_.digitsFullwidth;
     c.options.punct = *config_.punct;
     c.options.punct_commit = *config_.punctCommit;
-    c.options.infer_readings = *config_.inferReadings;
+    c.options.learn_unknown_words = *config_.learnUnknownWords;
+    c.options.infer_readings = *config_.inferReadings && *config_.learnUnknownWords;
     // AI学習 (既定オフ)。変わらなければ何もしない
     if (core_) core_->conv.set_ai_learn(*config_.aiLearn ? user_dir() / "ai_learn.bin" : fs::path());
 }

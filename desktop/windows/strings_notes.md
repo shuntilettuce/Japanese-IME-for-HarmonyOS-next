@@ -210,3 +210,11 @@ desktop/windows の画面に出る日本語の文言。番号は strings.json �
 | 305〜307 | 声の入力の学習 (β)・声の学習をリセット・確認 | settings_app.cpp (12/09。学習は既定オフ、voice_learn.tsv を消す) |
 | 309〜311 | 通信が途中で切れました・SHA-256 が無い・中身が違う | update.cpp (更新の zip を入れる前に、GitHub の Release の SHA-256 と比べる。12/22) |
 | 312 | 読みを推し量って覚える | settings_app.cpp (学習の欄。既定はオン。12/24) |
+| 313 | 直接入力 | settings_app.cpp (詳細設定のテンキー) |
+| 314 | 単語の前後の空白を取り除く | settings_app.cpp (辞書の読み込み・新規登録。既定はオン) |
+| 315 | 新語追加 | cand_window.cpp (推し量った読みの確認の見出し。12/24) |
+| 316 | 「%s」を「%s」で覚えますか | cand_window.cpp (確認の本文。表記・読みの順) |
+| 317 | キャンセル | cand_window.cpp (新語追加のボタン) |
+| 318 | 追加 | cand_window.cpp (新語追加のボタン) |
+| 319 | 編集 | cand_window.cpp (新語追加のボタン。読みと表記を直す) |
+| 320 | 未知語を覚える | settings_app.cpp (学習の欄。既定はオン。オフで「読みを推し量って覚える」を止める。12/24) |

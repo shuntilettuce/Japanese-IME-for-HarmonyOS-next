@@ -96,6 +96,9 @@ class Engine private constructor(private var handle: Long, private val slurs: Re
     fun complete(prefix: String, max: Int = 3, maxExtra: Int = 6): List<String> =
         if (handle == 0L || prefix.isEmpty()) emptyList() else nativeComplete(handle, prefix, maxExtra, max).toList()
 
+    fun hasWord(reading: String, surface: String): Boolean =
+        if (handle == 0L || reading.isEmpty() || surface.isEmpty()) false else nativeHasWord(handle, reading, surface)
+
     /**
      * 提案を候補に混ぜず分けて出すか。豆腐になる字の除外はエンジンでは切る (端末で Paint.hasGlyph で調べる:
      * Android 15 から AOSP に Noto Serif Hentaigana が入り、変体仮名も出る端末がある)
@@ -169,6 +172,7 @@ class Engine private constructor(private var handle: Long, private val slurs: Re
         @JvmStatic private external fun nativePhraseEnds(h: Long, kana: String, top: String): IntArray
         @JvmStatic private external fun nativeUserClear(h: Long)
         @JvmStatic private external fun nativeComplete(h: Long, prefix: String, maxExtra: Int, maxOut: Int): Array<String>
+        @JvmStatic private external fun nativeHasWord(h: Long, reading: String, surface: String): Boolean
         @JvmStatic private external fun nativeAiSet(h: Long, path: String)
         @JvmStatic private external fun nativeAiLearn(h: Long, ctx: String, reading: String, text: String): Float
         /** 品詞の表 (Pos が使う) */

@@ -38,10 +38,13 @@ public:
     using KnownAssemblyFn = std::function<void(const u16&, const u16&)>;
     // 未知語として数えたときの通知。confirmed は変換せず消した読みと一致したか (入力ログ用)。
     using LearnedFn = std::function<void(const u16&, const u16&, bool)>;
-    // 推し量った読み (消した読み・消した文の続き) で覚えたときの通知 (読み, 表記)。
+    // 推し量った読み (消した読み・消した文の続き) の提案ができたときの通知 (読み, 表記)。
+    // HIGH/MID はここでは覚えず pending に残す。confirm_inferred で初めて覚える。
     using InferredFn = std::function<void(const u16&, const u16&)>;
     // 辞書の照合 (読み, 表記)。MID の区切り照合に使う。変換器の has_word を渡す。
     using DictFn = std::function<bool(const u16&, const u16&)>;
+    // デバッグ用の記録 (Windows のデバッグビルドだけが受け取る)。what = 何をしたか、extra = 補足。
+    using TraceFn = std::function<void(const char* what, const u16& reading, const u16& surface, const std::string& extra)>;
 
     explicit UnknownWordLearner(std::filesystem::path file = {}) : file_(std::move(file)) {
         now = [] { return std::chrono::steady_clock::now(); };
@@ -56,8 +59,11 @@ public:
     KnownAssemblyFn on_known_assembly;
     LearnedFn on_learn;
     InferredFn on_inferred;
+    TraceFn trace;
     // MID の照合に使う辞書引き。空なら HIGH とカタカナのひらがな形だけを照合する。
     DictFn has_word;
+    // 未知語を覚えるか (設定)。オフなら組み立ての観察・学習・提案・候補出しをしない (保存は残す)。
+    bool learn = true;
     // 読みを推し量って覚えるか (設定)。オフなら A・B の推し量りをしない。
     bool infer = true;
     // 時刻 (試験で 60 秒を進めるため差し替えられる)
@@ -80,10 +86,28 @@ public:
     // 候補の並びに合わせて、推し量った読みで覚えた表記かを返す (まとめて 1 回だけ読み直す)。
     std::vector<bool> inferred_flags(const u16& reading, const std::vector<u16>& surfaces);
 
+    struct Pending {
+        bool active = false;
+        u16 reading;
+        u16 surface;
+        Confidence level = Confidence::None;
+    };
+
+    // 確定待ちの推し量った読み (HIGH/MID)。無ければ active = false。
+    const Pending& pending_inferred() const { return pending_; }
+    bool has_pending_inferred() const { return pending_.active; }
+    // 提案をそのまま覚える / 編集後の (読み, 表記) で覚える。pending が無ければ false。
+    bool confirm_inferred();
+    bool confirm_inferred(const u16& reading, const u16& surface);
+    // 提案を捨てる (推し量った読みでは学習しない)。
+    void cancel_inferred();
+
     // 確定した 1 断片を run に積む。次の確定か end_run で、つながった読みと表記を判定する。
     void observe(const u16& reading, const u16& surface, const KnownFn& known);
     // 準候補をタップして確定したとき、run を経由せずに回数を 1 つ進める。
     void confirm_quasi(const u16& reading, const u16& surface);
+    // 組み立て中の run が、消して諦めた読みとちょうど一致しているか (次の入力を始める前に判定する)。
+    bool run_matches_abandoned() const;
     // 変換せずに消した読みを 1 回だけ覚える。次に同じ読みを組み立てたら confirmed を立てる。
     void note_abandoned_reading(const u16& reading);
     u16 abandoned_reading() const { return abandoned_reading_; }
@@ -130,6 +154,7 @@ private:
     void clear_run();
 
     std::vector<Entry> entries_;
+    Pending pending_;
     // 現在の run。断片の読みと表記を並行に持ち、末尾の表記が漢字などだけで確定したら flush する。
     std::vector<u16> run_readings_;
     std::vector<u16> run_surfaces_;
@@ -155,7 +180,7 @@ private:
     uint64_t version_ = 0;
 };
 
-// 推し量った読みで覚えたときの通知の文言 (候補から消すと忘れます)。
+// 推し量った読みの確認に出す文言 (「X」を「よみ」で覚えますか)。
 u16 inferred_notice(const u16& surface, const u16& reading);
 
 }  // namespace shunti

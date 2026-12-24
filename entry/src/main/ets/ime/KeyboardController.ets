@@ -18,7 +18,8 @@ import { SettingsStore, KeyboardSettings, isDarkFromConfiguration, isDarkFromRes
 import { findPredictiveCompletion } from './PredictivePhrases';
 import { NextWordPredictor } from './NextWordPredictor';
 import { PredictiveConversion } from './PredictiveConversion';
-import { UnknownWordLearner } from './UnknownWordLearner';
+import { UnknownWordLearner, inferredNotice } from './UnknownWordLearner';
+import type { LearnedStore } from './UnknownWordLearner';
 import { ShortTermMemory } from './ShortTermMemory';
 // デバッグビルドでだけ記録する (BuildProfile.DEBUG に連動、InputLog.ets 冒頭参照)。
 import { InputLog, DEBUG_INPUT_LOG, SECURE_PATTERNS } from './InputLog';
@@ -231,6 +232,144 @@ function variantTarget(c: string, kind: string): string | undefined {
   const target = ring.find((r: string) => set.includes(r));
   if (target === undefined) { return undefined; }
   return c !== target ? target : ring.find((r: string) => isPlainKana(r));
+}
+
+function isKanaReadingForOrder(s: string): boolean {
+  if (s.length === 0) { return false; }
+  for (let i = 0; i < s.length; i++) {
+    const x = s.charCodeAt(i);
+    if (!((x >= 0x3041 && x <= 0x3096) || x === 0x30FC)) { return false; }
+  }
+  return true;
+}
+
+function isKanaCodeForOrder(x: number): boolean {
+  return (x >= 0x3041 && x <= 0x3096) || (x >= 0x30A1 && x <= 0x30FA) || x === 0x30FC;
+}
+
+function isKanjiCodeForOrder(x: number): boolean {
+  return (x >= 0x4E00 && x <= 0x9FFF) || (x >= 0x3400 && x <= 0x4DBF);
+}
+
+function hiraCodeForOrder(x: number): number {
+  return x >= 0x30A1 && x <= 0x30FA ? x - 0x60 : x;
+}
+
+function isExtraSuggestionKindForOrder(kind: number): boolean {
+  return kind === 4 || kind === 6 || kind === 7;
+}
+
+function isExtraSurfaceForOrder(s: string): boolean {
+  if (s.length === 0) { return false; }
+  let word = false;
+  let latin = false;
+  let special = false;
+  let emoji = false;
+  for (let i = 0; i < s.length; i++) {
+    const x = s.charCodeAt(i);
+    if (isKanaCodeForOrder(x) || isKanjiCodeForOrder(x) || x === 0x3005 || x === 0x3007) { word = true; }
+    if ((x >= 0xD800 && x <= 0xDFFF) || (x >= 0x2600 && x <= 0x27BF) || (x >= 0x2B00 && x <= 0x2BFF)) { emoji = true; }
+    if ((x >= 0x61 && x <= 0x7A) || (x >= 0x41 && x <= 0x5A) || (x >= 0xFF21 && x <= 0xFF5A) ||
+      (x >= 0x0370 && x <= 0x052F) || (x >= 0x0250 && x <= 0x02AF)) { latin = true; }
+    if (x === 0x28 || x === 0x29 || x === 0x5B || x === 0x5D || x === 0x7B || x === 0x7D) { special = true; }
+  }
+  return !word && (emoji || latin || special);
+}
+
+function uniformKanaEqForOrder(s: string, r: string): boolean {
+  if (s.length === 0) { return false; }
+  let hasH = false;
+  let hasK = false;
+  let norm = '';
+  for (let i = 0; i < s.length; i++) {
+    const x = s.charCodeAt(i);
+    if (!isKanaCodeForOrder(x)) { return false; }
+    if (x >= 0x30A1 && x <= 0x30FA) { hasK = true; } else if (x !== 0x30FC) { hasH = true; }
+    norm += String.fromCharCode(hiraCodeForOrder(x));
+  }
+  if (hasH && hasK) { return false; }
+  let rn = '';
+  for (let i = 0; i < r.length; i++) { rn += String.fromCharCode(hiraCodeForOrder(r.charCodeAt(i))); }
+  return norm === rn;
+}
+
+function mixedKanaScriptForOrder(s: string): boolean {
+  let h = false;
+  let k = false;
+  for (let i = 0; i < s.length; i++) {
+    const x = s.charCodeAt(i);
+    if (x >= 0x3041 && x <= 0x3096) { h = true; } else if (x >= 0x30A1 && x <= 0x30FA) { k = true; }
+  }
+  return h && k;
+}
+
+function allKanjiForOrder(s: string): boolean {
+  if (s.length === 0) { return false; }
+  for (let i = 0; i < s.length; i++) {
+    if (!isKanjiCodeForOrder(s.charCodeAt(i))) { return false; }
+  }
+  return true;
+}
+
+function sharedKanjiForOrder(a: string, b: string): number {
+  let n = 0;
+  for (let i = 0; i < a.length; i++) {
+    const x = a.charCodeAt(i);
+    if (isKanjiCodeForOrder(x) && b.indexOf(a.charAt(i)) >= 0) { n++; }
+  }
+  return n;
+}
+
+function trailingKanaSuffixForOrder(c: string, r: string): boolean {
+  let hasKanji = false;
+  for (let i = 0; i < c.length; i++) {
+    if (isKanjiCodeForOrder(c.charCodeAt(i))) { hasKanji = true; }
+  }
+  if (!hasKanji) { return false; }
+  let tail = '';
+  for (let i = c.length - 1; i >= 0; i--) {
+    const x = c.charCodeAt(i);
+    if (!isKanaCodeForOrder(x)) { break; }
+    tail = String.fromCharCode(hiraCodeForOrder(x)) + tail;
+  }
+  if (tail.length < 2) { return false; }
+  let rn = '';
+  for (let i = 0; i < r.length; i++) { rn += String.fromCharCode(hiraCodeForOrder(r.charCodeAt(i))); }
+  return rn.endsWith(tail);
+}
+
+function isVariantOfTopForOrder(reading: string, top: string, cand: string): boolean {
+  if (cand === top) { return true; }
+  if (isExtraSurfaceForOrder(cand)) { return false; }
+  let jp = false;
+  for (let i = 0; i < cand.length; i++) {
+    const x = cand.charCodeAt(i);
+    if (isKanaCodeForOrder(x) || isKanjiCodeForOrder(x) || x === 0x3005 || x === 0x3007) { jp = true; }
+  }
+  if (!jp) { return false; }
+  if (!mixedKanaScriptForOrder(top) && uniformKanaEqForOrder(cand, reading)) { return true; }
+  let hasKanji = false;
+  for (let i = 0; i < cand.length; i++) {
+    if (isKanjiCodeForOrder(cand.charCodeAt(i))) { hasKanji = true; }
+  }
+  if (hasKanji) {
+    const shared = sharedKanjiForOrder(top, cand);
+    if (shared >= 2) { return true; }
+    if (shared >= 1 && allKanjiForOrder(top) && allKanjiForOrder(cand)) { return true; }
+    if (trailingKanaSuffixForOrder(cand, reading)) { return true; }
+  }
+  return false;
+}
+
+function lastVariantIndexForOrder(reading: string, cands: string[]): number {
+  if (cands.length === 0) { return 0; }
+  const lim = Math.min(cands.length, 20);
+  let last = 0;
+  for (let i = 1; i < lim; i++) {
+    if (isExtraSurfaceForOrder(cands[i])) { continue; }
+    if (isVariantOfTopForOrder(reading, cands[0], cands[i])) { last = i; }
+  }
+  return last;
 }
 
 // Cycles through all applicable variants of a kana character on repeated taps.
@@ -719,6 +858,10 @@ export class InputHandler {
   // 辞書の自由入力中に、確定文字の送り先を切り替えるための印。
   // '' = ホストアプリ / 'yomi' | 'word' = パネル内のその欄。
   private captureTarget: string = '';
+  // 新語追加の確認 (推し量った読みの提案)。確認待ちの間は学習しない
+  private pendingInferTimer: number = -1;
+  private pendingInferToken: number = 0;
+  private pendingEditActive: boolean = false;
   // パスワードの欄か (onInputStart で判定)。打った字は組み立てずそのまま入れ、学習・文の流れ・括弧の自動閉じを通さない。
   private secureField: boolean = false;
   private suppressedDirty: boolean = false;
@@ -835,7 +978,7 @@ export class InputHandler {
       })
       .then((val: dataPreferences.ValueType) => {
         try {
-          const data = JSON.parse(String(val)) as Record<string, Record<string, number>>;
+          const data = JSON.parse(String(val)) as LearnedStore;
           UnknownWordLearner.setLearned(data);
         } catch (_e) {
           InputHandler.keepBroken(this.unknownWordPrefs, val);
@@ -880,6 +1023,22 @@ export class InputHandler {
       KanaKanjiConverter.recordChoice(r, s);
       this.saveLearning();
       InputLog.recordKnownAssembly(r, s);
+    };
+    UnknownWordLearner.hasWord = (r: string, s: string): boolean => AiConverter.hasWord(r, s);
+    UnknownWordLearner.onInferred = (r: string, s: string) => {
+      this.saveUnknownWords();
+      const p = UnknownWordLearner.getPending();
+      if (p === undefined || this.pendingEditActive) { return; }
+      this.pendingInferToken++;
+      const token = this.pendingInferToken;
+      if (this.pendingInferTimer >= 0) { clearTimeout(this.pendingInferTimer); }
+      this.pendingInferTimer = setTimeout(() => {
+        if (token === this.pendingInferToken && !this.pendingEditActive &&
+            UnknownWordLearner.getPending() !== undefined) {
+          this.cancelPendingInferred();
+        }
+      }, 10000);
+      this.publishPendingInferred();
     };
     // 必ず最後。収集の初期化で例外が出ても、上の本来の初期化を巻き込まない。
     this.setupInputLog(ctx);
@@ -1011,6 +1170,8 @@ export class InputHandler {
         AppStorage.setOrCreate('numericPadEnabled', s.numericPadEnabled);
         AppStorage.setOrCreate('aiLearn', s.aiLearn);
         if (this.imeContext) { AiConverter.setAiLearn(s.aiLearn, this.imeContext.filesDir); }
+        this.applyLearnUnknownWords(s.learnUnknownWords);
+        this.applyInferReadings(s.inferReadings);
         AppStorage.setOrCreate('voiceEnabled', s.voiceEnabled);
         AppStorage.setOrCreate('voiceLearn', s.voiceLearn);
         // 提案を分ける・英数字キーボードの変換・キーボード内の表示は設定を廃止して決め打ち
@@ -1546,6 +1707,44 @@ export class InputHandler {
     }
   }
 
+  // 未知語を覚える (設定、既定オン)
+  applyLearnUnknownWords(enabled: boolean): void {
+    AppStorage.setOrCreate('learnUnknownWords', enabled);
+    UnknownWordLearner.learn = enabled;
+    if (!enabled) {
+      this.pendingEditActive = false;
+      UnknownWordLearner.cancelInferred();
+      this.clearPendingInferred();
+      UnknownWordLearner.abandonRun();
+    }
+    this.publishDictRows();
+  }
+
+  setLearnUnknownWords(enabled: boolean): void {
+    this.applyLearnUnknownWords(enabled);
+    if (this.imeContext) {
+      SettingsStore.saveLearnUnknownWords(this.imeContext, enabled);
+    }
+  }
+
+  // 読みを推し量って覚える (設定、既定オン)
+  applyInferReadings(enabled: boolean): void {
+    AppStorage.setOrCreate('inferReadings', enabled);
+    UnknownWordLearner.infer = enabled;
+    if (!enabled && (UnknownWordLearner.getPending() !== undefined || this.pendingEditActive)) {
+      this.pendingEditActive = false;
+      UnknownWordLearner.cancelInferred();
+      this.clearPendingInferred();
+    }
+  }
+
+  setInferReadings(enabled: boolean): void {
+    this.applyInferReadings(enabled);
+    if (this.imeContext) {
+      SettingsStore.saveInferReadings(this.imeContext, enabled);
+    }
+  }
+
   // ---- 声の入力 (2026-12-09) ----
   // Android 版 KkcIme と同じ流れ: 何も入力していない時に候補バーの左端にマイク。押すと声の画面を出して録音し、
   // もう一度押す (か「確定」) で止めて変換する。声はこの端末の中だけで変換し、外には送らない
@@ -2045,13 +2244,16 @@ export class InputHandler {
   private static readonly SUGGEST_MIN_COUNT = 2;
 
   getUnknownWordSuggestions(): string[] {
+    if (!UnknownWordLearner.learn) { return []; }
     const counts = UnknownWordLearner.getLearned();
     const rows: string[] = [];
     for (const reading of Object.keys(counts)) {
       const entry = counts[reading];
       for (const surface of Object.keys(entry)) {
-        if (entry[surface] < InputHandler.SUGGEST_MIN_COUNT) { continue; }
-        rows.push(`${reading}\t${surface}\t${entry[surface]}`);
+        const v = entry[surface];
+        const count = typeof v === 'number' ? v : v.count;
+        if (count < InputHandler.SUGGEST_MIN_COUNT) { continue; }
+        rows.push(`${reading}\t${surface}\t${count}`);
       }
     }
     rows.sort((a: string, b: string) => {
@@ -2151,7 +2353,59 @@ export class InputHandler {
   // 打つキーが無い。登録欄はキーボードを残したまま候補バーの位置に出す
   // (DictEditBar)。ここではそのモードに入り、設定パネルを畳んで、最初の欄を
   // 掴むところまでを行う。
+  private publishPendingInferred(): void {
+    const p = UnknownWordLearner.getPending();
+    AppStorage.setOrCreate('pendingInferredActive', p !== undefined);
+    AppStorage.setOrCreate('pendingInferredReading', p !== undefined ? p.reading : '');
+    AppStorage.setOrCreate('pendingInferredSurface', p !== undefined ? p.surface : '');
+  }
+
+  private clearPendingInferred(): void {
+    this.pendingInferToken++;
+    if (this.pendingInferTimer >= 0) { clearTimeout(this.pendingInferTimer); this.pendingInferTimer = -1; }
+    this.pendingEditActive = false;
+    this.publishPendingInferred();
+  }
+
+  private dismissPendingInferred(): void {
+    if (this.pendingEditActive || UnknownWordLearner.getPending() === undefined) { return; }
+    UnknownWordLearner.cancelInferred();
+    this.clearPendingInferred();
+  }
+
+  private resetPendingInferred(): void {
+    UnknownWordLearner.cancelInferred();
+    this.clearPendingInferred();
+  }
+
+  confirmPendingInferred(): void {
+    if (!UnknownWordLearner.confirmInferred()) { return; }
+    this.clearPendingInferred();
+    this.saveUnknownWords();
+  }
+
+  cancelPendingInferred(): void {
+    UnknownWordLearner.cancelInferred();
+    this.clearPendingInferred();
+  }
+
+  beginPendingInferredEdit(): void {
+    const p = UnknownWordLearner.getPending();
+    if (p === undefined) { return; }
+    this.pendingInferToken++;
+    if (this.pendingInferTimer >= 0) { clearTimeout(this.pendingInferTimer); this.pendingInferTimer = -1; }
+    this.pendingEditActive = true;
+    AppStorage.setOrCreate('keyboardSubMode', 'kana');
+    AppStorage.setOrCreate('dictEditYomi', p.reading);
+    AppStorage.setOrCreate('dictEditWord', p.surface);
+    AppStorage.setOrCreate('dictEditPos', 'noun');
+    AppStorage.setOrCreate('dictEditVerbGroup', '');
+    AppStorage.setOrCreate('dictEditMode', true);
+    this.startCapture('yomi');
+  }
+
   beginDictEdit(): void {
+    this.pendingEditActive = false;
     this.clearDictEdit();
     AppStorage.setOrCreate('keyboardSubMode', 'kana');
     AppStorage.setOrCreate('dictEditMode', true);
@@ -2159,6 +2413,11 @@ export class InputHandler {
   }
 
   endDictEdit(): void {
+    if (this.pendingEditActive) {
+      this.pendingEditActive = false;
+      UnknownWordLearner.cancelInferred();
+      this.clearPendingInferred();
+    }
     this.stopCapture();
     AppStorage.setOrCreate('dictEditMode', false);
     this.clearDictEdit();
@@ -2219,6 +2478,16 @@ export class InputHandler {
       const hira = c >= 0x3041 && c <= 0x309f;
       const choon = c === 0x30fc;
       if (!hira && !choon) { return 'よみはひらがなで入れてください'; }
+    }
+    if (this.pendingEditActive) {
+      const ok = UnknownWordLearner.confirmInferred(yomi, word);
+      this.pendingEditActive = false;
+      this.clearPendingInferred();
+      this.stopCapture();
+      AppStorage.setOrCreate('dictEditMode', false);
+      this.clearDictEdit();
+      this.saveUnknownWords();
+      return ok ? '' : '新語を覚えられませんでした';
     }
     const pos = AppStorage.get<string>('dictEditPos') ?? 'noun';
     // 動詞で読みが「る」で終わる場合、五段と一段が字面で区別できない
@@ -2616,6 +2885,18 @@ export class InputHandler {
     this.saveUnknownWords();
   }
 
+  // 文の途中で固定した前 (AiConverter.frozenKana) を残して、後ろの読みを消し切った。
+  private noteDeletedTailIfFrozen(composing: string, pending: string): void {
+    if (pending.length > 0) { return; }
+    const fk = AiConverter.frozenKana();
+    if (fk.length === 0 || composing !== fk) { return; }
+    const wm = this.composingWatermark;
+    if (wm.length > fk.length && wm.startsWith(fk)) {
+      UnknownWordLearner.noteDeletedTail(wm.slice(fk.length));
+      this.composingWatermark = composing;
+    }
+  }
+
   // The individual words a commit consists of, newest-relevant last: every 文節
   // surface when a multi-segment sentence was committed (recovered from the same
   // alignment learnCommit uses), otherwise the whole text as one word. Splitting
@@ -2738,6 +3019,7 @@ export class InputHandler {
   // internal transition (reinforcing the habit further) and re-predicts from
   // its true last word, so predictions keep chaining naturally.
   commitPrediction(index: number): void {
+    this.dismissPendingInferred();
     const preds = AppStorage.get<string[]>('predictions') ?? [];
     if (index < 0 || index >= preds.length) { return; }
     const text = preds[index];
@@ -2762,6 +3044,12 @@ export class InputHandler {
   ): void {
     this.kbController = kbCtrl;
     this.inputClient = client;
+    if (this.pendingEditActive) {
+      AppStorage.setOrCreate('dictEditMode', false);
+      this.captureTarget = '';
+      AppStorage.setOrCreate('dictCaptureTarget', '');
+    }
+    this.resetPendingInferred();
     SentenceFlow.reset();   // 別の欄に移った: 途中の節はつながらない
     // 入力中のかなを、キーボード内ではなくホストアプリの入力欄に直接
     // 下線付きで出せるか (setPreviewTextSync)。対応は入力欄ごとに違い、
@@ -2802,6 +3090,7 @@ export class InputHandler {
     AppStorage.setOrCreate('composingText', '');
     AppStorage.setOrCreate('pendingRomaji', '');
     AppStorage.setOrCreate('candidates', [] as string[]);
+    AppStorage.setOrCreate('inferredCandidateSurfaces', [] as string[]);
     AppStorage.setOrCreate('selectedCandidateIndex', 0);
     AppStorage.setOrCreate('inputState', InputState.IDLE);
     AppStorage.setOrCreate('keyboardSubMode', 'kana');
@@ -2851,6 +3140,7 @@ export class InputHandler {
     AppStorage.setOrCreate('composingText', '');
     AppStorage.setOrCreate('pendingRomaji', '');
     AppStorage.setOrCreate('candidates', [] as string[]);
+    AppStorage.setOrCreate('inferredCandidateSurfaces', [] as string[]);
     AppStorage.setOrCreate('predictions', [] as string[]);
     this.recentWords = [];
     this.predictionWordGroups = [];
@@ -2858,6 +3148,12 @@ export class InputHandler {
     // the next app/text box doesn't inherit this one's context.
     KanaKanjiConverter.clearContext();
     this.endUnknownWordRun();
+    if (this.pendingEditActive) {
+      AppStorage.setOrCreate('dictEditMode', false);
+      this.captureTarget = '';
+      AppStorage.setOrCreate('dictCaptureTarget', '');
+    }
+    this.resetPendingInferred();
     // 入力欄を離れた = この拡張プロセスがこの先落とされうる。デバウンス待ちの
     // 保存をここで確定させないと、タイマーごと消えて一度も書かれない
     // (flushPendingSaves のコメント参照)。
@@ -2915,6 +3211,7 @@ export class InputHandler {
   }
 
   handleKeyPress(key: string): void {
+    this.dismissPendingInferred();
     const mode = AppStorage.get<string>('inputMode') ?? InputMode.HIRAGANA;
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
 
@@ -2972,6 +3269,7 @@ export class InputHandler {
   }
 
   handleSpaceKey(): void {
+    this.dismissPendingInferred();
     this.flushLiveNow();
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
     let composing = AppStorage.get<string>('composingText') ?? '';
@@ -3041,6 +3339,7 @@ export class InputHandler {
   }
 
   handleBackspace(): void {
+    this.dismissPendingInferred();
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
 
     if (state === InputState.IDLE) {
@@ -3132,6 +3431,7 @@ export class InputHandler {
     if (state === InputState.SELECTING) {
       InputLog.recordDeleteChar('', InputState.SELECTING);
       AppStorage.setOrCreate('candidates', [] as string[]);
+      AppStorage.setOrCreate('inferredCandidateSurfaces', [] as string[]);
       AppStorage.setOrCreate('inputState', InputState.COMPOSING);
       return;
     }
@@ -3156,6 +3456,7 @@ export class InputHandler {
 
       const composing = AppStorage.get<string>('composingText') ?? '';
       const newPending = AppStorage.get<string>('pendingRomaji') ?? '';
+      this.noteDeletedTailIfFrozen(composing, newPending);
       if (composing.length === 0 && newPending.length === 0) {
         AppStorage.setOrCreate('inputState', InputState.IDLE);
       }
@@ -3164,6 +3465,7 @@ export class InputHandler {
   }
 
   handleEnterKey(): void {
+    this.dismissPendingInferred();
     this.flushLiveNow();
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
     InputLog.recordEnter(state, AppStorage.get<string>('composingText') ?? '');
@@ -3194,6 +3496,7 @@ export class InputHandler {
   // (複数行の欄なのに送信に指定して、受け取っても何もしないアプリへの逃げ道)。
   // 入力中の文字があれば、先にふつうの Enter と同じく確定してから改行する。
   handleEnterLongPress(): void {
+    this.dismissPendingInferred();
     this.flushLiveNow();
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
     if (state === InputState.BUNSETSU) {
@@ -3247,6 +3550,7 @@ export class InputHandler {
   }
 
   commitRaw(): void {
+    this.dismissPendingInferred();
     const composing = AppStorage.get<string>('composingText') ?? '';
     const pending = this.flushPendingKana();
     const all = composing + pending;
@@ -3279,6 +3583,7 @@ export class InputHandler {
 
   // 提案 (ひらがなの帯の「提案: …」) をタップした: 変換する所をその表記で確定する。学習はしない (打ったとおりの変換ではないので)
   commitSuggestion(index: number = 0): void {
+    this.dismissPendingInferred();
     if (this.livePending) { return; }   // 待っている間の提案は今の読みと合わない (Android 版と同じ)
     const list = AppStorage.get<string[]>('suggestList') ?? [];
     let text = index < list.length ? list[index] : '';
@@ -3305,6 +3610,7 @@ export class InputHandler {
   }
 
   commitCandidate(index: number): void {
+    this.dismissPendingInferred();
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
     if (this.livePending && state === InputState.COMPOSING) {   // 待っている間の候補は前の読みの変換: 今の読みで変換し直して、その 1 位で
       this.flushLiveNow();
@@ -3435,6 +3741,7 @@ export class InputHandler {
   }
 
   commitTopCandidate(): void {
+    this.dismissPendingInferred();
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
     if (state === InputState.BUNSETSU) {
       this.commitBunsetsu();
@@ -3575,6 +3882,7 @@ export class InputHandler {
     AiConverter.clearSuggestion();
     AppStorage.setOrCreate('pendingRomaji', '');
     AppStorage.setOrCreate('candidates', [] as string[]);
+    AppStorage.setOrCreate('inferredCandidateSurfaces', [] as string[]);
     AppStorage.setOrCreate('selectedCandidateIndex', 0);
     AppStorage.setOrCreate('bunsetsuTexts', [] as string[]);
     AppStorage.setOrCreate('bunsetsuRaw', [] as string[]);
@@ -4149,6 +4457,7 @@ export class InputHandler {
   // 戻ってから取り消す -- 挿入も削除も貼り付けも区別せず、本当のctrl+zと
   // 同じ順序で遡る。
   undoLastDeletion(): void {
+    this.dismissPendingInferred();
     this.retype = undefined;
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
     if (state === InputState.IDLE) {
@@ -4510,6 +4819,8 @@ export class InputHandler {
     if ((AppStorage.get<string>('composingText') ?? '').length === 0) {
       AppStorage.setOrCreate('suggestList', [] as string[]);
       AppStorage.setOrCreate('suggestPending', [] as string[]);
+      AppStorage.setOrCreate('suggestSplit', 0);
+      AppStorage.setOrCreate('suggestAfter', -1);
     }
     if (!DEBUG_INPUT_LOG) {
       this.updateCandidatesInner();
@@ -4532,6 +4843,45 @@ export class InputHandler {
     if (this.liveDisplayOn()) { this.syncPreviewText(); }
   }
 
+  private orderSuggestions(reading: string, shown: string[]): void {
+    const list = AppStorage.get<string[]>('suggestList') ?? [];
+    const kinds = AppStorage.get<number[]>('suggestKinds') ?? [];
+    if (list.length === 0 || shown.length === 0 || !isKanaReadingForOrder(reading)) {
+      AppStorage.setOrCreate('suggestSplit', list.length);
+      AppStorage.setOrCreate('suggestAfter', -1);
+      return;
+    }
+    const last = lastVariantIndexForOrder(reading, shown);
+    if (last === 0) {
+      AppStorage.setOrCreate('suggestSplit', list.length);
+      AppStorage.setOrCreate('suggestAfter', -1);
+      return;
+    }
+    const frontS: string[] = [];
+    const frontK: number[] = [];
+    const extraS: string[] = [];
+    const extraK: number[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const k = i < kinds.length ? kinds[i] : 0;
+      if (isExtraSuggestionKindForOrder(k)) {
+        extraS.push(list[i]);
+        extraK.push(k);
+      } else {
+        frontS.push(list[i]);
+        frontK.push(k);
+      }
+    }
+    if (extraS.length === 0) {
+      AppStorage.setOrCreate('suggestSplit', list.length);
+      AppStorage.setOrCreate('suggestAfter', -1);
+      return;
+    }
+    AppStorage.setOrCreate('suggestList', frontS.concat(extraS));
+    AppStorage.setOrCreate('suggestKinds', frontK.concat(extraK));
+    AppStorage.setOrCreate('suggestSplit', frontS.length);
+    AppStorage.setOrCreate('suggestAfter', last + 1);
+  }
+
   private updateCandidatesInner(): void {
     this.syncPreviewText();
     const composing = AppStorage.get<string>('composingText') ?? '';
@@ -4546,6 +4896,7 @@ export class InputHandler {
       }
       AppStorage.setOrCreate('candidates', [] as string[]);
       AppStorage.setOrCreate('quasiCandidateSurfaces', [] as string[]);
+      AppStorage.setOrCreate('inferredCandidateSurfaces', [] as string[]);
       return;
     }
     if (this.zhTyping() && /^[a-z]+$/.test(composing)) {
@@ -4556,6 +4907,7 @@ export class InputHandler {
       this.predictionWordGroups = [];
       AppStorage.setOrCreate('candidates', zr.cands.length > 0 ? zr.cands : [composing]);
       AppStorage.setOrCreate('quasiCandidateSurfaces', [] as string[]);
+      AppStorage.setOrCreate('inferredCandidateSurfaces', [] as string[]);
       return;
     }
     this.zhCands = [];
@@ -4747,8 +5099,15 @@ export class InputHandler {
       shown.splice(kanaAt, 1);
       shown.splice(4, 0, target);
     }
+    const inferred: string[] = [];
+    const inferredFlags = UnknownWordLearner.inferredFlags(target, shown);
+    for (let i = 0; i < shown.length; i++) {
+      if (inferredFlags[i]) { inferred.push(shown[i]); }
+    }
+    AppStorage.setOrCreate('inferredCandidateSurfaces', inferred);
     AppStorage.setOrCreate('candidates', shown);
     AppStorage.setOrCreate('selectedCandidateIndex', 0);
+    this.orderSuggestions(target, shown);
     if (DEBUG_INPUT_LOG) {
       promo.forEach((mark: string, c: string) => {
         const o = origin.get(c);
@@ -4947,6 +5306,7 @@ export class InputHandler {
   }
 
   handleDirectKana(kana: string): void {
+    this.dismissPendingInferred();
     const mode = AppStorage.get<string>('inputMode') ?? InputMode.HIRAGANA;
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
     InputLog.recordKana(kana, mode);
@@ -5140,6 +5500,12 @@ export class InputHandler {
     AppStorage.setOrCreate('bunsetsuCurrent', this.bCur);
     const seg = this.bSegs[this.bCur];
     const cands = SuppressedCandidates.filter(seg, this.bunsetsuCandidates(this.bCur));
+    const inferred: string[] = [];
+    const inferredFlags = UnknownWordLearner.inferredFlags(seg, cands);
+    for (let i = 0; i < cands.length; i++) {
+      if (inferredFlags[i]) { inferred.push(cands[i]); }
+    }
+    AppStorage.setOrCreate('inferredCandidateSurfaces', inferred);
     AppStorage.setOrCreate('candidates', cands);
     AppStorage.setOrCreate('selectedCandidateIndex', 0);
     AppStorage.setOrCreate('inputState', InputState.BUNSETSU);
@@ -5319,6 +5685,7 @@ export class InputHandler {
         `${previewCommitted ? 'preview' : 'direct'}${opts?.raw === true ? ' raw' : ''}`);
     }
     if (finalText.length > 0) {
+      UnknownWordLearner.noteCommit();
       for (let i = 0; i < finalText.length; i++) {
         this.insertedBuffer.push(finalText[i]);
       }

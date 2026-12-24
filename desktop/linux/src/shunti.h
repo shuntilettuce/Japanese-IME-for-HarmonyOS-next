@@ -31,6 +31,7 @@ FCITX_CONFIGURATION(
     fcitx::Option<int, fcitx::IntConstrain> punct{this, "Punct", "句読点 (0 = 、。 1 = ，． 2 = 、． 3 = ，。)", 0,
                                                   fcitx::IntConstrain(0, 3)};
     fcitx::Option<bool> punctCommit{this, "PunctCommit", "句読点 (、。！？) を打ったら確定する", false};
+    fcitx::Option<bool> learnUnknownWords{this, "LearnUnknownWords", "未知語を覚える", true};
     fcitx::Option<bool> inferReadings{this, "InferReadings", "読みを推し量って覚える", true};
     fcitx::Option<bool> aiLearn{this, "AiLearn", "AI学習を使う (確定した文から、この PC の中で変換を育てる)", false};
     fcitx::Option<int, fcitx::IntConstrain> model{this, "Model",
@@ -71,13 +72,13 @@ public:
     void finish();                  // 入力中のものを見えているまま確定する (入力欄を離れたとき・切り替えたとき)
     void cancel();                  // 入力中のものを捨てる (アプリが入力欄を作り直したとき)
     void selectCandidate(int index);
+    void noticeAction(bool add);   // 新語追加の確認: 追加 (true) / キャンセル (false)
     void focusIn() { composer_.reset_history(); }
 
 private:
     ShuntiEngine* engine_;
     fcitx::InputContext* ic_;
     Composer composer_;
-    uint32_t last_notice_id_ = 0;
 };
 
 class ShuntiEngine : public fcitx::InputMethodEngineV2 {

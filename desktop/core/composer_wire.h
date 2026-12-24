@@ -87,18 +87,26 @@ inline KeyEvent get_key(Reader& r) {
     return e;
 }
 
-inline void put(Writer& w, const ComposerOptions& o) {
+// proto: やりとりの版 (host_proto.h の PROTO)。既定は今の版 (4)。
+// 1 (前の版) は、あとから足した infer_readings と View の cand_inferred・notice を送らない (読むときは既定のまま)
+// 2 は notice までの形。3 で確認中の新語の読み・表記 (notice_reading・notice_surface) を足した
+// 4 で未知語を覚える (learn_unknown_words) を足した
+inline void put(Writer& w, const ComposerOptions& o, int proto = 4) {
     w.b(o.live); w.b(o.live_commit); w.b(o.live_display); w.b(o.live_wait); w.b(o.always_cands); w.b(o.cand_tree); w.b(o.follow);
     w.b(o.space_fullwidth); w.b(o.space_literal); w.b(o.punct_commit); w.b(o.typo_keys); w.b(o.caps_alpha); w.i32(o.punct);
     w.b(o.digits_fullwidth); w.str(o.half_symbols); w.i32(o.numpad); w.b(o.private_mode); w.b(o.learn_log); w.b(o.secure_field);
-    w.u32(uint32_t(o.ctx_max)); w.b(o.rephrase); w.b(o.proofread); w.u32(uint32_t(o.rctx_max)); w.b(o.infer_readings);
+    w.u32(uint32_t(o.ctx_max)); w.b(o.rephrase); w.b(o.proofread); w.u32(uint32_t(o.rctx_max));
+    if (proto >= 2) w.b(o.infer_readings);
+    if (proto >= 4) w.b(o.learn_unknown_words);
 }
-inline ComposerOptions get_options(Reader& r) {
+inline ComposerOptions get_options(Reader& r, int proto = 4) {
     ComposerOptions o;
     o.live = r.b(); o.live_commit = r.b(); o.live_display = r.b(); o.live_wait = r.b(); o.always_cands = r.b(); o.cand_tree = r.b(); o.follow = r.b();
     o.space_fullwidth = r.b(); o.space_literal = r.b(); o.punct_commit = r.b(); o.typo_keys = r.b(); o.caps_alpha = r.b(); o.punct = r.i32();
     o.digits_fullwidth = r.b(); o.half_symbols = r.str(); o.numpad = r.i32(); o.private_mode = r.b(); o.learn_log = r.b(); o.secure_field = r.b();
-    o.ctx_max = r.u32(); o.rephrase = r.b(); o.proofread = r.b(); o.rctx_max = r.u32(); o.infer_readings = r.b();
+    o.ctx_max = r.u32(); o.rephrase = r.b(); o.proofread = r.b(); o.rctx_max = r.u32();
+    if (proto >= 2) o.infer_readings = r.b();
+    if (proto >= 4) o.learn_unknown_words = r.b();
     return o;
 }
 
@@ -120,7 +128,7 @@ inline std::vector<TreeWord> get_words(Reader& r) {
     return v;
 }
 
-inline void put(Writer& w, const View& v) {
+inline void put(Writer& w, const View& v, int proto = 3) {
     w.str(v.text);
     w.u32(uint32_t(v.spans.size()));
     for (auto& s : v.spans) { w.i32(s.start); w.i32(s.len); w.u8(uint8_t(s.kind)); }
@@ -129,9 +137,15 @@ inline void put(Writer& w, const View& v) {
     for (bool m : v.typed_mark) w.b(m);
     w.i32(v.caret); w.i32(v.anchor); w.b(v.cand_open);
     w.strs(v.cands); w.strs(v.cand_notes); w.i32(v.cand_sel);
-    w.u32(uint32_t(v.cand_inferred.size()));
-    for (bool f : v.cand_inferred) w.b(f);
-    w.str(v.notice); w.u32(v.notice_id);
+    if (proto >= 2) {
+        w.u32(uint32_t(v.cand_inferred.size()));
+        for (bool f : v.cand_inferred) w.b(f);
+        w.str(v.notice); w.u32(v.notice_id);
+        if (proto >= 3) {
+            w.str(v.notice_reading);
+            w.str(v.notice_surface);
+        }
+    }
     w.strs(v.sugg); w.strs(v.sugg_text);
     w.u32(uint32_t(v.sugg_kinds.size()));
     for (int k : v.sugg_kinds) w.i32(k);
@@ -146,7 +160,7 @@ inline void put(Writer& w, const View& v) {
     w.u32(uint32_t(v.typed_heat.size()));   // ふりがなの熱 (12/15)
     for (float f : v.typed_heat) w.f32(f);
 }
-inline View get_view(Reader& r) {
+inline View get_view(Reader& r, int proto = 3) {
     View v;
     v.text = r.str();
     v.spans.resize(r.count(9));
@@ -156,9 +170,15 @@ inline View get_view(Reader& r) {
     for (size_t i = 0; i < v.typed_mark.size(); i++) v.typed_mark[i] = r.b();
     v.caret = r.i32(); v.anchor = r.i32(); v.cand_open = r.b();
     v.cands = r.strs(); v.cand_notes = r.strs(); v.cand_sel = r.i32();
-    v.cand_inferred.resize(r.count(1));
-    for (size_t i = 0; i < v.cand_inferred.size(); i++) v.cand_inferred[i] = r.b();
-    v.notice = r.str(); v.notice_id = r.u32();
+    if (proto >= 2) {
+        v.cand_inferred.resize(r.count(1));
+        for (size_t i = 0; i < v.cand_inferred.size(); i++) v.cand_inferred[i] = r.b();
+        v.notice = r.str(); v.notice_id = r.u32();
+        if (proto >= 3) {
+            v.notice_reading = r.str();
+            v.notice_surface = r.str();
+        }
+    }
     v.sugg = r.strs(); v.sugg_text = r.strs();
     v.sugg_kinds.resize(r.count(4));
     for (auto& k : v.sugg_kinds) k = r.i32();

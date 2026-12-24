@@ -25,7 +25,7 @@ namespace {
 constexpr wchar_t CLASS_NAME[] = L"ShuntiImeCandidates";
 constexpr wchar_t TREE_CLASS_NAME[] = L"ShuntiImeCandidateTree";
 constexpr UINT_PTR TIMER_NOTICE = 2;
-constexpr UINT NOTICE_MS = 4000;
+constexpr UINT NOTICE_MS = 10000;
 
 struct Colors { COLORREF bg, border, text, sub, sel_bg, sel_text, accent; };
 // Android 版・HarmonyOS 版の色 (LIGHT_THEME・DARK_THEME) に合わせる
@@ -187,7 +187,10 @@ void CandWindow::destroy() {
 }
 
 void CandWindow::hide() {
-    if (hwnd_) ShowWindow(hwnd_, SW_HIDE);
+    if (hwnd_) {
+        KillTimer(hwnd_, TIMER_NOTICE);
+        ShowWindow(hwnd_, SW_HIDE);
+    }
     if (thwnd_) ShowWindow(thwnd_, SW_HIDE);
 }
 
@@ -210,6 +213,7 @@ LRESULT CALLBACK CandWindow::proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                     SetWindowPos(h, HWND_TOPMOST, rc.left, rc.top, self->width_, self->height_, SWP_NOACTIVATE | SWP_NOZORDER);
                     InvalidateRect(h, nullptr, FALSE);
                 }
+                if (self->on_notice_timeout) self->on_notice_timeout();
                 return 0;
             }
             break;
@@ -224,6 +228,26 @@ LRESULT CALLBACK CandWindow::proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case WM_ERASEBKGND:
             return 1;
         case WM_LBUTTONUP:
+            if (self && !self->notice_.empty()) {
+                const POINT pt = {short(LOWORD(l)), short(HIWORD(l))};
+                if (PtInRect(&self->notice_cancel_rc_, pt)) {
+                    if (self->on_notice_cancel) self->on_notice_cancel();
+                    return 0;
+                }
+                if (PtInRect(&self->notice_add_rc_, pt)) {
+                    if (self->on_notice_add) self->on_notice_add();
+                    return 0;
+                }
+                if (PtInRect(&self->notice_edit_rc_, pt)) {
+                    KillTimer(h, TIMER_NOTICE);
+                    if (self->on_notice_edit) self->on_notice_edit();
+                    if (!self->notice_.empty() && self->hwnd_) {
+                        self->notice_until_ = GetTickCount64() + NOTICE_MS;
+                        SetTimer(h, TIMER_NOTICE, NOTICE_MS, nullptr);
+                    }
+                    return 0;
+                }
+            }
             if (self && self->on_sugg_click) {
                 int i = self->hit_sugg(short(LOWORD(l)) - self->list_x_, short(HIWORD(l)) - self->tree_h_);
                 if (i >= 0) { self->on_sugg_click(i); return 0; }
@@ -246,18 +270,16 @@ LRESULT CALLBACK CandWindow::proc(HWND h, UINT m, WPARAM w, LPARAM l) {
 }
 
 void CandWindow::show(const std::vector<u16>& cands, int sel, const RECT& anchor, HWND owner, const std::vector<u16>& sugg,
-                      int sugg_sel, const std::vector<u16>& notes, const std::vector<bool>& inferred, const u16& notice) {
+                      int sugg_sel, const std::vector<u16>& notes, const std::vector<bool>& inferred, const std::wstring& notice) {
     notes_ = notes;
     inferred_ = inferred;
     const ULONGLONG now = GetTickCount64();
-    if (!notice.empty()) {
-        if (notice != notice_ || notice_until_ <= now) {
-            notice_ = notice;
-            notice_until_ = now + NOTICE_MS;
-        }
-    } else if (notice_.empty() || now >= notice_until_) {
-        notice_.clear();
-        notice_until_ = 0;
+    if (notice != notice_) {
+        notice_ = notice;
+        notice_until_ = notice.empty() ? 0 : now + NOTICE_MS;
+        if (hwnd_) KillTimer(hwnd_, TIMER_NOTICE);
+    } else if (!notice_.empty() && notice_until_ == 0) {
+        notice_until_ = now + NOTICE_MS;
     }
     if (cands.empty() && sugg.empty() && tree_.empty() && notice_.empty()) { hide(); return; }
     sugg_sel_ = sugg_sel;
@@ -381,13 +403,28 @@ void CandWindow::layout() {
     GetTextMetricsW(dc, &tm);
     footer_h_ = sugg_.empty() ? tm.tmHeight + MulDiv(6, int(dpi_), 96) : pill_h + MulDiv(2, int(dpi_), 96);
     notice_h_ = 0;
+    notice_title_rc_ = notice_body_rc_ = notice_cancel_rc_ = notice_add_rc_ = notice_edit_rc_ = {};
+    int n_title_h = 0, n_body_h = 0, n_btn_h = 0, n_gap = MulDiv(8, int(dpi_), 96);
+    int n_btn_w[3] = {0, 0, 0};
     if (!notice_.empty()) {
-        SIZE nz;
-        GetTextExtentPoint32W(dc, W(notice_), int(notice_.size()), &nz);
-        TEXTMETRICW nm;
-        GetTextMetricsW(dc, &nm);
-        notice_h_ = nm.tmHeight + MulDiv(10, int(dpi_), 96);
-        text_w = std::max(text_w, std::min<int>(int(nz.cx), MulDiv(720, int(dpi_), 96)));
+        SelectObject(dc, font_);
+        TEXTMETRICW big;
+        GetTextMetricsW(dc, &big);
+        SelectObject(dc, small_);
+        TEXTMETRICW sm;
+        GetTextMetricsW(dc, &sm);
+        n_title_h = sm.tmHeight;
+        n_body_h = big.tmHeight;
+        n_btn_h = sm.tmHeight + MulDiv(10, int(dpi_), 96);
+        const wchar_t* labels[3] = {T(317), T(318), T(319)};
+        int btn_total = 0;
+        for (int i = 0; i < 3; i++) {
+            n_btn_w[i] = text_width(dc, labels[i], int(wcslen(labels[i]))) + MulDiv(24, int(dpi_), 96);
+            btn_total += n_btn_w[i] + (i ? n_gap : 0);
+        }
+        const int body_w = text_width(dc, notice_.c_str(), int(notice_.size()));
+        text_w = std::max(text_w, std::max(btn_total, std::min(body_w, MulDiv(720, int(dpi_), 96))));
+        notice_h_ = pad_ + n_title_h + n_gap + n_body_h + n_gap + n_btn_h + pad_;
     }
     SelectObject(dc, old);
     ReleaseDC(hwnd_, dc);
@@ -408,6 +445,20 @@ void CandWindow::layout() {
     if (lh_ == 0) list_x_ = 0;
     width_ = std::max(tree_w_, list_x_ + lw_);
     height_ = tree_h_ + lh_;
+    if (!notice_.empty() && tree_.empty()) {
+        int y = height_ - notice_h_ + pad_;
+        notice_title_rc_ = {pad_, y, width_ - pad_, y + n_title_h};
+        y += n_title_h + n_gap;
+        notice_body_rc_ = {pad_, y, width_ - pad_, y + n_body_h};
+        y += n_body_h + n_gap;
+        const int total = n_btn_w[0] + n_btn_w[1] + n_btn_w[2] + 2 * n_gap;
+        int x = std::max(pad_, width_ - pad_ - total);
+        notice_cancel_rc_ = {x, y, x + n_btn_w[0], y + n_btn_h};
+        x += n_btn_w[0] + n_gap;
+        notice_add_rc_ = {x, y, x + n_btn_w[1], y + n_btn_h};
+        x += n_btn_w[1] + n_gap;
+        notice_edit_rc_ = {x, y, x + n_btn_w[2], y + n_btn_h};
+    }
 }
 
 namespace {
@@ -913,6 +964,38 @@ int CandWindow::hit(int x, int y) const {
     return start + row;
 }
 
+void CandWindow::paint_notice(HDC dc) {
+    if (notice_.empty()) return;
+    Colors c = colors(theme);
+    HGDIOBJ oldf = SelectObject(dc, small_);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, c.accent);
+    DrawTextW(dc, T(315), -1, &notice_title_rc_, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
+    SelectObject(dc, font_);
+    SetTextColor(dc, c.text);
+    DrawTextW(dc, notice_.c_str(), int(notice_.size()), &notice_body_rc_, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
+    SelectObject(dc, small_);
+    auto button = [&](const RECT& r, const wchar_t* label, bool primary, bool outline) {
+        HBRUSH br = CreateSolidBrush(primary ? c.accent : c.bg);
+        HPEN pen = CreatePen(PS_SOLID, 1, primary ? c.accent : outline ? c.accent : c.border);
+        HGDIOBJ ob = SelectObject(dc, br);
+        HGDIOBJ op = SelectObject(dc, pen);
+        const int rad = MulDiv(10, int(dpi_), 96);
+        RoundRect(dc, r.left, r.top, r.right, r.bottom, rad, rad);
+        SelectObject(dc, ob);
+        SelectObject(dc, op);
+        DeleteObject(br);
+        DeleteObject(pen);
+        SetTextColor(dc, primary ? c.sel_text : outline ? c.accent : c.text);
+        RECT tr = r;
+        DrawTextW(dc, label, -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+    };
+    button(notice_cancel_rc_, T(317), false, false);
+    button(notice_add_rc_, T(318), true, false);
+    button(notice_edit_rc_, T(319), false, true);
+    SelectObject(dc, oldf);
+}
+
 void CandWindow::paint(HDC wdc) {
     Colors c = colors(theme);
     RECT rc = {0, 0, width_, height_};
@@ -928,14 +1011,8 @@ void CandWindow::paint(HDC wdc) {
     DeleteObject(border);
     SetBkMode(dc, TRANSPARENT);
 
-    if (cands_.empty() && sugg_.empty()) {   // 候補が無いときは知らせだけの小さな窓
-        if (!notice_.empty()) {
-            HGDIOBJ of = SelectObject(dc, small_);
-            SetTextColor(dc, c.text);
-            RECT nr = {pad_, 0, width_ - pad_, height_};
-            DrawTextW(dc, W(notice_), int(notice_.size()), &nr, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
-            SelectObject(dc, of);
-        }
+    if (cands_.empty() && sugg_.empty()) {   // 候補が無いときは新語追加の確認だけの窓
+        paint_notice(dc);
         BitBlt(wdc, 0, 0, width_, height_, dc, 0, 0, SRCCOPY);
         SelectObject(dc, oldb);
         DeleteObject(bmp);
@@ -1035,15 +1112,11 @@ void CandWindow::paint(HDC wdc) {
     RECT fr = {pad_, fy, width_ - pad_, height_ - MulDiv(3, int(dpi_), 96)};
     SetTextColor(dc, c.sub);
     DrawTextW(dc, foot.c_str(), int(foot.size()), &fr, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
-    if (!notice_.empty()) {
-        RECT nr = {pad_, height_ - notice_h_, width_ - pad_, height_};
-        SetTextColor(dc, c.sub);
-        DrawTextW(dc, W(notice_), int(notice_.size()), &nr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
-    }
     SelectObject(dc, oldf);
     SetViewportOrgEx(dc, org.x, org.y, nullptr);
     width_ = full_w;
     height_ = full_h;
+    paint_notice(dc);
 
     BitBlt(wdc, 0, 0, width_, height_, dc, 0, 0, SRCCOPY);
     SelectObject(dc, oldb);

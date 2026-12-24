@@ -48,6 +48,129 @@ constexpr LONG CTX_CHARS = CTX_LIMIT;   // 変換の文脈に読むカーソル�
 
 const wchar_t* W(const u16& s) { return reinterpret_cast<const wchar_t*>(s.c_str()); }
 
+std::wstring format_notice(const View& v) {
+    if (v.notice.empty()) return {};
+    if (v.notice_surface.empty() || v.notice_reading.empty()) return std::wstring(v.notice.begin(), v.notice.end());
+    std::wstring f = T(316);
+    if (f.empty() || f[0] == L'#') return std::wstring(v.notice.begin(), v.notice.end());
+    const std::wstring surface(v.notice_surface.begin(), v.notice_surface.end());
+    const std::wstring reading(v.notice_reading.begin(), v.notice_reading.end());
+    size_t p = f.find(L"%s");
+    if (p == std::wstring::npos) return f;
+    f.replace(p, 2, surface);
+    p = f.find(L"%s", p + surface.size());
+    if (p != std::wstring::npos) f.replace(p, 2, reading);
+    return f;
+}
+
+struct WordEditState {
+    HWND hwnd = nullptr, reading = nullptr, word = nullptr;
+    bool accepted = false;
+    std::wstring reading_text, word_text;
+};
+
+std::wstring window_text(HWND h) {
+    const int n = GetWindowTextLengthW(h);
+    std::wstring s(size_t(n) + 1, L'\0');
+    s.resize(size_t(GetWindowTextW(h, s.data(), n + 1)));
+    return s;
+}
+
+LRESULT CALLBACK word_edit_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    auto* st = reinterpret_cast<WordEditState*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    switch (m) {
+        case WM_CREATE: {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(l);
+            SetWindowLongPtrW(h, GWLP_USERDATA, LONG_PTR(cs->lpCreateParams));
+            return 0;
+        }
+        case WM_COMMAND:
+            if (st && LOWORD(w) == IDOK) {
+                st->reading_text = window_text(st->reading);
+                st->word_text = window_text(st->word);
+                if (st->reading_text.empty() || st->word_text.empty()) {
+                    MessageBeep(MB_ICONWARNING);
+                    return 0;
+                }
+                st->accepted = true;
+                DestroyWindow(h);
+                return 0;
+            }
+            if (st && LOWORD(w) == IDCANCEL) {
+                st->accepted = false;
+                DestroyWindow(h);
+                return 0;
+            }
+            break;
+        case WM_CLOSE:
+            DestroyWindow(h);
+            return 0;
+        default:
+            break;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+bool show_word_edit_dialog(const u16& reading, const u16& surface, u16& out_reading, u16& out_surface) {
+    static bool reg = false;
+    if (!reg) {
+        WNDCLASSEXW wc = {sizeof wc};
+        wc.lpfnWndProc = word_edit_proc;
+        wc.hInstance = g_inst;
+        wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+        wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
+        wc.lpszClassName = L"ShuntiImeNewWordEdit";
+        RegisterClassExW(&wc);
+        reg = true;
+    }
+    HWND owner = GetForegroundWindow();
+    UINT dpi = owner ? GetDpiForWindow(owner) : GetDpiForSystem();
+    if (!dpi) dpi = 96;
+    auto S = [dpi](int v) { return MulDiv(v, int(dpi), 96); };
+    RECT r = {0, 0, S(380), S(160)};
+    AdjustWindowRectExForDpi(&r, WS_POPUP | WS_CAPTION | WS_SYSMENU, FALSE, WS_EX_TOPMOST | WS_EX_DLGMODALFRAME, dpi);
+    WordEditState st;
+    st.hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_DLGMODALFRAME, L"ShuntiImeNewWordEdit", T(315),
+                              WS_POPUP | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top,
+                              owner, nullptr, g_inst, &st);
+    if (!st.hwnd) return false;
+    auto make = [&](const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id) {
+        HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, S(x), S(y), S(w), S(h), st.hwnd,
+                                 reinterpret_cast<HMENU>(INT_PTR(id)), g_inst, nullptr);
+        SendMessageW(c, WM_SETFONT, WPARAM(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+        return c;
+    };
+    make(L"STATIC", T(118), 0, 16, 18, 60, 22, 0);
+    st.reading = make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 80, 16, 280, 24, 101);
+    make(L"STATIC", T(119), 0, 16, 54, 60, 22, 0);
+    st.word = make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 80, 52, 280, 24, 102);
+    make(L"BUTTON", T(273), BS_DEFPUSHBUTTON | WS_TABSTOP, 190, 100, 80, 28, IDOK);
+    make(L"BUTTON", T(317), BS_PUSHBUTTON | WS_TABSTOP, 280, 100, 80, 28, IDCANCEL);
+    const std::wstring rd(reading.begin(), reading.end()), sf(surface.begin(), surface.end());
+    SetWindowTextW(st.reading, rd.c_str());
+    SetWindowTextW(st.word, sf.c_str());
+    if (owner) EnableWindow(owner, FALSE);
+    ShowWindow(st.hwnd, SW_SHOW);
+    SetForegroundWindow(st.hwnd);
+    SetFocus(st.reading);
+    SendMessageW(st.reading, EM_SETSEL, 0, -1);
+    MSG msg;
+    while (IsWindow(st.hwnd) && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (!IsDialogMessageW(st.hwnd, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    if (owner) {
+        EnableWindow(owner, TRUE);
+        SetForegroundWindow(owner);
+    }
+    if (!st.accepted) return false;
+    out_reading = u16(st.reading_text.begin(), st.reading_text.end());
+    out_surface = u16(st.word_text.begin(), st.word_text.end());
+    return true;
+}
+
 // 関数を 1 つ持つだけの編集の枠 (TSF では入力欄の文字を触るのはこの中だけ)
 class EditSession : public ITfEditSession {
 public:
@@ -169,6 +292,10 @@ STDMETHODIMP TextService::ActivateEx(ITfThreadMgr* tm, TfClientId cid, DWORD) {
     // IME はアプリが起動して入力の仕組みに加わるたびに読み込まれるので、ここで作ると入力しないアプリまで起動が遅くなった (ブログの報告 2026-10-18)
     cand_.on_click = [this](int i) { on_candidate_clicked(i); };
     cand_.on_sugg_click = [this](int i) { on_suggestion_clicked(i); };
+    cand_.on_notice_cancel = [this] { notice_action(0); };
+    cand_.on_notice_add = [this] { notice_action(1); };
+    cand_.on_notice_edit = [this] { notice_action(2); };
+    cand_.on_notice_timeout = [this] { notice_action(0); };
 
     ComPtr<ITfSource> src;
     if (SUCCEEDED(tm_->QueryInterface(IID_PPV_ARGS(&src))))
@@ -457,7 +584,7 @@ void TextService::set_open(bool open) {
 void TextService::show_mode_tip(ITfContext* ctx) {
     RECT rc = {};
     bool ok = false;
-    if (ctx) edit(ctx, TF_ES_SYNC | TF_ES_READ, [&](TfEditCookie ec) {
+    if (ctx) edit(ctx, TF_ES_SYNC | TF_ES_READ, [this, ctx, &rc, &ok](TfEditCookie ec) {
         ComPtr<ITfContextView> view;
         TF_SELECTION sel = {};
         ULONG n = 0;
@@ -465,6 +592,7 @@ void TextService::show_mode_tip(ITfContext* ctx) {
         if (SUCCEEDED(ctx->GetActiveView(&view)) && SUCCEEDED(ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &n)) && n == 1) {
             ok = view->GetTextExt(ec, sel.range, &rc, &clipped) == S_OK && (rc.right > rc.left || rc.bottom > rc.top);
             sel.range->Release();
+            if (ok) remember_caret(ec, ctx, view.Get(), rc);
         }
     });
     if (user_settings().get().mode_tip) mode_tip::show(is_open(), ok ? &rc : nullptr);
@@ -520,6 +648,7 @@ void TextService::apply_settings() {
         composer_->options.live_commit = s.live_commit;
         composer_->options.live_display = s.live_display;
         composer_->options.infer_readings = s.infer_readings;
+        composer_->options.learn_unknown_words = s.learn_unknown_words;
         composer_->options.live_wait = s.live_wait;
         composer_->options.cand_tree = s.cand_tree;
         composer_->options.rephrase = s.rephrase;
@@ -793,6 +922,7 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* ctx, WPARAM wp, LPARAM lp, BOOL*
         case Action::Close: set_open(false); remember_app_open(false); show_mode_tip(ctx); break;
         case Action::Toggle: set_open(!is_open()); remember_app_open(is_open()); show_mode_tip(ctx); break;
         case Action::Compose: {
+            if (ctx && composer_ && !composer_->composing()) cache_caret(ctx);   // 入力が始まる前のキャレットの位置を覚える
             ComPtr<ITfContext> keep(ctx);
             perf_log("classify", perf_ms(perf_t0));
             edit(ctx, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, [this, keep, ev, perf_t0, perf_ms](TfEditCookie ec) {
@@ -866,6 +996,7 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* ctx, WPARAM wp, LPARAM lp, BOOL*
         }
         case Action::Reconvert:
         case Action::RomajiReconvert: {
+            if (ctx && composer_ && !composer_->composing()) cache_caret(ctx);
             // 選んでいる文字を読みに戻して変換し直す。読みが分からない (ほかで入れた漢字) ときはアプリに渡す
             ComPtr<ITfContext> keep(ctx);
             u16 selected;
@@ -1090,6 +1221,7 @@ void CALLBACK TextService::live_timer_proc(HWND, UINT, UINT_PTR id, DWORD) {
 // BS・Enter・矢印は、打っている間はこちらで、何も打っていないときはアプリへ (キーを送り直す)
 void TextService::layout_apply(ITfContext* ctx, const std::vector<shunti::Layout::Out>& outs) {
     if (outs.empty() || !ctx) return;
+    if (composer_ && !composer_->composing()) cache_caret(ctx);
     ComPtr<ITfContext> keep(ctx);
     const bool letters = layout_.kind() == shunti::Layout::Kind::Letters || layout_.kind() == shunti::Layout::Kind::Romaji;   // ACT・SKY の読み替えた字もローマ字に
     edit(ctx, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, [this, keep, outs, letters](TfEditCookie ec) {
@@ -1284,6 +1416,7 @@ void TextService::apply(TfEditCookie ec, ITfContext* ctx) {
     pos_tries_ = 0;   // 打鍵ごとに配置待ちの取り直しを数え直す
     update_candidates(ec, ctx, v);
     if (composer_->live_waiting()) live_arm(ctx);
+    if (!commit.empty() && !composer_->composing()) cache_caret(ctx);   // 確定の後でキャレットの位置を覚え直す
 }
 
 // 候補の窓の置き場所が取れなかったとき (Firefox は配置が決まるまで位置を教えず、キャレットも知らせない: 窓が左上の隅に出た。
@@ -1358,55 +1491,299 @@ void TextService::place_fallback(bool ok, RECT& rc, HWND hwnd) {
     }
 }
 
+namespace {
+
+bool pos_rect_nonempty(const RECT& r) { return r.right > r.left || r.bottom > r.top; }
+
+LONG pos_span_gap(LONG a0, LONG a1, LONG b0, LONG b1) {
+    if (a1 < b0) return b0 - a1;
+    if (b1 < a0) return a0 - b1;
+    return 0;
+}
+
+LONG pos_line_height(const RECT& sel, const RECT& range, const RECT* cache = nullptr) {
+    if (sel.bottom > sel.top) return sel.bottom - sel.top;
+    if (range.bottom > range.top) return range.bottom - range.top;
+    if (cache && cache->bottom > cache->top) return cache->bottom - cache->top;
+    return 1;
+}
+
+bool pos_cache_usable(HWND hwnd, const RECT& cache, HWND cache_root) {
+    if (!cache_root || !pos_rect_nonempty(cache)) return false;
+    HWND root = hwnd ? GetAncestor(hwnd, GA_ROOT) : nullptr;
+    return root && root == cache_root;
+}
+
+bool pos_in_monitor(const RECT& r, HWND hwnd) {
+    MONITORINFO mi = {sizeof mi};
+    HMONITOR mon = MonitorFromWindow(hwnd ? hwnd : GetForegroundWindow(), MONITOR_DEFAULTTONEAREST);
+    if (!mon || !GetMonitorInfoW(mon, &mi)) return true;
+    RECT hit;
+    return IntersectRect(&hit, &r, &mi.rcMonitor) != FALSE;
+}
+
+bool pos_in_window(const RECT& r, HWND root) {
+    RECT w = {};
+    if (!root || !GetWindowRect(root, &w)) return true;
+    const POINT c = {(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+    return PtInRect(&w, c) != FALSE;
+}
+
+std::string pos_rect_text(const RECT& r) {
+    char b[96];
+    snprintf(b, sizeof b, "(%ld,%ld,%ld,%ld)", r.left, r.top, r.right, r.bottom);
+    return b;
+}
+
+std::string pos_hr_text(HRESULT hr) {
+    char b[24];
+    snprintf(b, sizeof b, "0x%08lX", (unsigned long)hr);
+    return b;
+}
+
+std::string pos_class_text(HWND hwnd) {
+    if (!hwnd) return "";
+    wchar_t b[256] = {};
+    if (!GetClassNameW(hwnd, b, 256)) return "";
+    return to_utf8(u16(reinterpret_cast<const char16_t*>(b)));
+}
+
+// 選択範囲 (キャレット) の画面上の四角を取る。got = 選択範囲が取れたか (GetTextExt の結果は hr)
+HRESULT selection_rect(TfEditCookie ec, ITfContext* ctx, ITfContextView* view, RECT& rc, bool* got = nullptr) {
+    if (got) *got = false;
+    rc = {};
+    if (!ctx || !view) return E_FAIL;
+    TF_SELECTION sel = {};
+    ULONG n = 0;
+    if (FAILED(ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &n)) || n != 1 || !sel.range) return E_FAIL;
+    if (got) *got = true;
+    BOOL clipped = FALSE;
+    const HRESULT hr = view->GetTextExt(ec, sel.range, &rc, &clipped);
+    sel.range->Release();
+    return hr;
+}
+
+// 入力中の文字の幅 (フォントは既定の GUI フォント。選択範囲の高さに合わせて拡大する)。取れなければ 0
+LONG measure_text_width(const char16_t* s, size_t n, LONG line_h) {
+    if (!s || !n) return 0;
+    HDC dc = GetDC(nullptr);
+    if (!dc) return 0;
+    HGDIOBJ old = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+    SIZE sz = {};
+    const BOOL got = GetTextExtentPoint32W(dc, reinterpret_cast<const wchar_t*>(s), int(n), &sz);
+    TEXTMETRICW tm = {};
+    const BOOL got_tm = GetTextMetricsW(dc, &tm);
+    if (old && old != HGDI_ERROR) SelectObject(dc, old);
+    ReleaseDC(nullptr, dc);
+    if (!got || sz.cx <= 0) return 0;
+    LONG w = sz.cx;
+    if (got_tm && tm.tmHeight > 0 && line_h > 0) w = MulDiv(w, int(line_h), int(tm.tmHeight));
+    return w;
+}
+
+// 位置の四角。range = 入力中の範囲から取ったもの、sel = 選択範囲 (キャレット) から取ったもの、used = 最後に使うもの
+struct PosRects {
+    HRESULT hr_range = E_FAIL;
+    RECT range = {};
+    HRESULT hr_sel = E_FAIL;
+    RECT sel = {};
+    RECT used = {};
+    bool ok = false;
+    bool from_sel = false;
+    bool from_cache = false;
+    bool converted = false;
+};
+
+// range の四角が使えるか見て、だめなら選択範囲の四角から作る。left_shift = 選択位置から左へ戻す幅 (候補の窓は文節の頭にそろえる)
+// 入力中はどちらも取れないことがあるので、そのときは (同じ窓なら) 入力前に覚えたキャレットの四角を composition の頭として使う
+PosRects resolve_position(HRESULT hr_range, const RECT& range, HRESULT hr_sel, const RECT& sel,
+                          HWND hwnd, LONG left_shift, LONG near_x,
+                          const RECT* cache = nullptr, HWND cache_root = nullptr, LONG cache_shift = 0) {
+    PosRects p;
+    p.hr_range = hr_range;
+    p.range = range;
+    p.hr_sel = hr_sel;
+    p.sel = sel;
+    p.used = range;
+
+    const bool range_ok = hr_range == S_OK && pos_rect_nonempty(range);
+    const bool sel_ok = hr_sel == S_OK && pos_rect_nonempty(sel);
+    if (!range_ok && !sel_ok && cache && pos_cache_usable(hwnd, *cache, cache_root)) {
+        p.used = *cache;
+        p.used.left += cache_shift;
+        p.used.right += cache_shift;
+        p.ok = true;
+        p.from_cache = true;
+        return p;
+    }
+    if (!sel_ok) {
+        p.ok = range_ok && pos_in_monitor(range, hwnd);
+        return p;
+    }
+
+    const LONG lh = pos_line_height(sel, range);
+    bool usable = range_ok;
+
+    // クライアント座標 (窓の中の座標) で返してくるアプリ: 窓の左上を足すと選択範囲の四角にそろうなら直す
+    if (usable && hwnd && IsWindow(hwnd)) {
+        POINT origin = {0, 0};
+        if (ClientToScreen(hwnd, &origin) && (origin.x != 0 || origin.y != 0)) {
+            const RECT t = {range.left + origin.x, range.top + origin.y, range.right + origin.x, range.bottom + origin.y};
+            const LONG orig_v = pos_span_gap(range.top, range.bottom, sel.top, sel.bottom);
+            const LONG trans_v = pos_span_gap(t.top, t.bottom, sel.top, sel.bottom);
+            const LONG orig_h = pos_span_gap(range.left, range.right, sel.left, sel.right);
+            const LONG trans_h = pos_span_gap(t.left, t.right, sel.left, sel.right);
+            const LONG tol_x = std::max(lh, near_x);
+            const bool vert_fixed = trans_v <= lh && orig_v > lh;
+            const bool horiz_match = trans_h <= tol_x && trans_h < orig_h;
+            if (trans_v <= lh && (vert_fixed || horiz_match)) {
+                p.used = t;
+                p.converted = true;
+            }
+        }
+    }
+
+    if (usable) {
+        usable = pos_rect_nonempty(p.used) && pos_in_monitor(p.used, hwnd);
+        if (usable && pos_span_gap(p.used.top, p.used.bottom, sel.top, sel.bottom) > 2 * lh) usable = false;
+        if (usable) {
+            HWND root = hwnd ? GetAncestor(hwnd, GA_ROOT) : nullptr;
+            if (root && pos_in_window(sel, root) && !pos_in_window(p.used, root)) usable = false;
+        }
+    }
+
+    if (usable) {
+        p.ok = true;
+        return p;
+    }
+
+    // 選択範囲の四角から作る (候補の窓: 上下は選択範囲と同じ、左は選択位置から入力中の残りの幅だけ戻す)
+    p.used = sel;
+    p.used.left -= left_shift;
+    p.ok = true;
+    p.from_sel = true;
+    p.converted = false;
+    return p;
+}
+
+// デバッグ用のビルド (SHUNTI_INPUT_LOG) だけ、位置取りの値を %APPDATA%\shunti IME\debug_input_log.jsonl に書く
+void log_position(const std::wstring& app, const char* op, const PosRects& p, const RECT& final_rc, HWND hwnd, bool hidden = false) {
+    if constexpr (INPUT_LOG_ENABLED) {
+        HWND root = hwnd ? GetAncestor(hwnd, GA_ROOT) : nullptr;
+        std::string x = "op=";
+        x += op;
+        x += " app=" + to_utf8(u16(reinterpret_cast<const char16_t*>(app.c_str())));
+        x += " class=" + pos_class_text(root ? root : hwnd);
+        x += " range_hr=" + pos_hr_text(p.hr_range);
+        x += " range=" + pos_rect_text(p.range);
+        x += " sel_hr=" + pos_hr_text(p.hr_sel);
+        x += " sel=" + pos_rect_text(p.sel);
+        x += " used=" + pos_rect_text(final_rc);
+        x += " from=";
+        x += p.from_cache ? "cache" : (p.from_sel ? "sel" : (p.converted ? "client" : (p.ok ? "range" : "fallback")));
+        if (hidden) x += " hidden=1";
+        input_log_simple("pos", x);
+    }
+}
+
+}  // namespace
+
+// 選択範囲 (キャレット) の四角を覚える (キャレットの左の文の長さと時刻も)
+void TextService::remember_caret(TfEditCookie ec, ITfContext* ctx, ITfContextView* view, const RECT& rc) {
+    if (!ctx || !pos_rect_nonempty(rc)) return;
+    HWND hwnd = nullptr;
+    if (view) view->GetWnd(&hwnd);
+    if (!hwnd) hwnd = GetFocus();
+    const HWND root = hwnd ? GetAncestor(hwnd, GA_ROOT) : nullptr;
+    if (!root) return;
+    caret_rc_ = rc;
+    caret_root_ = root;
+    caret_text_len_ = read_left_context(ec, ctx).size();
+    caret_at_ = GetTickCount64();
+}
+
+// 入力中でないとき (入力前・確定後・フォーカス・切り替え) にキャレットの四角を取って覚える。
+// 同期で取れなければ (TF_E_SYNCHRONOUS) 非同期の読み取りで取り直す (確定の編集の後で走る)
+void TextService::cache_caret(ITfContext* ctx) {
+    if (!ctx || (composer_ && composer_->composing())) return;
+    ComPtr<ITfContext> keep(ctx);
+    auto got = std::make_shared<bool>(false);
+    edit(keep.Get(), TF_ES_SYNC | TF_ES_READ, [this, keep, got](TfEditCookie ec) {
+        if (composer_ && composer_->composing()) return;
+        ComPtr<ITfContextView> view;
+        if (FAILED(keep->GetActiveView(&view)) || !view) return;
+        RECT rc = {};
+        if (selection_rect(ec, keep.Get(), view.Get(), rc) != S_OK || !pos_rect_nonempty(rc)) return;
+        remember_caret(ec, keep.Get(), view.Get(), rc);
+        *got = true;
+    });
+    if (*got) return;
+    // 同期が断られた (TF_E_SYNCHRONOUS) か取れなかった: 非同期の読み取りで取り直す (確定の編集の後で走る)
+    edit(keep.Get(), TF_ES_ASYNCDONTCARE | TF_ES_READ, [this, keep](TfEditCookie ec) {
+        if (composer_ && composer_->composing()) return;
+        ComPtr<ITfContextView> view;
+        if (FAILED(keep->GetActiveView(&view)) || !view) return;
+        RECT rc = {};
+        if (selection_rect(ec, keep.Get(), view.Get(), rc) != S_OK || !pos_rect_nonempty(rc)) return;
+        remember_caret(ec, keep.Get(), view.Get(), rc);
+    });
+}
+
 // 打った綴りの帯を入力中の字の頭の上に (入力中はいつも出す。詳細設定で切れる)
 void TextService::update_strip(TfEditCookie ec, ITfContext* ctx, const View& v) {
     if (!comp_ || v.typed.empty() || !user_settings().get().typed_strip) { strip_.hide(); return; }
     ComPtr<ITfContextView> view;
     ComPtr<ITfRange> r, a;
-    RECT rc = {};
+    RECT range_rc = {}, sel_rc = {};
     BOOL clipped = FALSE;
     HWND hwnd = nullptr;
-    bool ok = SUCCEEDED(ctx->GetActiveView(&view)) && SUCCEEDED(comp_->GetRange(&r)) && SUCCEEDED(r->Clone(&a));
-    if (ok) {
-        LONG moved = 0;
-        a->Collapse(ec, TF_ANCHOR_START);
-        a->ShiftEnd(ec, 1, &moved, nullptr);
-        ok = view->GetTextExt(ec, a.Get(), &rc, &clipped) == S_OK && (rc.right > rc.left || rc.bottom > rc.top);
+    HRESULT hr_range = E_FAIL, hr_sel = E_FAIL;
+    if (SUCCEEDED(ctx->GetActiveView(&view))) {
         view->GetWnd(&hwnd);
+        hr_sel = selection_rect(ec, ctx, view.Get(), sel_rc);
+        if (SUCCEEDED(comp_->GetRange(&r)) && SUCCEEDED(r->Clone(&a))) {
+            LONG moved = 0;
+            a->Collapse(ec, TF_ANCHOR_START);
+            a->ShiftEnd(ec, 1, &moved, nullptr);
+            hr_range = view->GetTextExt(ec, a.Get(), &range_rc, &clipped);
+        }
     }
     if (!hwnd) hwnd = GetFocus();
-    place_fallback(ok, rc, hwnd);
+    const bool cache_ok = pos_cache_usable(hwnd, caret_rc_, caret_root_);
+    const LONG lh = pos_line_height(sel_rc, range_rc, cache_ok ? &caret_rc_ : nullptr);
+    const LONG near_x = measure_text_width(v.text.c_str(), v.text.size(), lh);
+    const PosRects p = resolve_position(hr_range, range_rc, hr_sel, sel_rc, hwnd, 0, near_x,
+                                        &caret_rc_, caret_root_, 0);
+    RECT rc = p.used;
+    place_fallback(p.ok, rc, hwnd);
+    log_position(app_name(), "strip", p, rc, hwnd);
     strip_.show(v.typed, v.typed_fixed, v.typed_mark, rc, hwnd, v.typed_heat);
 }
 
 void TextService::update_candidates(TfEditCookie ec, ITfContext* ctx, const View& v) {
-    if (v.notice_id != 0 && v.notice_id != last_notice_id_) {
-        last_notice_id_ = v.notice_id;
-        notice_text_ = v.notice;
-        notice_until_ = GetTickCount64() + 4000;
-    }
-    if (!notice_text_.empty() && GetTickCount64() >= notice_until_) {
-        notice_text_.clear();
-        notice_until_ = 0;
-    }
-    const u16 notice = notice_text_;
+    if (!v.notice.empty()) notice_ctx_ = ctx;
+    else notice_ctx_.Reset();
+    const std::wstring notice = format_notice(v);
     // 確定した後の文の流れの続き (お疲れ様です -> 。 -> 本日の進捗報告です。): カーソルの所に小さく。Tab かクリックで入れる
     if (!comp_) strip_.hide();
     if (!comp_ && !v.post.empty()) {
         ComPtr<ITfContextView> view;
-        RECT rc = {};
-        BOOL clipped = FALSE;
+        RECT sel_rc = {};
         HWND hwnd = nullptr;
-        TF_SELECTION sel = {};
-        ULONG n = 0;
-        bool ok = SUCCEEDED(ctx->GetActiveView(&view)) && SUCCEEDED(ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &n)) && n == 1;
-        if (ok) {
-            ok = view->GetTextExt(ec, sel.range, &rc, &clipped) == S_OK && (rc.right > rc.left || rc.bottom > rc.top);
-            view->GetWnd(&hwnd);
-            sel.range->Release();
+        HRESULT hr_sel = E_FAIL;
+        if (SUCCEEDED(ctx->GetActiveView(&view))) {
+            bool got = false;
+            hr_sel = selection_rect(ec, ctx, view.Get(), sel_rc, &got);
+            if (got) {
+                view->GetWnd(&hwnd);
+                if (hr_sel == S_OK && pos_rect_nonempty(sel_rc)) remember_caret(ec, ctx, view.Get(), sel_rc);
+            }
         }
         if (!hwnd) hwnd = GetFocus();
-        place_fallback(ok, rc, hwnd);
+        const PosRects p = resolve_position(hr_sel, sel_rc, hr_sel, sel_rc, hwnd, 0, 0);
+        RECT rc = p.used;
+        place_fallback(p.ok, rc, hwnd);
+        log_position(app_name(), "post", p, rc, hwnd);
         post_ctx_ = ctx;
         cand_.label = T(130);
         cand_.set_tree({}, -1, -1);
@@ -1419,19 +1796,22 @@ void TextService::update_candidates(TfEditCookie ec, ITfContext* ctx, const View
     if (!has_cand && notice.empty()) { cand_.hide(); return; }
     if (!comp_) {   // 候補の窓が無いときは、カーソルのすぐ下に知らせだけの小さな窓を出す
         ComPtr<ITfContextView> view;
-        RECT rc = {};
-        BOOL clipped = FALSE;
+        RECT sel_rc = {};
         HWND hwnd = nullptr;
-        TF_SELECTION sel = {};
-        ULONG n = 0;
-        bool ok = SUCCEEDED(ctx->GetActiveView(&view)) && SUCCEEDED(ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &n)) && n == 1;
-        if (ok) {
-            ok = view->GetTextExt(ec, sel.range, &rc, &clipped) == S_OK && (rc.right > rc.left || rc.bottom > rc.top);
-            view->GetWnd(&hwnd);
-            sel.range->Release();
+        HRESULT hr_sel = E_FAIL;
+        if (SUCCEEDED(ctx->GetActiveView(&view))) {
+            bool got = false;
+            hr_sel = selection_rect(ec, ctx, view.Get(), sel_rc, &got);
+            if (got) {
+                view->GetWnd(&hwnd);
+                if (hr_sel == S_OK && pos_rect_nonempty(sel_rc)) remember_caret(ec, ctx, view.Get(), sel_rc);
+            }
         }
         if (!hwnd) hwnd = GetFocus();
-        place_fallback(ok, rc, hwnd);
+        const PosRects p = resolve_position(hr_sel, sel_rc, hr_sel, sel_rc, hwnd, 0, 0);
+        RECT rc = p.used;
+        place_fallback(p.ok, rc, hwnd);
+        log_position(app_name(), "notice", p, rc, hwnd);
         cand_.label.clear();
         cand_.set_tree({}, -1, -1);
         cand_.show({}, -1, rc, hwnd, {}, -1, {}, {}, notice);
@@ -1441,30 +1821,52 @@ void TextService::update_candidates(TfEditCookie ec, ITfContext* ctx, const View
     const int at = v.tree.empty() ? v.anchor : 0;
     ComPtr<ITfContextView> view;
     ComPtr<ITfRange> r, a;
-    RECT rc = {};
+    RECT range_rc = {}, sel_rc = {};
     BOOL clipped = FALSE;
     HWND hwnd = nullptr;
-    bool ok = SUCCEEDED(ctx->GetActiveView(&view)) && SUCCEEDED(comp_->GetRange(&r)) && SUCCEEDED(r->Clone(&a));
-    if (ok) {
-        LONG moved = 0;
-        a->Collapse(ec, TF_ANCHOR_START);
-        a->ShiftEnd(ec, at + 1, &moved, nullptr);
-        a->ShiftStart(ec, at, &moved, nullptr);
-        const HRESULT hr1 = view->GetTextExt(ec, a.Get(), &rc, &clipped);
-        ok = hr1 == S_OK && (rc.right > rc.left || rc.bottom > rc.top);
+    HRESULT hr_range = E_FAIL, hr_sel = E_FAIL;
+    if (SUCCEEDED(ctx->GetActiveView(&view))) {
         view->GetWnd(&hwnd);
-        // 配置がまだ決まっていない (TS_E_NOLAYOUT): 少し待って取り直す。取れるまでは最後に取れた位置などで出しておく
-        if (hr1 == TS_E_NOLAYOUT) pos_retry(ctx);
-        else pos_tries_ = 0;
-        // この窓でまだ一度も位置が取れていなければ、取り直しを待つ間は出さない (最初の 1 回だけ画面の左下に出た。12/15)
-        if (hr1 == TS_E_NOLAYOUT && pos_tries_ < 20 && hwnd && GetAncestor(hwnd, GA_ROOT) != last_rc_root_) {
-            cand_.hide();
-            strip_.hide();
-            return;
+        hr_sel = selection_rect(ec, ctx, view.Get(), sel_rc);
+        if (SUCCEEDED(comp_->GetRange(&r)) && SUCCEEDED(r->Clone(&a))) {
+            LONG moved = 0;
+            a->Collapse(ec, TF_ANCHOR_START);
+            a->ShiftEnd(ec, at + 1, &moved, nullptr);
+            a->ShiftStart(ec, at, &moved, nullptr);
+            hr_range = view->GetTextExt(ec, a.Get(), &range_rc, &clipped);
+            // 配置がまだ決まっていない (TS_E_NOLAYOUT): 少し待って取り直す。取れるまでは最後に取れた位置などで出しておく
+            if (hr_range == TS_E_NOLAYOUT) pos_retry(ctx);
+            else pos_tries_ = 0;
+            // この窓でまだ一度も位置が取れていなければ、取り直しを待つ間は出さない (最初の 1 回だけ画面の左下に出た。12/15)
+            // ただし入力前に覚えたキャレットの四角が使えるなら、待つ間もそこに出す
+            const bool range_ok = hr_range == S_OK && pos_rect_nonempty(range_rc);
+            const bool sel_ok = hr_sel == S_OK && pos_rect_nonempty(sel_rc);
+            const bool use_cache = !range_ok && !sel_ok && pos_cache_usable(hwnd, caret_rc_, caret_root_);
+            if (hr_range == TS_E_NOLAYOUT && pos_tries_ < 20 && hwnd && GetAncestor(hwnd, GA_ROOT) != last_rc_root_ && !use_cache) {
+                cand_.hide();
+                strip_.hide();
+                PosRects p;
+                p.hr_range = hr_range;
+                p.range = range_rc;
+                p.hr_sel = hr_sel;
+                p.sel = sel_rc;
+                log_position(app_name(), "cand", p, RECT{}, hwnd, true);
+                return;
+            }
         }
     }
     if (!hwnd) hwnd = GetFocus();
-    place_fallback(ok, rc, hwnd);
+    const bool cache_ok = pos_cache_usable(hwnd, caret_rc_, caret_root_);
+    const LONG lh = pos_line_height(sel_rc, range_rc, cache_ok ? &caret_rc_ : nullptr);
+    const size_t from = size_t(std::max(0, std::min<int>(at, int(v.text.size()))));
+    const LONG left_shift = measure_text_width(v.text.c_str() + from, v.text.size() - from, lh);
+    const LONG cache_shift = measure_text_width(v.text.c_str(), from, lh);
+    const LONG near_x = left_shift + lh;
+    const PosRects p = resolve_position(hr_range, range_rc, hr_sel, sel_rc, hwnd, left_shift, near_x,
+                                        &caret_rc_, caret_root_, cache_shift);
+    RECT rc = p.used;
+    place_fallback(p.ok, rc, hwnd);
+    log_position(app_name(), "cand", p, rc, hwnd);
     cand_.set_tree(v.tree, v.tree_rs, v.tree_re, v.cand_short, v.cand_scores, v.cand_fork);
     cand_.avoid = strip_.shown_rect();
     cand_.show(v.cand_open ? v.cands : std::vector<u16>{}, v.cand_sel, rc, hwnd, v.sugg, v.sugg_sel, v.cand_notes, v.cand_inferred, notice);
@@ -1519,6 +1921,41 @@ void TextService::on_candidate_clicked(int index) {
         composer_->select_candidate(index);
         apply(ec, keep.Get());
     });
+}
+
+void TextService::notice_action(int kind) {
+    if (!composer_) return;
+    if (kind == 2) {
+        const View v = composer_->view();
+        if (v.notice_reading.empty() && v.notice_surface.empty()) return;
+        u16 rd, sf;
+        if (!show_word_edit_dialog(v.notice_reading, v.notice_surface, rd, sf)) return;
+        ComPtr<ITfContext> keep = notice_ctx_ ? notice_ctx_ : comp_ctx_;
+        if (keep) {
+            edit(keep.Get(), TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, [this, keep, rd, sf](TfEditCookie ec) {
+                if (!composer_) return;
+                composer_->edit_inferred(rd, sf);
+                apply(ec, keep.Get());
+            });
+        } else {
+            composer_->edit_inferred(rd, sf);
+            cand_.hide();
+        }
+        return;
+    }
+    ComPtr<ITfContext> keep = notice_ctx_ ? notice_ctx_ : comp_ctx_;
+    if (keep) {
+        edit(keep.Get(), TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, [this, keep, kind](TfEditCookie ec) {
+            if (!composer_) return;
+            if (kind == 1) composer_->confirm_inferred();
+            else composer_->cancel_inferred();
+            apply(ec, keep.Get());
+        });
+    } else {
+        if (kind == 1) composer_->confirm_inferred();
+        else composer_->cancel_inferred();
+        cand_.hide();
+    }
 }
 
 STDMETHODIMP TextService::OnCompositionTerminated(TfEditCookie, ITfComposition* comp) {
@@ -1586,7 +2023,7 @@ bool TextService::is_secure_field(TfEditCookie ec, ITfContext* ctx) {
     return secure;
 }
 
-STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr*, ITfDocumentMgr*) {
+STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr* focus, ITfDocumentMgr*) {
     PerfScope perf("set_focus");
     if (INPUT_LOG_ENABLED && composer_) composer_->log_simple("field", "");
     // 別の入力欄に移った: 入力中のものは確定し、文脈の代わりに覚えていた文を忘れる
@@ -1597,6 +2034,10 @@ STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr*, ITfDocumentMgr*) {
     layout_down_.clear();
     if (composer_) composer_->reset_history();
     sync_app_open();
+    if (focus) {
+        ComPtr<ITfContext> ctx;
+        if (SUCCEEDED(focus->GetTop(&ctx)) && ctx) cache_caret(ctx.Get());
+    }
     return S_OK;
 }
 

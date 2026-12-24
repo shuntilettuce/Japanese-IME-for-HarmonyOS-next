@@ -50,6 +50,9 @@ public:
     virtual void select_post(int index) = 0;
     virtual void finish() = 0;
     virtual void cancel() = 0;
+    virtual bool confirm_inferred() = 0;
+    virtual void cancel_inferred() = 0;
+    virtual bool edit_inferred(const u16& reading, const u16& surface) = 0;
     virtual bool flush_live() = 0;
     virtual bool undo_commit() = 0;
     virtual bool start_reconvert(const u16& reading, const u16& original) = 0;

@@ -296,6 +296,18 @@ extern "C" JNIEXPORT jint JNICALL Java_com_shunti_japaneseime_Engine_nativeUserA
     return ok;
 }
 
+extern "C" JNIEXPORT jboolean JNICALL Java_com_shunti_japaneseime_Engine_nativeHasWord(JNIEnv* env, jclass, jlong p, jstring reading, jstring surface) {
+    auto* h = reinterpret_cast<Handle*>(p);
+    if (!h || !h->e) return JNI_FALSE;
+    const jsize nr = env->GetStringLength(reading), ns = env->GetStringLength(surface);
+    const jchar* r = env->GetStringChars(reading, nullptr);
+    const jchar* s = env->GetStringChars(surface, nullptr);
+    const int ok = kkc_has_word(h->e, reinterpret_cast<const uint16_t*>(r), int(nr), reinterpret_cast<const uint16_t*>(s), int(ns));
+    env->ReleaseStringChars(reading, r);
+    env->ReleaseStringChars(surface, s);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
 // 予測 (kkc_complete): 読みが prefix で始まる、より長い辞書の語 (よく使う順)。辞書を読むだけなので、どのスレッドから呼んでもよい
 extern "C" JNIEXPORT jobjectArray JNICALL Java_com_shunti_japaneseime_Engine_nativeComplete(JNIEnv* env, jclass, jlong p, jstring prefix,
                                                                                           jint maxExtra, jint maxOut) {

@@ -31,6 +31,7 @@ namespace win {
 constexpr bool INPUT_LOG_ENABLED = true;
 void input_log(const LogEvent& e);
 void input_log_simple(const char* kind, const std::string& extra = "");
+void input_log_unk(const char* what, const u16& reading, const u16& surface, const std::string& extra = "");
 void input_log_key(const std::string& key, const u16& shown);   // 入力中の 1 打鍵
 // 遅さの計測 (12/06): 操作の種類と時間 (ms) だけを %APPDATA%\shunti IME\debug_perf.log に。打った中身は書かない
 void perf_log(const char* op, double ms);
@@ -40,6 +41,7 @@ void set_log_app(const std::string* name);
 constexpr bool INPUT_LOG_ENABLED = false;
 inline void input_log(const LogEvent&) {}
 inline void input_log_simple(const char*, const std::string& = "") {}
+inline void input_log_unk(const char*, const u16&, const u16&, const std::string& = "") {}
 inline void input_log_key(const std::string&, const u16&) {}
 inline void perf_log(const char*, double) {}
 inline void set_log_app(const std::string*) {}
