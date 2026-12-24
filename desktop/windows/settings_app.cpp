@@ -61,8 +61,24 @@ HWND g_adv = nullptr;
 HFONT g_font = nullptr;
 UINT g_dpi = 96;
 bool g_loading = false;
+int g_main_last_y = 849;
+int g_main_last_h = 25;
+int g_adv_content_h = 646;
 
 int S(int v) { return MulDiv(v, int(g_dpi), 96); }
+
+void use_dpi(UINT dpi) {
+    if (g_font && dpi == g_dpi) return;
+    g_dpi = dpi;
+    NONCLIENTMETRICSW ncm = {sizeof ncm};
+    SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof ncm, &ncm, 0, g_dpi);
+    g_font = CreateFontIndirectW(&ncm.lfMessageFont);
+}
+
+void destroy_children(HWND hwnd) {
+    while (HWND c = GetWindow(hwnd, GW_CHILD)) DestroyWindow(c);
+}
+
 std::wstring W(const u16& s) { return std::wstring(s.begin(), s.end()); }
 u16 U(const std::wstring& s) { return u16(s.begin(), s.end()); }
 std::wstring W8(const std::string& s) { return W(from_utf8(s)); }
@@ -77,6 +93,8 @@ std::wstring text_of(int id) {
 }
 
 LRESULT CALLBACK wheel_sub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR);
+void create_advanced_controls();
+void rebuild_advanced_for_dpi(UINT dpi);
 
 HWND make(const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id) {
     HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, S(x), S(y), S(w), S(h), g_wnd,
@@ -94,18 +112,39 @@ HWND combo(int x, int y, int w, int id, std::initializer_list<const wchar_t*> it
     return c;
 }
 
+#ifdef SHUNTI_INPUT_LOG
+void size_debug_log(const std::wstring& line) {
+    OutputDebugStringW((line + L"\n").c_str());
+    wchar_t path[MAX_PATH];
+    const DWORD n = GetEnvironmentVariableW(L"SHUNTI_SETTINGS_SIZE_LOG", path, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return;
+    const int bytes = WideCharToMultiByte(CP_UTF8, 0, line.c_str(), int(line.size()), nullptr, 0, nullptr, nullptr);
+    if (bytes <= 0) return;
+    std::string out(size_t(bytes), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, line.c_str(), int(line.size()), out.data(), bytes, nullptr, nullptr);
+    out += '\n';
+    HANDLE f = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    DWORD written = 0;
+    WriteFile(f, out.data(), DWORD(out.size()), &written, nullptr);
+    CloseHandle(f);
+}
+#endif
+
 // ---- 画面が作業領域より高くなるときの縦スクロール (150% の拡大など) ----
 struct ScrollWin {
     HWND hwnd = nullptr;
+    int content_w = 0;   // 中身の幅 (スクロールバーが出てもクリップしない幅)
     int content_h = 0;   // 中身の高さ (クライアント座標の下端 + 余白)
     int offset = 0;      // いまの縦スクロール (0 = 先頭)
+    int wheel_acc = 0;   // ホイールの端数の溜め
+    bool busy = false;   // スクロールバーの付け外しの再入防止
 };
 ScrollWin g_main_scroll, g_adv_scroll;
 
 // 縦スクロールの位置を target に合わせ、子ウィンドウを動かして背景を ScrollWindowEx で描き直す
 void scroll_to(HWND hwnd, ScrollWin& sw, int target) {
-    if (!hwnd || !IsWindow(hwnd)) return;
-    sw.hwnd = hwnd;
+    if (!hwnd || !IsWindow(hwnd) || sw.hwnd != hwnd) return;
     RECT c = {};
     GetClientRect(hwnd, &c);
     const int visible = c.bottom - c.top;
@@ -135,71 +174,148 @@ void scroll_to(HWND hwnd, ScrollWin& sw, int target) {
     SetScrollInfo(hwnd, SB_VERT, &si, TRUE);
 }
 
-// 中身の高さが作業領域に収まらないときだけ、窓を作業領域に収めて WS_VSCROLL を付ける。
-// 収まるときは従来どおり中身に合わせた高さ (WS_VSCROLL なし)
-void fit_scroll_window(HWND hwnd, ScrollWin& sw, int client_w, int content_h, DWORD style) {
-    if (!hwnd) return;
-    sw.hwnd = hwnd;
-    if (sw.offset != 0) scroll_to(hwnd, sw, 0);
-    sw.content_h = content_h;
-    const int dpi = GetDpiForWindow(hwnd);
-    DWORD st = style & ~DWORD(WS_VSCROLL);
-    RECT r = {0, 0, client_w, content_h};
-    AdjustWindowRectExForDpi(&r, st, FALSE, 0, dpi);
-    int w = r.right - r.left, h = r.bottom - r.top;
+RECT monitor_work(HMONITOR mon) {
     MONITORINFO mi = {sizeof mi};
-    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-    if (!GetMonitorInfoW(mon, &mi)) {
-        mi.rcWork = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    if (mon && GetMonitorInfoW(mon, &mi)) return mi.rcWork;
+    RECT work = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    return work;
+}
+
+constexpr DWORD MAIN_STYLE = WS_OVERLAPPEDWINDOW;   // 枠・最大化・大きさの変更ができる
+constexpr DWORD ADV_STYLE = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX;
+
+int scaled(int v, UINT dpi) { return MulDiv(v, int(dpi), 96); }
+
+int main_content_h(UINT dpi) {
+    return scaled(g_main_last_y + g_main_last_h + 10, dpi);
+}
+
+constexpr int MAIN_CONTENT_W = 480;
+constexpr int ADV_CONTENT_W = 960;
+constexpr int MIN_CLIENT_H = 300;   // 窓の最低の高さ (96 dpi のクライアントの高さ)
+
+int client_height(HWND hwnd) {
+    RECT c = {};
+    GetClientRect(hwnd, &c);
+    return c.bottom - c.top;
+}
+
+bool can_scroll(HWND hwnd, const ScrollWin& sw) {
+    return hwnd && sw.hwnd == hwnd && sw.content_h > client_height(hwnd);
+}
+
+// 窓の大きさの下限: 横は中身の幅 (スクロールバーの分も見る)、縦は 300 px (96 dpi 換算)
+void apply_min_size(HWND hwnd, MINMAXINFO* mmi, int content_w, DWORD base_style) {
+    UINT dpi = hwnd ? GetDpiForWindow(hwnd) : 0;
+    if (!dpi) dpi = g_dpi ? g_dpi : 96;
+    DWORD st = base_style & ~DWORD(WS_VSCROLL);
+    if (hwnd && (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_VSCROLL)) st |= WS_VSCROLL;
+    RECT r = {0, 0, scaled(content_w, dpi), scaled(MIN_CLIENT_H, dpi)};
+    AdjustWindowRectExForDpi(&r, st, FALSE, 0, dpi);
+    mmi->ptMinTrackSize.x = r.right - r.left;
+    mmi->ptMinTrackSize.y = r.bottom - r.top;
+}
+
+// クライアントの高さに合わせて WS_VSCROLL を出し入れし、スクロールの範囲と位置を更新する
+void refresh_scroll(HWND hwnd, ScrollWin& sw) {
+    if (!hwnd || !IsWindow(hwnd) || sw.hwnd != hwnd || sw.content_h <= 0 || sw.busy) return;
+    sw.busy = true;
+    const int visible = std::max(1, client_height(hwnd));
+    const bool need = sw.content_h > visible;
+    const LONG_PTR st = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    const bool has = (st & WS_VSCROLL) != 0;
+    if (need != has) {
+        SetWindowLongPtrW(hwnd, GWL_STYLE, need ? (st | WS_VSCROLL) : (st & ~LONG_PTR(WS_VSCROLL)));
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        if (need && sw.content_w > 0) {   // バーが出て狭くなったクライアントの幅を元に戻す (中身をクリップしない)
+            RECT c = {};
+            GetClientRect(hwnd, &c);
+            const int cw = c.right - c.left;
+            if (cw < sw.content_w) {
+                RECT wr = {};
+                GetWindowRect(hwnd, &wr);
+                SetWindowPos(hwnd, nullptr, 0, 0, (wr.right - wr.left) + (sw.content_w - cw), wr.bottom - wr.top,
+                             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
     }
-    const RECT& work = mi.rcWork;
-    const int max_w = std::max(1, int(work.right - work.left));
-    const int max_h = std::max(1, int(work.bottom - work.top));
+    sw.busy = false;
+    scroll_to(hwnd, sw, sw.offset);   // はみ出しを収め、スクロール情報も設定する
+}
+
+// 中身に合わせた大きさにする。高さが作業領域に収まらないときは収めて縦スクロールバーを付ける。
+// 位置は作業領域の中に収める (150% の拡大などで画面からはみ出さないように)
+void fit_scroll_window(HWND hwnd, ScrollWin& sw, int client_w, int content_h, DWORD base_style) {
+    if (!hwnd || !IsWindow(hwnd)) return;
+    sw.hwnd = hwnd;
+    sw.content_w = client_w;
+    sw.content_h = content_h;
+    sw.wheel_acc = 0;
+    if (sw.offset != 0) scroll_to(hwnd, sw, 0);
+    const UINT dpi = GetDpiForWindow(hwnd);
+    const RECT work = monitor_work(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
+    const int work_h = std::max<int>(1, int(work.bottom - work.top));
+    const DWORD plain = base_style & ~DWORD(WS_VSCROLL);
+    RECT r = {0, 0, client_w, content_h};
+    AdjustWindowRectExForDpi(&r, plain, FALSE, 0, dpi);
+    int w = r.right - r.left, h = r.bottom - r.top;
     bool scroll = false;
-    if (h > max_h) {   // 作業領域より高い: 収めて縦スクロールバーを付ける
+    if (h > work_h) {
         scroll = true;
-        st |= WS_VSCROLL;
-        r = {0, 0, client_w, content_h};
-        AdjustWindowRectExForDpi(&r, st, FALSE, 0, dpi);
-        w = r.right - r.left;
-        h = r.bottom - r.top;
-        if (h > max_h) h = max_h;
+        h = work_h;
+        RECT sr = {0, 0, client_w, 0};
+        AdjustWindowRectExForDpi(&sr, plain | WS_VSCROLL, FALSE, 0, dpi);
+        w = sr.right - sr.left;
     }
-    if (w > max_w) w = max_w;
     RECT cur = {};
     GetWindowRect(hwnd, &cur);
     int x = int(cur.left), y = int(cur.top);
-    if (x < work.left) x = work.left;
-    if (y < work.top) y = work.top;
     if (x + w > work.right) x = std::max<int>(int(work.left), int(work.right) - w);
     if (y + h > work.bottom) y = std::max<int>(int(work.top), int(work.bottom) - h);
+    if (x < work.left) x = work.left;
+    if (y < work.top) y = work.top;
     const LONG_PTR old_style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-    if (LONG_PTR(st) != old_style) SetWindowLongPtrW(hwnd, GWL_STYLE, LONG_PTR(st));
+    const LONG_PTR new_style = (old_style & ~LONG_PTR(WS_VSCROLL)) | (scroll ? WS_VSCROLL : 0);
+    if (new_style != old_style) SetWindowLongPtrW(hwnd, GWL_STYLE, new_style);
+    sw.busy = true;
     SetWindowPos(hwnd, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-    ShowScrollBar(hwnd, SB_VERT, scroll ? TRUE : FALSE);
-    if (!scroll) sw.offset = 0;
-    RECT c = {};
-    GetClientRect(hwnd, &c);
-    const int visible = c.bottom - c.top;
-    sw.offset = std::clamp(sw.offset, 0, std::max(0, sw.content_h - visible));
-    SCROLLINFO si = {sizeof si};
-    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
-    si.nMin = 0;
-    si.nMax = std::max(0, sw.content_h - 1);
-    si.nPage = UINT(std::max(1, visible));
-    si.nPos = sw.offset;
-    SetScrollInfo(hwnd, SB_VERT, &si, TRUE);
+    sw.busy = false;
+    refresh_scroll(hwnd, sw);
+#ifdef SHUNTI_INPUT_LOG
+    {
+        RECT c = {};
+        GetClientRect(hwnd, &c);
+        int kid_b = 0;
+        for (HWND ch = GetWindow(hwnd, GW_CHILD); ch; ch = GetWindow(ch, GW_HWNDNEXT)) {
+            RECT kr = {};
+            GetWindowRect(ch, &kr);
+            MapWindowPoints(nullptr, hwnd, reinterpret_cast<POINT*>(&kr), 2);
+            kid_b = std::max<int>(kid_b, int(kr.bottom));
+        }
+        wchar_t cls[64] = {};
+        GetClassNameW(hwnd, cls, 64);
+        RECT wr = {};
+        GetWindowRect(hwnd, &wr);
+        size_debug_log(std::wstring(L"settings-size ") + cls +
+                       L" dpi=" + std::to_wstring(dpi) +
+                       L" content=" + std::to_wstring(client_w) + L"x" + std::to_wstring(content_h) +
+                       L" kids_bottom=" + std::to_wstring(kid_b) +
+                       L" outer=" + std::to_wstring(wr.right - wr.left) + L"x" + std::to_wstring(wr.bottom - wr.top) +
+                       L" client=" + std::to_wstring(c.right - c.left) + L"x" + std::to_wstring(c.bottom - c.top) +
+                       L" scroll=" + std::to_wstring((GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_VSCROLL) ? 1 : 0));
+    }
+#endif
 }
 
 void scroll_vscroll(HWND hwnd, ScrollWin& sw, WPARAM w) {
-    if (!hwnd || !sw.hwnd) return;
+    if (!hwnd || sw.hwnd != hwnd) return;
     SCROLLINFO si = {sizeof si};
     si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS | SIF_TRACKPOS;
     GetScrollInfo(hwnd, SB_VERT, &si);
-    RECT c = {};
-    GetClientRect(hwnd, &c);
-    const int line = S(24);
-    const int page = std::max(line, int(c.bottom - c.top) - line);
+    const int visible = std::max(1, client_height(hwnd));
+    const int line = scaled(24, GetDpiForWindow(hwnd));
+    const int page = std::max(line, visible - line);
     int pos = sw.offset;
     switch (LOWORD(w)) {
         case SB_LINEUP: pos -= line; break;
@@ -216,23 +332,38 @@ void scroll_vscroll(HWND hwnd, ScrollWin& sw, WPARAM w) {
 }
 
 void scroll_wheel(HWND hwnd, ScrollWin& sw, WPARAM w) {
-    if (!hwnd || !sw.hwnd) return;
+    if (!hwnd || sw.hwnd != hwnd) return;
     const int delta = GET_WHEEL_DELTA_WPARAM(w);
     if (delta == 0) return;
-    int steps = delta / WHEEL_DELTA;
-    if (steps == 0) steps = delta > 0 ? 1 : -1;
-    scroll_to(hwnd, sw, sw.offset - steps * S(72));
+    sw.wheel_acc += delta;
+    const int steps = sw.wheel_acc / WHEEL_DELTA;
+    sw.wheel_acc -= steps * WHEEL_DELTA;
+    if (steps == 0) return;
+    scroll_to(hwnd, sw, sw.offset - steps * scaled(72, GetDpiForWindow(hwnd)));
+}
+
+// 一覧やリストのように自分で縦にスクロールできる子は、そちらを優先する
+bool child_scrolls_itself(HWND h) {
+    wchar_t cls[32] = {};
+    GetClassNameW(h, cls, 32);
+    if (lstrcmpiW(cls, L"ListBox") != 0 && lstrcmpiW(cls, L"SysListView32") != 0 && lstrcmpiW(cls, L"Edit") != 0)
+        return false;
+    SCROLLINFO si = {sizeof si};
+    si.fMask = SIF_RANGE | SIF_PAGE;
+    if (!GetScrollInfo(h, SB_VERT, &si)) return false;
+    return si.nMax - int(si.nMin) + 1 > int(si.nPage);
 }
 
 // 子ウィンドウ (ボタン・チェック・静的テキストなど) の上でのホイールも、親のスクロールに使う
 LRESULT CALLBACK wheel_sub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
     if (m == WM_MOUSEWHEEL) {
         const HWND p = GetParent(h);
-        if (p == g_wnd && p == g_main_scroll.hwnd && g_main_scroll.content_h > 0) {
+        if (child_scrolls_itself(h)) return DefSubclassProc(h, m, w, l);
+        if (can_scroll(p, g_main_scroll)) {
             scroll_wheel(p, g_main_scroll, w);
             return 0;
         }
-        if (p == g_adv && p == g_adv_scroll.hwnd && g_adv_scroll.content_h > 0) {
+        if (can_scroll(p, g_adv_scroll)) {
             scroll_wheel(p, g_adv_scroll, w);
             return 0;
         }
@@ -828,7 +959,7 @@ void load_layouts() {
 }
 int layout_index(const std::string& id);
 
-void adv_layout_relayout();
+void adv_layout_relayout(bool resize_window);
 
 int layout_index(const std::string& id) {
     for (size_t i = 0; i < g_layouts.size(); i++)
@@ -864,7 +995,7 @@ constexpr int ADV_RIGHT_BOTTOM = 8 + 341 + 10 + ADV_ROMAJI_LIST_H + 66;   // 右
 
 // 詳細設定のキー配列の欄を並べ直す: 親指シフトの配列のときだけ親指の設定 (親指キー・連続シフト・単独打鍵) を出し、
 // 欄と窓の高さをそれに合わせる (ユーザー 2026-10-16)
-void adv_layout_relayout() {
+void adv_layout_relayout(bool resize_window) {
     if (!g_adv || !g_lgroup) return;
     if (g_adv_scroll.offset != 0) scroll_to(g_adv, g_adv_scroll, 0);
     const int idx = layout_index(g_s.layout);
@@ -900,7 +1031,12 @@ void adv_layout_relayout() {
     // 閉じるボタンと窓の高さ (両方の列の下端より下)
     const int bottom = std::max(y, ay + list_h + 56) + 10;
     place(GetDlgItem(g_adv, ADV_CLOSE), 870, bottom, 80, 25, true);
-    fit_scroll_window(g_adv, g_adv_scroll, S(960), S(bottom + 35), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU);
+    g_adv_content_h = bottom + 35;
+    g_adv_scroll.hwnd = g_adv;
+    g_adv_scroll.content_w = S(ADV_CONTENT_W);
+    g_adv_scroll.content_h = S(g_adv_content_h);
+    if (resize_window) fit_scroll_window(g_adv, g_adv_scroll, S(ADV_CONTENT_W), S(g_adv_content_h), ADV_STYLE);
+    else refresh_scroll(g_adv, g_adv_scroll);
     InvalidateRect(g_adv, nullptr, TRUE);
 }
 
@@ -1349,6 +1485,20 @@ void open_suppressed() {
 }
 
 LRESULT CALLBACK adv_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_GETMINMAXINFO) {
+        apply_min_size(h, reinterpret_cast<MINMAXINFO*>(l), ADV_CONTENT_W, ADV_STYLE);
+        return 0;
+    }
+    if (m == WM_SIZE) { refresh_scroll(h, g_adv_scroll); return 0; }
+    if (m == WM_DPICHANGED) {
+        if (g_adv != h) return DefWindowProcW(h, m, w, l);
+        const UINT dpi = HIWORD(w);
+        const RECT* sug = reinterpret_cast<const RECT*>(l);
+        SetWindowPos(h, nullptr, sug->left, sug->top, sug->right - sug->left, sug->bottom - sug->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        if (dpi != g_dpi) rebuild_advanced_for_dpi(dpi);
+        else adv_layout_relayout(true);
+        return 0;
+    }
     if (m == WM_VSCROLL) { scroll_vscroll(h, g_adv_scroll, w); return 0; }
     if (m == WM_MOUSEWHEEL) { scroll_wheel(h, g_adv_scroll, w); return 0; }
     if (m == WM_ACTIVATE && LOWORD(w) != WA_INACTIVE) load_settings(g_dir / L"settings.json", g_s);   // メインの窓と同じ。古い値で書き戻さない
@@ -1368,7 +1518,7 @@ LRESULT CALLBACK adv_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         else if (id == ADV_PRIVATE && code == BN_CLICKED) adv_save();
         else if (id == ADV_ROMAJI) open_romaji_table();
-        else if ((id == ADV_LAYOUT || id == ADV_LTHUMBS) && code == CBN_SELCHANGE) { adv_save(); adv_layout_relayout(); }
+        else if ((id == ADV_LAYOUT || id == ADV_LTHUMBS) && code == CBN_SELCHANGE) { adv_save(); adv_layout_relayout(false); }
         else if ((id == ADV_LCONT || id == ADV_LTAP || id == ADV_LREP) && code == BN_CLICKED) adv_save();
         else if (id == ADV_RADD) romaji_add();
         else if (id == ADV_RDEL) romaji_del();
@@ -1383,7 +1533,15 @@ LRESULT CALLBACK adv_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         else if (id == ADV_SRESET) shortcut_reset();
         return 0;
     }
-    if (m == WM_DESTROY) { g_adv = nullptr; g_adv_scroll = {}; EnableWindow(g_wnd, TRUE); SetForegroundWindow(g_wnd); return 0; }
+    if (m == WM_DESTROY) {
+        g_adv = nullptr;
+        g_adv_scroll = {};
+        EnableWindow(g_wnd, TRUE);
+        SetForegroundWindow(g_wnd);
+        const UINT main_dpi = GetDpiForWindow(g_wnd);
+        if (main_dpi != g_dpi) use_dpi(main_dpi);
+        return 0;
+    }
     return DefWindowProcW(h, m, w, l);
 }
 
@@ -1459,28 +1617,7 @@ LRESULT CALLBACK hotkey_sub(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DW
     return DefSubclassProc(h, msg, wp, lp);
 }
 
-void open_advanced() {
-    if (g_adv) { SetForegroundWindow(g_adv); return; }
-    static bool reg = false;
-    if (!reg) {
-        WNDCLASSEXW wc = {sizeof wc};
-        wc.lpfnWndProc = adv_proc;
-        wc.hInstance = GetModuleHandleW(nullptr);
-        wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-        wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
-        wc.lpszClassName = L"ShuntiImeAdvanced";
-        RegisterClassExW(&wc);
-        reg = true;
-    }
-    RECT r = {0, 0, S(960), S(ADV_RIGHT_BOTTOM + 45)};
-    AdjustWindowRectExForDpi(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE, 0, g_dpi);
-    g_adv = CreateWindowExW(0, L"ShuntiImeAdvanced", T(48), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-                            CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, g_wnd, nullptr, GetModuleHandleW(nullptr), nullptr);
-    if (!g_adv) return;   // 窓を作れなかった: 設定の窓を使えないままにしない
-    g_adv_scroll = {};
-    g_adv_scroll.hwnd = g_adv;
-    HWND keep = g_wnd;
-    g_wnd = g_adv;
+void create_advanced_controls() {
     int y = 8;
     group(T(49), y, 138);
     for (int i = 0; SYMS[i]; i++)
@@ -1617,12 +1754,51 @@ void open_advanced() {
     check(ADV_LCONT, g_s.layout_continuous);
     check(ADV_LTAP, g_s.layout_thumb_tap);
     check(ADV_LREP, g_s.layout_repeat);
-    adv_layout_relayout();
+    adv_layout_relayout(true);
     if (!g_layouts.empty()) SetWindowTextW(GetDlgItem(g_wnd, ADV_LAYOUT_NOTE), g_layouts[size_t(layout_index(g_s.layout))].note.c_str());
     g_loading = false;
+}
+
+void open_advanced() {
+    if (g_adv) { SetForegroundWindow(g_adv); return; }
+    static bool reg = false;
+    if (!reg) {
+        WNDCLASSEXW wc = {sizeof wc};
+        wc.lpfnWndProc = adv_proc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+        wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
+        wc.lpszClassName = L"ShuntiImeAdvanced";
+        RegisterClassExW(&wc);
+        reg = true;
+    }
+    g_adv_content_h = ADV_RIGHT_BOTTOM + 45;
+    RECT r = {0, 0, S(960), S(g_adv_content_h)};
+    AdjustWindowRectExForDpi(&r, ADV_STYLE, FALSE, 0, g_dpi);
+    g_adv = CreateWindowExW(0, L"ShuntiImeAdvanced", T(48), ADV_STYLE,
+                            CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, g_wnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!g_adv) return;   // 窓を作れなかった: 設定の窓を使えないままにしない
+    if (GetDpiForWindow(g_adv) != g_dpi) use_dpi(GetDpiForWindow(g_adv));
+    g_adv_scroll = {};
+    g_adv_scroll.hwnd = g_adv;
+    HWND keep = g_wnd;
+    g_wnd = g_adv;
+    create_advanced_controls();
     g_wnd = keep;
     EnableWindow(g_wnd, FALSE);
     ShowWindow(g_adv, SW_SHOW);
+}
+
+void rebuild_advanced_for_dpi(UINT dpi) {
+    destroy_children(g_adv);
+    use_dpi(dpi);
+    g_lgroup = g_lthumb_label = g_lother = g_alist = g_agroup = g_rlist = nullptr;
+    g_adv_scroll = {};
+    g_adv_scroll.hwnd = g_adv;
+    HWND keep = g_wnd;
+    g_wnd = g_adv;
+    create_advanced_controls();
+    g_wnd = keep;
 }
 
 // 「学習をリセット」は無くした (2026-11-06 ユーザー)。全部消すのは、期間の「全期間」で「左の期間の学習を消去」
@@ -1756,6 +1932,8 @@ void build() {
     make(L"STATIC", about.c_str(), 0, 14, y + 6, 200, 36, 0);
     make(L"BUTTON", T(127), BS_PUSHBUTTON | WS_TABSTOP, 222, y, 80, 25, ID_LICENSE);
     make(L"BUTTON", L"GitHub", BS_PUSHBUTTON | WS_TABSTOP, 308, y, 76, 25, ID_GITHUB);
+    g_main_last_y = y;
+    g_main_last_h = 25;
     make(L"BUTTON", T(71), BS_DEFPUSHBUTTON | WS_TABSTOP, 390, y, 80, 25, IDCANCEL);
 
     show_settings();
@@ -1795,10 +1973,37 @@ void show_settings() {
     g_loading = false;
 }
 
+void fit_main_window() {
+    fit_scroll_window(g_wnd, g_main_scroll, scaled(MAIN_CONTENT_W, g_dpi), main_content_h(g_dpi), MAIN_STYLE);
+}
+
+void rebuild_main_for_dpi(UINT dpi) {
+    destroy_children(g_wnd);
+    use_dpi(dpi);
+    g_main_scroll = {};
+    build();
+    fit_main_window();
+}
+
 LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_VSCROLL) { scroll_vscroll(h, g_main_scroll, w); return 0; }
     if (m == WM_MOUSEWHEEL) { scroll_wheel(h, g_main_scroll, w); return 0; }
     switch (m) {
+        case WM_GETMINMAXINFO:
+            apply_min_size(h, reinterpret_cast<MINMAXINFO*>(l), MAIN_CONTENT_W, MAIN_STYLE);
+            return 0;
+        case WM_SIZE:
+            refresh_scroll(h, g_main_scroll);
+            return 0;
+        case WM_DPICHANGED: {
+            if (g_wnd != h) return DefWindowProcW(h, m, w, l);
+            const UINT dpi = HIWORD(w);
+            const RECT* sug = reinterpret_cast<const RECT*>(l);
+            SetWindowPos(h, nullptr, sug->left, sug->top, sug->right - sug->left, sug->bottom - sug->top, SWP_NOZORDER | SWP_NOACTIVATE);
+            if (dpi != g_dpi) rebuild_main_for_dpi(dpi);
+            else fit_main_window();
+            return 0;
+        }
         case WM_APP + 8: {
             std::unique_ptr<shunti::update::Latest> latest(reinterpret_cast<shunti::update::Latest*>(l));
             show_update(*latest, false);
@@ -1901,24 +2106,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
 
     g_dpi = GetDpiForSystem();
     RECT rc = {0, 0, S(480), S(816)};
-    AdjustWindowRectExForDpi(&rc, WS_OVERLAPPEDWINDOW & ~(WS_MAXIMIZEBOX | WS_THICKFRAME), FALSE, 0, g_dpi);
-    g_wnd = CreateWindowExW(0, wc.lpszClassName, T(129), WS_OVERLAPPEDWINDOW & ~(WS_MAXIMIZEBOX | WS_THICKFRAME),
+    AdjustWindowRectExForDpi(&rc, MAIN_STYLE, FALSE, 0, g_dpi);
+    g_wnd = CreateWindowExW(0, wc.lpszClassName, T(129), MAIN_STYLE,
                             CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, inst, nullptr);
-    g_dpi = GetDpiForWindow(g_wnd);
-    // Windows の既定のメッセージ用の文字 (ダイアログと同じ)
-    NONCLIENTMETRICSW ncm = {sizeof ncm};
-    SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof ncm, &ncm, 0, g_dpi);
-    g_font = CreateFontIndirectW(&ncm.lfMessageFont);
+    use_dpi(GetDpiForWindow(g_wnd));
     build();
-    {   // 窓の高さを中身に合わせる (チェックを足すたびに下が見切れていた。ユーザー 2026-10-27)。
-        // 作業領域に収まらない (150% など) ときは収めて縦スクロールバーを付ける
-        RECT b = {};
-        GetWindowRect(GetDlgItem(g_wnd, IDCANCEL), &b);
-        MapWindowPoints(nullptr, g_wnd, reinterpret_cast<POINT*>(&b), 2);
-        g_main_scroll = {};
-        g_main_scroll.hwnd = g_wnd;
-        fit_scroll_window(g_wnd, g_main_scroll, S(480), b.bottom + S(10), WS_OVERLAPPEDWINDOW & ~(WS_MAXIMIZEBOX | WS_THICKFRAME));
-    }
+    g_main_scroll = {};
+    fit_main_window();
     ShowWindow(g_wnd, show);
     PostMessageW(g_wnd, WM_APP + 7, 0, 0);   // 開いた後に更新を確かめる (1 日 1 回まで)
     if (open_dict) open_dict_manager();   // ショートカット「ユーザー辞書を開く」: 辞書の管理の新規登録の読みの欄へ
