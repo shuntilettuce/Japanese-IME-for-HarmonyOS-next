@@ -118,6 +118,8 @@ function Invoke-AdminPart {
     # キー配列の表 (layout_*.tsv) もあれば全部
     $Layouts = @(Get-ChildItem -LiteralPath $src -Filter 'layout_*.tsv' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
     $Copy = @($Files + $Layouts + ($Optional | Where-Object { Test-Path -LiteralPath (Join-Path $src $_) }))
+    # zip から展開したファイルは「ダウンロード元の確認」が付いていて、写した先で DLL を読み込めないことがある。元と先の両方で Unblock-File する
+    Get-ChildItem -LiteralPath $src -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
     try {
         foreach ($f in $Copy) { Copy-Item -LiteralPath (Join-Path $src $f) -Destination (Join-Path $Dest ((Get-DestName $f) + '.new')) -Force }
     } catch {
@@ -130,6 +132,7 @@ function Invoke-AdminPart {
         $to = Join-Path $Dest $name
         Remove-OrRetire $to
         Rename-Item -LiteralPath "$to.new" -NewName $name -Force
+        Unblock-File -LiteralPath $to -ErrorAction SilentlyContinue
     }
     # 前の版の音声入力の部品 (0.8.4 で使わなくなった。音素の辞書は初回に作る)。配布物に無ければ消す
     foreach ($f in @('voice_trie.bin', 'voice_e1.bin', 'voice_e2ph.bin', 'voice_lex_ph.bin', 'voice_xs2l.bin')) {

@@ -934,7 +934,7 @@ int UserDict::remove_pack(const std::string& name, bool with_words) {
 
 // まとめて登録: MS-IME の「一覧の出力」(読み<TAB>語句<TAB>品詞、! で始まる行は説明) や、読み,語句,品詞 の CSV。
 // 返り値: (登録できた数, 登録できなかった行の説明)
-std::pair<int, std::vector<std::string>> UserDict::import_text(const u16& text, const std::string& pack) {
+std::pair<int, std::vector<std::string>> UserDict::import_text(const u16& text, const std::string& pack, bool trim_surface) {
     // 読み直し・重なりの確かめ・保存はまとめて 1 回 (1 語ごとにファイル全体を書き直していて、8000 語で 2 分止まった。2026-11-18)
     refresh();
     std::unordered_set<u16> have;
@@ -980,7 +980,7 @@ std::pair<int, std::vector<std::string>> UserDict::import_text(const u16& text, 
         if (f.size() < 2) { bad.push_back(std::to_string(line_no) + " 行目: 読みと語句がありません"); continue; }
         auto pg = pos_from_label(f.size() >= 3 ? f[2] : u16());
         Entry en;
-        std::string err = make_entry(f[0], f[1], pg.first, pg.second, pack, en);
+        std::string err = make_entry(f[0], f[1], pg.first, pg.second, pack, en, trim_surface);
         if (err.empty()) {
             if (!have.insert(pair_key(en.reading, en.word)).second) continue;   // もう登録してある
             entries_.push_back(std::move(en));
@@ -1133,10 +1133,11 @@ u16 UserDict::latin_find(const u16& key) const {
     return f == latin_map_.end() ? u16() : f->second;
 }
 
-std::string UserDict::add(const u16& reading, const u16& word, const std::string& pos, const std::string& group, const std::string& pack) {
+std::string UserDict::add(const u16& reading, const u16& word, const std::string& pos, const std::string& group, const std::string& pack,
+                          bool trim_surface) {
     refresh();
     Entry en;
-    std::string err = make_entry(reading, word, pos, group, pack, en);
+    std::string err = make_entry(reading, word, pos, group, pack, en, trim_surface);
     if (!err.empty()) return err;
     for (auto& e : entries_) if (e.reading == en.reading && e.word == en.word) return "もう登録してあります";
     entries_.push_back(std::move(en));
@@ -1144,14 +1145,15 @@ std::string UserDict::add(const u16& reading, const u16& word, const std::string
     return "";
 }
 
-std::string UserDict::make_entry(const u16& reading0, const u16& word0, const std::string& pos, const std::string& group, const std::string& pack, Entry& out) const {
+std::string UserDict::make_entry(const u16& reading0, const u16& word0, const std::string& pos, const std::string& group, const std::string& pack,
+                                 Entry& out, bool trim_surface) const {
     auto trim = [](u16 s) {
         while (!s.empty() && (s.back() == u' ' || s.back() == 0x3000)) s.pop_back();
         size_t i = 0;
         while (i < s.size() && (s[i] == u' ' || s[i] == 0x3000)) i++;
         return s.substr(i);
     };
-    u16 r = to_hiragana(trim(reading0)), w = trim(word0);
+    u16 r = to_hiragana(trim(reading0)), w = trim_surface ? trim(word0) : word0;
     // 英字の語 (ShuntiLettuce・shuntIME): 読みを空にすると、打ったままの綴り (小文字・空白なし) を読みにする。
     // ローマ字で英字のまま打つと出る (エンジンの英字の辺・打ち切った綴りが同じなら候補の 2 番目。2026-10-23)
     std::string p = pos;

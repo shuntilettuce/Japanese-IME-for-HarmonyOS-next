@@ -84,6 +84,8 @@ public:
     void observe(const u16& reading, const u16& surface, const KnownFn& known);
     // 準候補をタップして確定したとき、run を経由せずに回数を 1 つ進める。
     void confirm_quasi(const u16& reading, const u16& surface);
+    // 組み立て中の run が、消して諦めた読みとちょうど一致しているか (次の入力を始める前に判定する)。
+    bool run_matches_abandoned() const;
     // 変換せずに消した読みを 1 回だけ覚える。次に同じ読みを組み立てたら confirmed を立てる。
     void note_abandoned_reading(const u16& reading);
     u16 abandoned_reading() const { return abandoned_reading_; }

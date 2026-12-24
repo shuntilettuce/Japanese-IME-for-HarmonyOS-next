@@ -504,6 +504,15 @@ void UnknownWordLearner::confirm_quasi(const u16& reading, const u16& surface) {
     }
 }
 
+// 組み立て中の run が、消して諦めた読みとちょうど一致しているか (次の入力を始める前に判定する)。
+bool UnknownWordLearner::run_matches_abandoned() const {
+    if (abandoned_reading_.empty() || run_readings_.empty()) return false;
+    if (run_surfaces_.size() < 2 && !run_truncated_) return false;
+    u16 reading;
+    for (const auto& r : run_readings_) reading += r;
+    return reading == abandoned_reading_;
+}
+
 // 変換せず消した読みを覚える。読みとして不正なら消す。
 void UnknownWordLearner::note_abandoned_reading(const u16& reading) {
     if (!infer || !valid_reading(reading)) {

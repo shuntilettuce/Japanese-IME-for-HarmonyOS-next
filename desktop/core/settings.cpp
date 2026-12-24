@@ -60,7 +60,7 @@ bool load_settings(const fs::path& p, Settings& s) {
     if (const json::Value* x = v.get("typo_level"); x && x->type == json::Value::Number) s.typo_level = std::clamp(int(x->num), 0, 2);
     if (const json::Value* x = v.get("ctx_left"); x && x->type == json::Value::Number) s.ctx_left = std::clamp(int(x->num), 0, CTX_LIMIT);
     if (const json::Value* x = v.get("ctx_right"); x && x->type == json::Value::Number) s.ctx_right = std::clamp(int(x->num), 0, CTX_LIMIT);
-    if (const json::Value* x = v.get("numpad"); x && x->type == json::Value::Number) s.numpad = std::clamp(int(x->num), 0, 2);
+    if (const json::Value* x = v.get("numpad"); x && x->type == json::Value::Number) s.numpad = std::clamp(int(x->num), 0, 3);
     if (const json::Value* x = v.get("page_size"); x && x->type == json::Value::Number) s.page_size = std::clamp(int(x->num), 5, 9);
     boolean("muhenkan_off", s.muhenkan_off);
     boolean("reconvert", s.reconvert);

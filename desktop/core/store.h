@@ -163,12 +163,13 @@ public:
     const std::vector<Entry>& entries() const { return entries_; }
     std::vector<u16> lookup(const u16& reading) const;
     // 登録。うまく登録できなければ理由 (UTF-8)。できたら空
-    std::string add(const u16& reading, const u16& word, const std::string& pos, const std::string& group, const std::string& pack = "");
+    // trim_surface = false なら、表記の前後の空白を残す (読みは前後を除く)
+    std::string add(const u16& reading, const u16& word, const std::string& pos, const std::string& group, const std::string& pack = "", bool trim_surface = true);
     void remove(const u16& reading, const u16& word);
     // まとめて消す (読み, 表記)。消した数。保存は 1 回だけ
     int remove_many(const std::vector<std::pair<u16, u16>>& items);
     // まとめて登録 (MS-IME の一覧の出力の形 / CSV / Mozc の TSV)。pack に入れる (空なら未収録)。(登録できた数, できなかった行の説明)
-    std::pair<int, std::vector<std::string>> import_text(const u16& text, const std::string& pack = "");
+    std::pair<int, std::vector<std::string>> import_text(const u16& text, const std::string& pack = "", bool trim_surface = true);
     // MS-IME の品詞名から内部の品詞
     static std::pair<std::string, std::string> pos_from_label(const u16& label);
     // 書き出し (MS-IME の「一覧の出力」と同じ形: 読み<TAB>語句<TAB>品詞)
@@ -195,7 +196,8 @@ public:
 private:
     void save();
     // 読み・表記をそろえて形を確かめる。よければ空を返して out に入れる (重なりは見ない)
-    std::string make_entry(const u16& reading, const u16& word, const std::string& pos, const std::string& group, const std::string& pack, Entry& out) const;
+    std::string make_entry(const u16& reading, const u16& word, const std::string& pos, const std::string& group, const std::string& pack, Entry& out,
+                           bool trim_surface = true) const;
     void build_latin() const;
 
     std::filesystem::path file_;

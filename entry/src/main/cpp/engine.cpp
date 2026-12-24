@@ -840,6 +840,28 @@ void init() {
         R2K[x.first] = x.second;
         if (ustr(x.second).size() == 2 && !K2R2.count(x.second)) K2R2[x.second] = x.first;   // つぉ -> tso (tsuxo でなく)
     }
+    // PC 版と同じ綴り (c + 母音・cya・qa・tsa・wha・fya・記号) を Android の共有エンジンでも読めるように
+    const std::pair<const char*, const char32_t*> pc_extra[] = {
+        {"ca", U"か"}, {"ci", U"し"}, {"cu", U"く"}, {"ce", U"せ"}, {"co", U"こ"},
+        {"cya", U"ちゃ"}, {"cyi", U"ちぃ"}, {"cyu", U"ちゅ"}, {"cye", U"ちぇ"}, {"cyo", U"ちょ"},
+        {"qa", U"くぁ"}, {"qi", U"くぃ"}, {"qu", U"く"}, {"qe", U"くぇ"}, {"qo", U"くぉ"},
+        {"kwa", U"くぁ"}, {"gwa", U"ぐぁ"},
+        {"tsa", U"つぁ"}, {"tsi", U"つぃ"}, {"tse", U"つぇ"}, {"tso", U"つぉ"},
+        {"wha", U"うぁ"}, {"whi", U"うぃ"}, {"whu", U"う"}, {"whe", U"うぇ"}, {"who", U"うぉ"},
+        {"wu", U"う"}, {"wyi", U"ゐ"}, {"wye", U"ゑ"},
+        {"fya", U"ふゃ"}, {"fyu", U"ふゅ"}, {"fyo", U"ふょ"}, {"vyu", U"ゔゅ"},
+        {"xka", U"ヵ"}, {"xke", U"ヶ"}, {"lka", U"ヵ"}, {"lke", U"ヶ"},
+        {"zh", U"←"}, {"zj", U"↓"}, {"zk", U"↑"}, {"zl", U"→"},
+        {"z-", U"〜"}, {"z.", U"…"}, {"z,", U"‥"}, {"z/", U"・"}, {"z[", U"『"}, {"z]", U"』"}};
+    for (auto& x : pc_extra) {
+        R2K[x.first] = x.second;
+        if (ustr(x.second).size() == 2 && !K2R2.count(x.second)) K2R2[x.second] = x.first;
+    }
+    // かな -> ローマ字は PC 版と同じヘボン式 (し・ち・つ・ふ・じ と しゃ・ちゃ・じゃ 行)
+    K2R[U'し'] = "shi"; K2R[U'ち'] = "chi"; K2R[U'つ'] = "tsu"; K2R[U'ふ'] = "fu"; K2R[U'じ'] = "ji";
+    K2R2[U"しゃ"] = "sha"; K2R2[U"しゅ"] = "shu"; K2R2[U"しょ"] = "sho";
+    K2R2[U"ちゃ"] = "cha"; K2R2[U"ちゅ"] = "chu"; K2R2[U"ちょ"] = "cho";
+    K2R2[U"じゃ"] = "ja"; K2R2[U"じゅ"] = "ju"; K2R2[U"じょ"] = "jo";
 }
 
 bool is_vowel(char c) { return c == 'a' || c == 'i' || c == 'u' || c == 'e' || c == 'o'; }

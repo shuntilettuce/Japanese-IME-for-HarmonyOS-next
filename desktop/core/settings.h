@@ -90,7 +90,7 @@ struct Settings {
     std::string dict = "standard";   // 辞書: standard・clean (Mozc + CC0 の語、2026-11-19。モデルとは別に選ぶ。pure のモデルはいつも clean)
     // ---- 詳細設定 (2026-10-15。MS-IME・Beki IME などにある設定) ----
     std::string half_symbols;        // 半角で入れる記号 (! ? ( ) @ など。ここに無い記号は全角。, . / - [ ] は 、。・ー「」 の代わりに半角)
-    int numpad = 0;                  // テンキー: 0 = いつも半角、1 = 数字の設定に合わせる、2 = いつも全角
+    int numpad = 0;                  // テンキー: 0 = いつも半角、1 = 数字の設定に合わせる、2 = いつも全角、3 = 直接入力
     int page_size = 9;               // 候補の窓の 1 ページの数 (5〜9)
     bool muhenkan_off = true;        // 無変換キーで日本語入力をオフ (打っていないとき。shortcuts に移した。読み替え用)
     bool reconvert = true;           // 選んだ文字を変換キーで変換し直す (再変換。shortcuts に移した。読み替え用)

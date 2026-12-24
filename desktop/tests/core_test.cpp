@@ -1527,6 +1527,34 @@ int main(int argc, char** argv) {
         if (UserDict::pos_from_label(u"感動詞").first != "interjection") { printf("FAIL pos label 感動詞\n"); failures++; }
     }
 
+    {   // 単語の前後の空白: 既定は取り除く。チェックを外したときは表記の前後を残す (読みは取り除く)
+        UserDict td(work / "userdict_trim.json");
+        std::error_code ec;
+        fs::remove(work / "userdict_trim.json", ec);
+        auto r = td.import_text(u"  よみ  \t  ことば  \t名詞\r\n", "", false);
+        if (r.first != 1 || td.entries().size() != 1) { printf("FAIL import trim off count\n"); failures++; }
+        else {
+            expect("import trim off reading", td.entries()[0].reading, u"よみ");
+            expect("import trim off surface", td.entries()[0].word, u"  ことば  ");
+        }
+        auto r2 = td.import_text(u"  よみ2  \t  ことば2  \t名詞\r\n");
+        if (r2.first == 1 && td.entries().size() == 2) {
+            expect("import trim on reading", td.entries()[1].reading, u"よみ2");
+            expect("import trim on surface", td.entries()[1].word, u"ことば2");
+        } else { printf("FAIL import trim on count\n"); failures++; }
+        if (!td.add(u" よみ3 ", u" ことば3 ", "noun", "", "", false).empty()) { printf("FAIL add trim off\n"); failures++; }
+        else if (td.entries().size() == 3) {
+            expect("add trim off reading", td.entries()[2].reading, u"よみ3");
+            expect("add trim off surface", td.entries()[2].word, u" ことば3 ");
+        }
+        if (!td.add(u" よみ4 ", u" ことば4 ", "noun", "", "", true).empty()) { printf("FAIL add trim on\n"); failures++; }
+        else if (td.entries().size() == 4) {
+            expect("add trim on reading", td.entries()[3].reading, u"よみ4");
+            expect("add trim on surface", td.entries()[3].word, u"ことば4");
+        }
+        fs::remove(work / "userdict_trim.json", ec);
+    }
+
     // ---- 詳細設定: 記号ごとの半角、テンキー、プライベート、再変換、ローマ字の表、辞書の書き出し
     c.options.half_symbols = u"!?@";
     keys(c, "hai!{enter}");
@@ -1547,6 +1575,37 @@ int main(int argc, char** argv) {
         c.press(np);
         keys(c, "{enter}");
         expect("numpad half", c.take_commit(), u"5");
+    }
+    {   // テンキー直接入力: 打っていないときは半角で即確定、入力中は読みに足し、変換中は確定してから数字
+        KeyEvent np;
+        np.key = Key::Char;
+        np.raw = true;
+        c.options.numpad = 3;
+        c.reset_history();
+        np.ch = u'7';
+        c.press(np);
+        expect("numpad direct idle digit", c.take_commit(), u"7");
+        if (c.composing()) { printf("FAIL numpad direct idle not idle\n"); failures++; }
+        np.ch = u'+';
+        c.press(np);
+        expect("numpad direct idle symbol", c.take_commit(), u"+");
+        keys(c, "ka");
+        np.ch = u'8';
+        c.press(np);
+        expect("numpad direct during kana", c.view().text, u"か8");
+        keys(c, "{enter}");
+        expect("numpad direct during kana commit", c.take_commit(), u"か8");
+        keys(c, "ka{sp}");
+        if (!c.converting()) { printf("FAIL numpad direct setup convert\n"); failures++; }
+        np.ch = u'*';
+        c.press(np);
+        u16 got = c.take_commit();
+        if (got.size() < 2 || got.back() != u'*') { printf("FAIL numpad direct during convert [%s]\n", u8(got).c_str()); failures++; }
+        else printf("ok   numpad direct during convert: %s\n", u8(got).c_str());
+        c.options.numpad = 0;
+        c.reset_history();
+        c.take_commit();
+        keys(c, "{esc}{esc}");
     }
     c.reset_history();   // 前の試験の確定 (数字など) を文脈にしない (モデルによって 1 位が揺れる)
     keys(c, "kaigiwotyuusisuru{sp}{enter}");
@@ -2320,6 +2379,49 @@ int main(int argc, char** argv) {
             expect("inferred: persisted flag", b.is_inferred(u"おとまちうな", u"音街ウナ") && b.count(u"おとまちうな", u"音街ウナ") == 2 ? u"yes" : u"no", u"yes");
             expect("inferred: persisted level", b.level(u"おとまちうな", u"音街ウナ") == Confidence::High ? u"high" : u"?", u"high");
             fs::remove(f);
+        }
+
+        {
+            // 実際の打鍵: しゅんち を Esc で捨ててから しゅん→俊・ち→値 と組み立て、次の ね を始めると知らせが出る。
+            // 検証をモデルの候補順に左右されないよう、ユーザー辞書で 俊・値 を先頭にし、しゅんち の結合候補 (俊値) を
+            // 上位 30 個の外に置く (標準モデルでは 俊値 がちょうど 30 位に入り、既知の語と見なされるため)。
+            const fs::path udf = work / "unknown_notice_dict.json";
+            const fs::path lf = work / "unknown_notice_learned.json";
+            const fs::path uf = work / "unknown_notice_words.json";
+            std::error_code ec;
+            fs::remove(udf, ec);
+            fs::remove(lf, ec);
+            fs::remove(uf, ec);
+            u16 tsv;
+            auto line = [&](const u16& r, const u16& w) { tsv += r; tsv += u'\t'; tsv += w; tsv += u'\n'; };
+            line(u"しゅん", u"俊");
+            line(u"ち", u"値");
+            for (int i = 0; i < 40; i++) {
+                u16 w = u"亜";
+                w.push_back(char16_t(0x4E00 + i));
+                line(u"しゅんち", w);
+            }
+            UserDict udict(udf);
+            const auto imported = udict.import_text(tsv);
+            expect("unknown notice: user dict seeded", imported.first == 42 ? u"42" : u"?", u"42");
+            Converter uconv;
+            if (!uconv.open(lex.data(), lex.size(), model.data(), model.size(), 1)) { printf("FAIL unknown notice open\n"); failures++; }
+            else {
+                Learning ulearn(lf);
+                Composer uc(&uconv, &ulearn, &udict, uf);
+                keys(uc, "shunchi{esc}");
+                keys(uc, "shun{sp}{enter}");
+                expect("unknown notice: first piece committed", uc.take_commit(), u"俊");
+                keys(uc, "chi{sp}{enter}");
+                expect("unknown notice: second piece committed", uc.take_commit(), u"値");
+                expect("unknown notice: not before next input", uc.view().notice, u"");
+                keys(uc, "ne{sp}");
+                expect("unknown notice: inferred notice in view", uc.view().notice,
+                       u"「俊値」を「しゅんち」で覚えました (候補から消すと忘れます)");
+                fs::remove(udf, ec);
+                fs::remove(lf, ec);
+                fs::remove(uf, ec);
+            }
         }
     }
 

@@ -322,7 +322,9 @@ Composer::Composer(Converter* conv, Learning* learning, UserDict* dict, std::fil
 bool Composer::unknown_known(const u16& reading, const u16& surface) {
     if (contains(unknown_.candidates(reading), surface)) return true;
     if (!conv_) return false;
-    return contains(conv_->convert(u16(), reading, kCandidates).cands, surface);
+    // 学習の印 (直前に確定した断片の表記) を入れずに確かめる。印を入れると、その断片の組み合わせが
+    // 候補に上がって「変換で既に作れる語」と誤認され、未知語として覚えられない (HarmonyOS の canProduce と同じ)
+    return contains(conv_->convert_plain(u16(), reading, kCandidates).cands, surface);
 }
 
 bool Composer::unknown_eligible(const u16& reading, const u16& surface) const {
@@ -403,6 +405,9 @@ bool Composer::will_handle_for(int state, bool post_empty, const KeyEvent& ev) {
     return true;
 }
 
+// テンキーの直接入力で扱う字 (数字と + - * / .)
+static bool numpad_direct_char(char16_t c) { return is_digit(c) || c == u'+' || c == u'-' || c == u'*' || c == u'/' || c == u'.'; }
+
 bool Composer::press(const KeyEvent& ev) {
     if (!will_handle(ev)) return false;
     last_commit_ = {};   // 取り消せるのは確定の直後だけ (このキーで確定したらまた覚える)
@@ -420,9 +425,14 @@ bool Composer::press(const KeyEvent& ev) {
                 if (full) unknown_end_run();
                 handled = true;
             } else if (ev.key == Key::Char) {
-                start_input();
-                type_char(ev.ch, ev.raw);
-                handled = true;
+                if (ev.raw && options.numpad == 3 && numpad_direct_char(ev.ch)) {   // テンキーの直接入力: 打っていないときは半角のまますぐ確定
+                    commit_text(u16(1, ev.ch));
+                    handled = true;
+                } else {
+                    start_input();
+                    type_char(ev.ch, ev.raw);
+                    handled = true;
+                }
             }
             break;
         case State::Input: handled = press_input(ev); break;
@@ -440,6 +450,8 @@ bool Composer::press(const KeyEvent& ev) {
 }
 
 void Composer::start_input() {
+    // 消して諦めた読みを組み立て直し切っていたら、次の入力を始める前に判定して知らせる
+    if (unknown_.enabled() && unknown_.run_matches_abandoned()) unknown_end_run();
     post_.clear();
     u16 c = context_ ? context_() : u16();
     ctx_ = tail(c.empty() ? history_ : c, options.ctx_max);
@@ -495,7 +507,7 @@ void Composer::flush_romaji() {
 void Composer::type_char(char16_t c, bool raw) {
     if (raw_valid_ && caret_ == kana_.size()) raw_.push_back(c);
     else raw_valid_ = false;
-    if (raw) {   // テンキー: 詳細設定で半角・数字の設定に合わせる・全角
+    if (raw) {   // テンキー: 詳細設定で半角・数字の設定に合わせる・全角 (直接入力は打っている間は半角を読みに足す)
         flush_romaji();
         const bool full = options.numpad == 2 || (options.numpad == 1 && options.digits_fullwidth);
         insert(u16(1, full && c > 0x20 && c < 0x7F ? char16_t(c + 0xFEE0) : c));
@@ -679,7 +691,10 @@ bool Composer::press_input(const KeyEvent& ev) {
             return true;
         case Key::Escape:
             log({"clear", frozen_reading() + kana_ + romaji_.pending(), u16(), ctx_});
-            if (!cancel_reconvert()) to_idle();
+            if (!cancel_reconvert()) {
+                unknown_note_abandoned();
+                to_idle();
+            }
             return true;
         case Key::Backspace: {
             const bool had_kana = !kana_.empty();
@@ -885,6 +900,11 @@ bool Composer::press_convert(const KeyEvent& ev) {
                     set_sel(idx);
                     if (!options.always_cands) cand_open_ = false;
                 }
+                return true;
+            }
+            if (ev.raw && options.numpad == 3 && numpad_direct_char(ev.ch)) {   // テンキーの直接入力: 変換を確定してから数字をそのまま確定
+                commit_all();
+                commit_text(u16(1, ev.ch));
                 return true;
             }
             // 変換中に次の字を打った: 確定してから打ち始める (文脈は確定した文まで)

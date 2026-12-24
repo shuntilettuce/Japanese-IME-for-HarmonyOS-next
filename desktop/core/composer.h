@@ -111,7 +111,7 @@ struct ComposerOptions {
     int punct = 0;                 // 句読点: 0 = 、。 1 = ，． 2 = 、． 3 = ，。
     bool digits_fullwidth = false; // 数字を全角で入れる
     u16 half_symbols;              // 半角で入れる記号 (詳細設定)
-    int numpad = 0;                // テンキー: 0 = 半角、1 = 数字の設定に合わせる、2 = 全角
+    int numpad = 0;                // テンキー: 0 = 半角、1 = 数字の設定に合わせる、2 = 全角、3 = 直接入力 (打っていないときは半角で即確定)
     bool private_mode = false;     // 学習・文の流れ・提案の学習を残さない
     bool learn_log = false;        // 確定した文を手元に残す (設定で同意した人だけ)
     bool secure_field = false;     // パスワードの欄 (確定した文を残さない)

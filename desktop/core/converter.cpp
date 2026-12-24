@@ -614,12 +614,33 @@ void Converter::set_variants(const std::string& tsv_utf8) {
     kkc_set_variants(e_, p16(t), int(t.size()));
 }
 
-void Converter::set_marks(const std::vector<std::pair<u16, int>>& marks) {
+void Converter::apply_marks(const std::vector<std::pair<u16, int>>& marks) {
     if (!e_) return;
     u16 all;
     std::vector<int32_t> m;
     for (auto& [s, k] : marks) { all += s; all.push_back(0); m.push_back(k); }
     kkc_set_marks(e_, p16(all), int(all.size()), m.data(), int(m.size()));
+}
+
+void Converter::set_marks(const std::vector<std::pair<u16, int>>& marks) {
+    marks_ = marks;
+    apply_marks(marks_);
+}
+
+// 学習の印と書き方の癖を入れずに変換する。印は直前に確定した断片の表記で、これを入れると
+// その組み合わせが候補に上がり、未知語の既知判定 (unknown_known) が「既に作れる語」と誤認する。
+Conversion Converter::convert_plain(const u16& ctx, const u16& kana, int max) {
+    if (!e_) return Conversion();
+    const bool restore_restyle = restyle_;
+    restyle_ = false;
+    if (!marks_.empty()) {
+        static const std::vector<std::pair<u16, int>> none;
+        apply_marks(none);
+    }
+    Conversion out = convert(ctx, kana, max);
+    if (!marks_.empty()) apply_marks(marks_);
+    restyle_ = restore_restyle;
+    return out;
 }
 
 std::vector<std::pair<int, int>> Converter::typo_spans() const {
