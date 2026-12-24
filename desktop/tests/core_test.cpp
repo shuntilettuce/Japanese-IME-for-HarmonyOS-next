@@ -235,6 +235,78 @@ int main(int argc, char** argv) {
         else { printf("FAIL typo/ctx level: %d %d %d\n", b.typo_level, b.ctx_left, b.ctx_right); failures++; }
     }
 
+    // ---- 見た目のテーマ (見た目の編集): 既定は HarmonyOS 版と同じ値、保存して読み直せる 2026-12-24
+    {
+        auto same_set = [](const ThemeSet& x, const ThemeSet& y) {
+            return x.bg == y.bg && x.chip == y.chip && x.strip_bg == y.strip_bg && x.card == y.card && x.accent == y.accent &&
+                   x.accent_soft == y.accent_soft && x.accent_strong == y.accent_strong && x.text == y.text && x.sub == y.sub &&
+                   x.sel_bg == y.sel_bg && x.sel_text == y.sel_text && x.border == y.border && x.font == y.font &&
+                   x.radius == y.radius && x.font_scale == y.font_scale && x.opacity == y.opacity && x.row_spacing == y.row_spacing;
+        };
+        Settings d;
+        const ThemeSet& l = d.theme_custom.light;
+        const ThemeSet& k = d.theme_custom.dark;
+        const bool defaults = d.theme == "auto" && l.bg == "#E3E4E6" && l.chip == "#EDEEF0" && l.strip_bg == "#DADBDD" &&
+                              l.card == "#F4F2F0" && l.accent == "#2F6FED" && l.accent_soft == "#DCE7FD" && l.accent_strong == "#1E54C7" &&
+                              l.text == "#1C1C1E" && l.sub == "#7A7F87" && l.sel_bg == "#2F6FED" && l.sel_text == "#FFFFFF" &&
+                              l.border == "#D7D8DB" && l.radius == 14 && l.font_scale == 100 && l.opacity == 100 && l.row_spacing == 8 &&
+                              k.bg == "#232323" && k.chip == "#3A3A3C" && k.strip_bg == "#1C1C1C" && k.card == "#2A2A2A" &&
+                              k.accent == "#4C8DFF" && k.accent_soft == "#274070" && k.accent_strong == "#5B9BFF" &&
+                              k.text == "#F2F2F7" && k.sub == "#9A9AA0" && k.sel_bg == "#4C8DFF" && k.sel_text == "#FFFFFF" &&
+                              k.border == "#414141" && k.radius == 14 && k.font_scale == 100 && k.opacity == 100 && k.row_spacing == 8;
+        expect("theme: defaults match HarmonyOS", defaults ? u"yes" : u"no", u"yes");
+
+        Settings a;
+        a.theme = "custom";
+        a.theme_custom.light.bg = "#112233";
+        a.theme_custom.light.chip = "#445566";
+        a.theme_custom.light.strip_bg = "#778899";
+        a.theme_custom.light.card = "#AABBCC";
+        a.theme_custom.light.accent = "#123456";
+        a.theme_custom.light.accent_soft = "#234567";
+        a.theme_custom.light.accent_strong = "#345678";
+        a.theme_custom.light.text = "#010203";
+        a.theme_custom.light.sub = "#040506";
+        a.theme_custom.light.sel_bg = "#070809";
+        a.theme_custom.light.sel_text = "#0A0B0C";
+        a.theme_custom.light.border = "#0D0E0F";
+        a.theme_custom.light.font = "Yu Mincho";
+        a.theme_custom.light.radius = 18;
+        a.theme_custom.light.font_scale = 125;
+        a.theme_custom.light.opacity = 85;
+        a.theme_custom.light.row_spacing = 12;
+        a.theme_custom.dark.bg = "#101010";
+        a.theme_custom.dark.accent = "#FF8800";
+        a.theme_custom.dark.font = "Meiryo";
+        a.theme_custom.dark.radius = 6;
+        save_settings(work / "theme_settings.json", a);
+        Settings b;
+        load_settings(work / "theme_settings.json", b);
+        const bool rt = b.theme == "custom" && same_set(a.theme_custom.light, b.theme_custom.light) && same_set(a.theme_custom.dark, b.theme_custom.dark);
+        expect("theme: custom round-trip", rt ? u"yes" : u"no", u"yes");
+
+        write_file_atomic(work / "theme_bad.json",
+                          "{\"theme\":\"weird\",\"theme_custom\":{\"light\":{\"bg\":\"nope\",\"radius\":99,\"font_scale\":999,\"opacity\":1,\"row_spacing\":99},"
+                          "\"dark\":{\"accent\":\"#abcdef\"}}}");
+        Settings c;
+        load_settings(work / "theme_bad.json", c);
+        const bool cl = c.theme == "auto" && c.theme_custom.light.bg == "#E3E4E6" && c.theme_custom.light.radius == 32 &&
+                        c.theme_custom.light.font_scale == 200 && c.theme_custom.light.opacity == 20 && c.theme_custom.light.row_spacing == 24 &&
+                        c.theme_custom.dark.accent == "#ABCDEF";
+        expect("theme: bad values clamped and normalized", cl ? u"yes" : u"no", u"yes");
+
+        const std::string tj = theme_custom_json(a.theme_custom);
+        ThemeCustom im;
+        const bool imok = parse_theme_custom(tj, im) && same_set(a.theme_custom.light, im.light) && same_set(a.theme_custom.dark, im.dark);
+        expect("theme: export/import json round-trip", imok ? u"yes" : u"no", u"yes");
+        const bool act = &active_theme_set("custom", a.theme_custom, false) == &a.theme_custom.light &&
+                         &active_theme_set("custom", a.theme_custom, true) == &a.theme_custom.dark &&
+                         active_theme_set("light", a.theme_custom, true).bg == "#E3E4E6" &&
+                         active_theme_set("dark", a.theme_custom, false).bg == "#232323" &&
+                         active_theme_set("auto", a.theme_custom, true).bg == "#232323";
+        expect("theme: auto/light/dark/custom choice", act ? u"yes" : u"no", u"yes");
+    }
+
     // ---- 配列 (同時押し・親指・空白シフト・3 キー、同梱の表が読めること) 2026-10-16
     {
         auto texts = [](const std::vector<Layout::Out>& v) {

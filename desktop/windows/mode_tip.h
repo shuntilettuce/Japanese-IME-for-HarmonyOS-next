@@ -3,6 +3,7 @@
 #pragma once
 #include <windows.h>
 #include "globals.h"
+#include "theme_ui.h"
 
 namespace shunti::win::mode_tip {
 
@@ -18,25 +19,10 @@ inline LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         HDC dc = BeginPaint(h, &ps);
         RECT rc;
         GetClientRect(h, &rc);
-        const bool dark = apps_dark();
-        const COLORREF bg = dark ? RGB(0x2A, 0x2A, 0x2A) : RGB(0xFF, 0xFF, 0xFF);
-        const COLORREF fg = dark ? RGB(0xF2, 0xF2, 0xF7) : RGB(0x20, 0x20, 0x20);   // 青は見えにくかった (12/10)
-        HBRUSH br = CreateSolidBrush(bg);
-        HPEN pen = CreatePen(PS_SOLID, 1, dark ? RGB(0x55, 0x55, 0x55) : RGB(0xC8, 0xC8, 0xCC));
-        HGDIOBJ ob = SelectObject(dc, br), op = SelectObject(dc, pen);
-        RoundRect(dc, rc.left, rc.top, rc.right, rc.bottom, 10, 10);
-        SelectObject(dc, ob);
-        SelectObject(dc, op);
-        DeleteObject(br);
-        DeleteObject(pen);
-        const int dpi = GetDeviceCaps(dc, LOGPIXELSY);
-        HFONT f = CreateFontW(-MulDiv(15, dpi, 72), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Yu Gothic UI");
-        HGDIOBJ of = SelectObject(dc, f);
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, fg);
-        DrawTextW(dc, g_open ? L"あ" : L"A", -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        SelectObject(dc, of);
-        DeleteObject(f);
+        const Settings& s = user_settings().get();
+        const UINT dpi = GetDpiForWindow(h) ? GetDpiForWindow(h) : 96;
+        const ThemeStyle st = resolved_theme_style(s.theme, s.theme_custom, apps_dark(), int(dpi));
+        paint_mode_tip_content(dc, rc, g_open, st);
         EndPaint(h, &ps);
         return 0;
     }
@@ -52,10 +38,12 @@ inline void show(bool open, const RECT* at) {
         wc.lpszClassName = L"shunti_mode_tip";
         wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
         RegisterClassW(&wc);
-        g_wnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, wc.lpszClassName, L"",
+        g_wnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED, wc.lpszClassName, L"",
                                 WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, g_inst, nullptr);
         if (!g_wnd) return;
     }
+    user_settings().refresh();
+    const Settings& s = user_settings().get();
     g_open = open;
     POINT p;
     if (at) p = {at->left, at->bottom + 4};
@@ -69,8 +57,10 @@ inline void show(bool open, const RECT* at) {
         if (p.y + sz > mi.rcWork.bottom && at) p.y = at->top - sz - 4;
         if (p.y < mi.rcWork.top) p.y = mi.rcWork.top;
     }
+    const ThemeStyle st = resolved_theme_style(s.theme, s.theme_custom, apps_dark(), int(dpi));
     SetWindowPos(g_wnd, HWND_TOPMOST, p.x, p.y, sz, sz, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    InvalidateRect(g_wnd, nullptr, TRUE);
+    apply_theme_window(g_wnd, st);
+    InvalidateRect(g_wnd, nullptr, FALSE);
     SetTimer(g_wnd, TIMER_HIDE, SHOW_MS, nullptr);
 }
 

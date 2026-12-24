@@ -3,11 +3,6 @@
 #include <dwmapi.h>
 #include <objidl.h>
 #include <gdiplus.h>
-#include <d2d1.h>
-#include <dwrite.h>
-
-#pragma comment(lib, "d2d1.lib")
-#pragma comment(lib, "dwrite.lib")
 
 #include <algorithm>
 #include <cmath>
@@ -17,6 +12,7 @@
 #include "globals.h"
 #include "input_log.h"
 #include "strings.h"
+#include "theme_ui.h"
 
 namespace shunti {
 namespace win {
@@ -27,136 +23,7 @@ constexpr wchar_t TREE_CLASS_NAME[] = L"ShuntiImeCandidateTree";
 constexpr UINT_PTR TIMER_NOTICE = 2;
 constexpr UINT NOTICE_MS = 10000;
 
-struct Colors { COLORREF bg, border, text, sub, sel_bg, sel_text, accent; };
-// Android 版・HarmonyOS 版の色 (LIGHT_THEME・DARK_THEME) に合わせる
-Colors colors(const std::string& theme) {
-    if (theme == "dark" || (theme != "light" && apps_dark())) return {RGB(0x2A, 0x2A, 0x2A), RGB(0x41, 0x41, 0x41), RGB(0xF2, 0xF2, 0xF7), RGB(0x9A, 0x9A, 0xA0),
-                             RGB(0x27, 0x40, 0x70), RGB(0xFF, 0xFF, 0xFF), RGB(0x5B, 0x9B, 0xFF)};
-    return {RGB(0xFB, 0xFB, 0xFC), RGB(0xD7, 0xD8, 0xDB), RGB(0x1C, 0x1C, 0x1E), RGB(0x7A, 0x7F, 0x87),
-            RGB(0xDC, 0xE7, 0xFD), RGB(0x1C, 0x1C, 0x1E), RGB(0x1E, 0x54, 0xC7)};
-}
-
 const wchar_t* W(const u16& s) { return reinterpret_cast<const wchar_t*>(s.c_str()); }
-
-// 候補の字: ユニバーサルデザインのフォント (BIZ UDP ゴシック。日本語の Windows 10 1809 以降に標準で入っている)。無ければ Yu Gothic UI
-const wchar_t* ui_face() {
-    static const wchar_t* face = [] {
-        LOGFONTW lf = {};
-        lf.lfCharSet = DEFAULT_CHARSET;
-        wcscpy_s(lf.lfFaceName, L"BIZ UDPGothic");
-        bool found = false;
-        HDC dc = GetDC(nullptr);
-        EnumFontFamiliesExW(dc, &lf, [](const LOGFONTW*, const TEXTMETRICW*, DWORD, LPARAM p) -> int { *reinterpret_cast<bool*>(p) = true; return 0; },
-                            LPARAM(&found), 0);
-        ReleaseDC(nullptr, dc);
-        return found ? L"BIZ UDPGothic" : L"Yu Gothic UI";
-    }();
-    return face;
-}
-
-// 絵文字 (2026-11-11): GDI の DrawText は BIZ UDP ゴシックに絵文字の代わりの字を持たず豆腐になる (0.7.4 でフォントを替えてから)。
-// 絵文字を含む字だけ DirectWrite で描く (代わりの字を自動で探し、Segoe UI Emoji のカラーで出す)。ほかは今までどおり GDI
-bool has_emoji(const wchar_t* s, int n) {
-    for (int i = 0; i < n; i++) {
-        unsigned c = s[i];
-        if ((c >= 0xD800 && c <= 0xDBFF) || c == 0xFE0F || c == 0x200D || c == 0x20E3 || (c >= 0x2300 && c <= 0x23FF) ||
-            (c >= 0x2600 && c <= 0x27BF) || (c >= 0x2B00 && c <= 0x2BFF))
-            return true;
-    }
-    return false;
-}
-
-struct Dw {
-    ID2D1Factory* d2d = nullptr;
-    IDWriteFactory* dw = nullptr;
-    ID2D1DCRenderTarget* rt = nullptr;
-    ID2D1DCRenderTarget* rt_alpha = nullptr;   // 候補の木 (透明度つきの絵) 用。ClearType は使えないので白黒の滑らかさで
-    bool ok = false;
-    Dw() {
-        if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &d2d))) return;
-        if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&dw)))) return;
-        // 単位は画素 (96 DPI の目盛りにして、GDI と同じ座標で描く)
-        D2D1_RENDER_TARGET_PROPERTIES p = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96.f, 96.f);
-        ok = SUCCEEDED(d2d->CreateDCRenderTarget(&p, &rt));
-        D2D1_RENDER_TARGET_PROPERTIES pa = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.f, 96.f);
-        if (SUCCEEDED(d2d->CreateDCRenderTarget(&pa, &rt_alpha))) rt_alpha->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    }
-};
-Dw& dw() { static Dw d; return d; }
-
-// font の大きさ (画素) と太さで、字の並びを作る。max_w・max_h の箱の中で、縦は真ん中
-IDWriteTextLayout* dw_layout(const wchar_t* s, int n, HFONT font, float max_w, float max_h, DWRITE_TEXT_ALIGNMENT align, bool ellipsis) {
-    Dw& d = dw();
-    if (!d.ok) return nullptr;
-    LOGFONTW lf = {};
-    GetObjectW(font, sizeof lf, &lf);
-    IDWriteTextFormat* fmt = nullptr;
-    if (FAILED(d.dw->CreateTextFormat(lf.lfFaceName, nullptr, DWRITE_FONT_WEIGHT(lf.lfWeight ? lf.lfWeight : 400), DWRITE_FONT_STYLE_NORMAL,
-                                      DWRITE_FONT_STRETCH_NORMAL, float(std::abs(lf.lfHeight)), L"ja-jp", &fmt)))
-        return nullptr;
-    fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-    fmt->SetTextAlignment(align);
-    fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    if (ellipsis) {
-        IDWriteInlineObject* sign = nullptr;
-        if (SUCCEEDED(d.dw->CreateEllipsisTrimmingSign(fmt, &sign))) {
-            DWRITE_TRIMMING t = {DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
-            fmt->SetTrimming(&t, sign);
-            sign->Release();
-        }
-    }
-    IDWriteTextLayout* lay = nullptr;
-    d.dw->CreateTextLayout(s, UINT32(n), fmt, max_w, max_h, &lay);
-    fmt->Release();
-    return lay;
-}
-
-// 字の幅 (画素)。絵文字を含む字は DirectWrite で測る
-int text_width(HDC dc, const wchar_t* s, int n) {
-    if (has_emoji(s, n)) {
-        if (IDWriteTextLayout* lay = dw_layout(s, n, HFONT(GetCurrentObject(dc, OBJ_FONT)), 100000.f, 1000.f, DWRITE_TEXT_ALIGNMENT_LEADING, false)) {
-            DWRITE_TEXT_METRICS m = {};
-            lay->GetMetrics(&m);
-            lay->Release();
-            return int(std::ceil(m.widthIncludingTrailingWhitespace));
-        }
-    }
-    SIZE z = {};
-    GetTextExtentPoint32W(dc, s, n, &z);
-    return z.cx;
-}
-
-// DirectWrite で 1 行を箱 r (dc の論理座標) に描く。縦は真ん中。描けなければ false
-bool dw_draw(ID2D1DCRenderTarget* rt, HDC dc, const wchar_t* s, int n, RECT r, COLORREF c, HFONT font, DWRITE_TEXT_ALIGNMENT a, bool ellipsis) {
-    if (!rt) return false;
-    POINT o = {};
-    GetViewportOrgEx(dc, &o);   // 一覧は viewport をずらして描いている。D2D は装置の座標で
-    RECT dev = {r.left + o.x, r.top + o.y, r.right + o.x, r.bottom + o.y};
-    IDWriteTextLayout* lay = dw_layout(s, n, font, float(dev.right - dev.left), float(dev.bottom - dev.top), a, ellipsis);
-    if (!lay) return false;
-    HRESULT hr = E_FAIL;
-    if (SUCCEEDED(rt->BindDC(dc, &dev))) {
-        ID2D1SolidColorBrush* br = nullptr;
-        rt->BeginDraw();
-        rt->CreateSolidColorBrush(D2D1::ColorF(GetRValue(c) / 255.f, GetGValue(c) / 255.f, GetBValue(c) / 255.f), &br);
-        if (br) rt->DrawTextLayout(D2D1::Point2F(0, 0), lay, br, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
-        hr = rt->EndDraw();
-        if (br) br->Release();
-    }
-    lay->Release();
-    return SUCCEEDED(hr);
-}
-
-// DrawTextW (DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX) の代わり。絵文字を含む字は DirectWrite でカラーの絵文字に
-void draw_text(HDC dc, const wchar_t* s, int n, RECT r, UINT fmt) {
-    if (has_emoji(s, n) && dw().ok) {
-        DWRITE_TEXT_ALIGNMENT a = (fmt & DT_CENTER) ? DWRITE_TEXT_ALIGNMENT_CENTER : (fmt & DT_RIGHT) ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING;
-        if (dw_draw(dw().rt, dc, s, n, r, GetTextColor(dc), HFONT(GetCurrentObject(dc, OBJ_FONT)), a, (fmt & DT_END_ELLIPSIS) != 0)) return;
-    }
-    DrawTextW(dc, s, n, &r, fmt);
-}
 
 bool register_class() {
     static bool done = false;
@@ -211,6 +78,7 @@ LRESULT CALLBACK CandWindow::proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                     RECT rc = {};
                     GetWindowRect(h, &rc);
                     SetWindowPos(h, HWND_TOPMOST, rc.left, rc.top, self->width_, self->height_, SWP_NOACTIVATE | SWP_NOZORDER);
+                    apply_theme_window(h, resolved_theme_style(self->theme, self->custom_theme, apps_dark(), self->dpi_ ? int(self->dpi_) : 96));
                     InvalidateRect(h, nullptr, FALSE);
                 }
                 if (self->on_notice_timeout) self->on_notice_timeout();
@@ -290,26 +158,27 @@ void CandWindow::show(const std::vector<u16>& cands, int sel, const RECT& anchor
         if (thwnd_) DestroyWindow(thwnd_);
         thwnd_ = nullptr;
         owner_ = owner;
-        hwnd_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, CLASS_NAME, L"", WS_POPUP, 0, 0, 1, 1,
+        hwnd_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED, CLASS_NAME, L"", WS_POPUP, 0, 0, 1, 1,
                                 owner, nullptr, g_inst, nullptr);
         if (!hwnd_) return;
         SetWindowLongPtrW(hwnd_, GWLP_USERDATA, LONG_PTR(this));
         SetWindowLongPtrW(hwnd_, GWLP_WNDPROC, LONG_PTR(&CandWindow::proc));
-        DWORD corner = 3;   // DWMWCP_ROUNDSMALL (Windows 11 の角の丸み)
-        DwmSetWindowAttribute(hwnd_, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corner, sizeof corner);
     }
     UINT dpi = owner ? GetDpiForWindow(owner) : 96;
     if (!dpi) dpi = GetDpiForSystem();
-    if (dpi != dpi_) {
+    const ThemeStyle st = resolved_theme_style(theme, custom_theme, apps_dark(), int(dpi));
+    if (dpi != dpi_ || st.face != face_ || st.set.font_scale != font_scale_) {
         if (font_) DeleteObject(font_);
         if (small_) DeleteObject(small_);
         dpi_ = dpi;
-        font_ = CreateFontW(-MulDiv(16, int(dpi), 96), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, ui_face());
-        small_ = CreateFontW(-MulDiv(12, int(dpi), 96), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, ui_face());
+        face_ = st.face;
+        font_scale_ = st.set.font_scale;
+        font_ = theme_font(st, 16, FW_NORMAL);
+        small_ = theme_font(st, 12, FW_NORMAL);
         for (HFONT* f : {&tfont_, &tsmall_, &talt_}) if (*f) DeleteObject(*f);
-        tfont_ = CreateFontW(-MulDiv(14, int(dpi), 96), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, ui_face());
-        tsmall_ = CreateFontW(-MulDiv(9, int(dpi), 96), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, ui_face());
-        talt_ = CreateFontW(-MulDiv(12, int(dpi), 96), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, ui_face());
+        tfont_ = theme_font(st, 14, FW_SEMIBOLD);
+        tsmall_ = theme_font(st, 9, FW_NORMAL);
+        talt_ = theme_font(st, 12, FW_NORMAL);
     }
     cands_ = cands;
     sel_ = std::clamp(sel, -1, int(cands.size()) - 1);   // -1 = まだ選んでいない (打っている間の候補)
@@ -344,6 +213,7 @@ void CandWindow::show(const std::vector<u16>& cands, int sel, const RECT& anchor
         if (now < notice_until_) SetTimer(hwnd_, TIMER_NOTICE, UINT(notice_until_ - now), nullptr);
     }
     SetWindowPos(hwnd_, HWND_TOPMOST, x, y, width_, height_, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    apply_theme_window(hwnd_, st);
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -352,7 +222,8 @@ void CandWindow::layout() {
     HGDIOBJ old = SelectObject(dc, font_);
     TEXTMETRICW tm;
     GetTextMetricsW(dc, &tm);
-    row_h_ = tm.tmHeight + MulDiv(8, int(dpi_), 96);
+    const ThemeStyle stl = resolved_theme_style(theme, custom_theme, apps_dark(), dpi_ ? int(dpi_) : 96);
+    row_h_ = tm.tmHeight + stl.spacing;
     pad_ = MulDiv(8, int(dpi_), 96);
     SIZE sz;
     GetTextExtentPoint32W(dc, L"9", 1, &sz);
@@ -375,7 +246,7 @@ void CandWindow::layout() {
         GetTextExtentPoint32W(dc, foot.c_str(), int(foot.size()), &fz);
         int x = pad_ + lz.cx + MulDiv(8, int(dpi_), 96);
         for (auto& s : sugg_) {
-            int w = text_width(dc, W(s), int(s.size())) + MulDiv(14, int(dpi_), 96);
+            int w = theme_text_width(dc, W(s), int(s.size())) + MulDiv(14, int(dpi_), 96);
             sugg_x_.push_back({x, x + w});
             x += w + MulDiv(6, int(dpi_), 96);
         }
@@ -386,7 +257,7 @@ void CandWindow::layout() {
     int start = page_ * Composer::PAGE;
     int end = std::min(int(cands_.size()), start + Composer::PAGE);
     for (int i = start; i < end; i++) {
-        sz.cx = text_width(dc, W(cands_[size_t(i)]), int(cands_[size_t(i)].size()));
+        sz.cx = theme_text_width(dc, W(cands_[size_t(i)]), int(cands_[size_t(i)].size()));
         int nw = 0;   // 右に添える種類の幅
         if (size_t(i) < notes_.size() && !notes_[size_t(i)].empty()) {
             SIZE ns;
@@ -424,11 +295,11 @@ void CandWindow::layout() {
         const wchar_t* labels[3] = {T(317), T(318), T(319)};
         int btn_total = 0;
         for (int i = 0; i < 3; i++) {
-            n_btn_w[i] = text_width(dc, labels[i], int(wcslen(labels[i]))) + MulDiv(24, int(dpi_), 96);
+            n_btn_w[i] = theme_text_width(dc, labels[i], int(wcslen(labels[i]))) + MulDiv(24, int(dpi_), 96);
             btn_total += n_btn_w[i] + (i ? n_gap : 0);
         }
         SelectObject(dc, font_);   // 本文は候補と同じ大きさの字で測る
-        const int body_w = text_width(dc, notice_.c_str(), int(notice_.size()));
+        const int body_w = theme_text_width(dc, notice_.c_str(), int(notice_.size()));
         // 本文全体が入る幅を取る。作業領域の約 60% を超えるなら 2 行に折り返す
         const int max_win_w = work_w_ > 0 ? std::max(MulDiv(240, int(dpi_), 96), int(work_w_ * 60 / 100))
                                           : std::max(MulDiv(240, int(dpi_), 96), MulDiv(720, int(dpi_), 96));
@@ -438,14 +309,14 @@ void CandWindow::layout() {
             notice_lines_ = 2;
             size_t split = 1;
             for (size_t n = 1; n < notice_.size(); n++) {
-                if (text_width(dc, notice_.c_str(), int(n)) > max_body_w) break;
+                if (theme_text_width(dc, notice_.c_str(), int(n)) > max_body_w) break;
                 split = n;
             }
             if (split >= notice_.size()) split = notice_.size() - 1;
             notice_l1_ = notice_.substr(0, split);
             notice_l2_ = notice_.substr(split);
-            body_want = std::max(text_width(dc, notice_l1_.c_str(), int(notice_l1_.size())),
-                                 text_width(dc, notice_l2_.c_str(), int(notice_l2_.size())));
+            body_want = std::max(theme_text_width(dc, notice_l1_.c_str(), int(notice_l1_.size())),
+                                 theme_text_width(dc, notice_l2_.c_str(), int(notice_l2_.size())));
             body_want = std::min(body_want, max_body_w);
         } else {
             notice_lines_ = 1;
@@ -492,10 +363,10 @@ void CandWindow::layout() {
 
 namespace {
 constexpr int TB_R = 47, TB_G = 111, TB_B = 237;   // shunti IME の青
-COLORREF blend(COLORREF bg, float a) {
+COLORREF blend(COLORREF bg, COLORREF accent, float a) {
     a = std::clamp(a, 0.f, 1.f);
-    return RGB(int(GetRValue(bg) + (TB_R - GetRValue(bg)) * a), int(GetGValue(bg) + (TB_G - GetGValue(bg)) * a),
-               int(GetBValue(bg) + (TB_B - GetBValue(bg)) * a));
+    return RGB(int(GetRValue(bg) + (GetRValue(accent) - GetRValue(bg)) * a), int(GetGValue(bg) + (GetGValue(accent) - GetGValue(bg)) * a),
+               int(GetBValue(bg) + (GetBValue(accent) - GetBValue(bg)) * a));
 }
 bool ensure_gdiplus() {
     static ULONG_PTR token = 0;
@@ -522,13 +393,9 @@ SIZE text_size(HDC dc, HFONT f, const u16& t) {
     z.cx = LONG(std::ceil(out.Width));
     z.cy = LONG(std::ceil(font.GetHeight(&g)));
     // 絵文字を含む字は DirectWrite で描くので、幅も DirectWrite で
-    if (has_emoji(W(t), int(t.size()))) {
-        if (IDWriteTextLayout* lay = dw_layout(W(t), int(t.size()), f, 100000.f, 1000.f, DWRITE_TEXT_ALIGNMENT_LEADING, false)) {
-            DWRITE_TEXT_METRICS m = {};
-            lay->GetMetrics(&m);
-            lay->Release();
-            z.cx = LONG(std::ceil(m.widthIncludingTrailingWhitespace));
-        }
+    if (theme_has_emoji(W(t), int(t.size()))) {
+        const int w = theme_dw_width(dc, f, W(t), int(t.size()));
+        if (w >= 0) z.cx = LONG(w);
     }
     return z;
 }
@@ -799,6 +666,18 @@ void CandWindow::present_tree(int wx, int wy) {
         g.Clear(Gdiplus::Color(0, 0, 0, 0));
         paint_tree(g, mdc);
     }
+    {
+        const ThemeStyle stl = resolved_theme_style(theme, custom_theme, apps_dark(), dpi_ ? int(dpi_) : 96);
+        if (stl.alpha < 255 && bits) {
+            BYTE* px = static_cast<BYTE*>(bits);
+            for (int i = 0; i < W * Hh; i++, px += 4) {
+                px[0] = BYTE(px[0] * stl.alpha / 255);
+                px[1] = BYTE(px[1] * stl.alpha / 255);
+                px[2] = BYTE(px[2] * stl.alpha / 255);
+                px[3] = BYTE(px[3] * stl.alpha / 255);
+            }
+        }
+    }
     POINT src = {0, 0}, dst = {wx, wy};
     SIZE sz = {W, Hh};
     BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
@@ -812,20 +691,22 @@ void CandWindow::present_tree(int wx, int wy) {
 
 void CandWindow::paint_tree(Gdiplus::Graphics& g, HDC dc) {
     auto d = [&](float v) { return v * float(dpi_) / 96.f; };
-    const Colors c = colors(theme);
-    const bool dark = theme == "dark" || (theme != "light" && apps_dark());
+    const ThemeStyle stl = resolved_theme_style(theme, custom_theme, apps_dark(), dpi_ ? int(dpi_) : 96);
+    const COLORREF bg = stl.bg;
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
     auto col = [&](COLORREF r, int a = 255) { return Gdiplus::Color(BYTE(a), GetRValue(r), GetGValue(r), GetBValue(r)); };
     auto rounded = [&](Gdiplus::GraphicsPath& path, const RECT& rc) {
-        const float x = float(rc.left), y = float(rc.top), w = float(rc.right - rc.left), h = float(rc.bottom - rc.top), r = d(8);
+        const float x = float(rc.left), y = float(rc.top), w = float(rc.right - rc.left), h = float(rc.bottom - rc.top);
+        const float r = std::min(float(stl.chip_radius), std::min(w, h) / 2.f);
+        if (r <= 0.5f) { path.AddRectangle(Gdiplus::RectF(x, y, w, h)); return; }
         path.AddArc(x, y, r, r, 180, 90);
         path.AddArc(x + w - r, y, r, r, 270, 90);
         path.AddArc(x + w - r, y + h - r, r, r, 0, 90);
         path.AddArc(x, y + h - r, r, r, 90, 90);
         path.CloseFigure();
     };
-    const Gdiplus::Color outline = dark ? Gdiplus::Color(255, 255, 255, 255) : Gdiplus::Color(255, 11, 42, 107);
+    const Gdiplus::Color outline = stl.dark ? Gdiplus::Color(255, 255, 255, 255) : Gdiplus::Color(255, GetRValue(stl.accent_strong), GetGValue(stl.accent_strong), GetBValue(stl.accent_strong));
     Gdiplus::Font fbig(dc, tfont_), falt(dc, talt_), ftiny(dc, tsmall_);
     Gdiplus::FontFamily fam;
     fbig.GetFamily(&fam);
@@ -838,7 +719,7 @@ void CandWindow::paint_tree(Gdiplus::Graphics& g, HDC dc) {
         f.GetFamily(&ff);
         const float em = f.GetUnit() == Gdiplus::UnitPoint ? f.GetSize() * float(dpi_) / 72.f : f.GetSize();
         p.AddString(W(t), INT(t.size()), &ff, f.GetStyle(), em, Gdiplus::PointF(cx, top), &sf);
-        Gdiplus::Pen halo(col(c.bg, 220), d(3.f));
+        Gdiplus::Pen halo(col(bg, 220), d(3.f));
         halo.SetLineJoin(Gdiplus::LineJoinRound);
         g.DrawPath(&halo, &p);
         Gdiplus::SolidBrush b(col(fg));
@@ -846,12 +727,11 @@ void CandWindow::paint_tree(Gdiplus::Graphics& g, HDC dc) {
     };
     auto box_text = [&](const u16& t, Gdiplus::Font& f, const RECT& rc, COLORREF fg, Gdiplus::StringAlignment al) {
         // 絵文字を含む字は DirectWrite でカラーの絵文字に (GDI+ の DrawString は豆腐になる。2026-11-11)
-        if (has_emoji(W(t), int(t.size()))) {
+        if (theme_has_emoji(W(t), int(t.size()))) {
             HFONT hf = &f == &fbig ? tfont_ : &f == &falt ? talt_ : tsmall_;
-            DWRITE_TEXT_ALIGNMENT a = al == Gdiplus::StringAlignmentCenter ? DWRITE_TEXT_ALIGNMENT_CENTER
-                                    : al == Gdiplus::StringAlignmentFar ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING;
+            const int a = al == Gdiplus::StringAlignmentCenter ? 1 : al == Gdiplus::StringAlignmentFar ? 2 : 0;
             g.Flush(Gdiplus::FlushIntentionSync);   // ここまでの GDI+ の絵を先に書き込む (同じ絵に D2D が重ねる)
-            if (dw_draw(dw().rt_alpha, dc, W(t), int(t.size()), rc, fg, hf, a, false)) return;
+            if (theme_dw_draw_alpha(dc, W(t), int(t.size()), rc, fg, hf, a, false)) return;
         }
         Gdiplus::StringFormat sf(Gdiplus::StringFormat::GenericTypographic());
         sf.SetAlignment(al);
@@ -872,7 +752,7 @@ void CandWindow::paint_tree(Gdiplus::Graphics& g, HDC dc) {
     };
     // 文節どうしはピンと張った線
     for (auto& l : tlines_) {
-        Gdiplus::Pen pen(col(mix(c.bg, strength_color(l.s), 0.45f + 0.55f * l.s)), d(0.8f + 2.4f * l.s));
+        Gdiplus::Pen pen(col(mix(bg, strength_color(l.s), 0.45f + 0.55f * l.s)), d(0.8f + 2.4f * l.s));
         pen.SetStartCap(Gdiplus::LineCapRound);
         pen.SetEndCap(Gdiplus::LineCapRound);
         g.DrawLine(&pen, l.x1, l.y1, l.x2, l.y2);
@@ -881,7 +761,7 @@ void CandWindow::paint_tree(Gdiplus::Graphics& g, HDC dc) {
     for (int pass = 0; pass < 2; pass++)
         for (auto& t : tpaths_) {
             if (t.gray != (pass == 0)) continue;
-            Gdiplus::Pen pen(t.gray ? col(c.sub, 150) : col(strength_color(t.s)), t.gray ? d(1.f) : d(1.2f + 1.6f * t.s));
+            Gdiplus::Pen pen(t.gray ? col(stl.sub, 150) : col(strength_color(t.s)), t.gray ? d(1.f) : d(1.2f + 1.6f * t.s));
             pen.SetLineJoin(Gdiplus::LineJoinRound);
             pen.SetStartCap(Gdiplus::LineCapRound);
             pen.SetEndCap(Gdiplus::LineCapRound);
@@ -889,7 +769,7 @@ void CandWindow::paint_tree(Gdiplus::Graphics& g, HDC dc) {
             for (auto& q : t.pts) pts.push_back({q.first, q.second});
             g.DrawLines(&pen, pts.data(), INT(pts.size()));
             if (!t.gray) {
-                Gdiplus::SolidBrush ring(col(blend(c.bg, 0.85f))), hole(col(c.bg));
+                Gdiplus::SolidBrush ring(col(blend(bg, stl.accent, 0.85f))), hole(col(bg));
                 const float ro = d(4.f), ri = d(1.8f);
                 g.FillEllipse(&ring, t.pts.front().first - ro, t.pts.front().second - ro, 2 * ro, 2 * ro);
                 g.FillEllipse(&hole, t.pts.front().first - ri, t.pts.front().second - ri, 2 * ri, 2 * ri);
@@ -897,12 +777,12 @@ void CandWindow::paint_tree(Gdiplus::Graphics& g, HDC dc) {
         }
     for (size_t i = 0; i < tdots_.size(); i++) {
         const float r = d(2.8f);
-        Gdiplus::SolidBrush b(col(blend(c.bg, 0.9f)));
+        Gdiplus::SolidBrush b(col(blend(bg, stl.accent, 0.9f)));
         g.FillEllipse(&b, tdots_[i].first - r, tdots_[i].second - r, 2 * r, 2 * r);
     }
     // 選んでいる文節の候補: ほかの札の別の候補と同じ小さな札 (選んでいる候補に枠、別の区切りの文は点線の枠)
     // 小さな札の地: 強さの色 (上の札よりわずかに地に寄せる。強さが分からなければ赤)
-    auto pill_fill = [&](float s) { return mix(c.bg, strength_color(std::max(s, 0.f)), 0.85f); };
+    auto pill_fill = [&](float s) { return mix(bg, strength_color(std::max(s, 0.f)), 0.85f); };
     for (auto& t : tcands_) {
         const COLORREF fill = pill_fill(t.s);
         Gdiplus::GraphicsPath path;
@@ -910,7 +790,7 @@ void CandWindow::paint_tree(Gdiplus::Graphics& g, HDC dc) {
         Gdiplus::SolidBrush b(col(fill));
         g.FillPath(&b, &path);
         if (t.ghost) {
-            Gdiplus::Pen pen(col(blend(c.bg, 0.7f)), d(1.f));
+            Gdiplus::Pen pen(col(blend(bg, stl.accent, 0.7f)), d(1.f));
             pen.SetDashStyle(Gdiplus::DashStyleDash);
             g.DrawPath(&pen, &path);
         }
@@ -921,11 +801,11 @@ void CandWindow::paint_tree(Gdiplus::Graphics& g, HDC dc) {
         pill_text(t.text, t.s, t.r, ink_on(fill));
     }
     for (int y : tseps_) {
-        Gdiplus::Pen pen(col(c.sub, 120), d(1.f));
+        Gdiplus::Pen pen(col(stl.sub, 120), d(1.f));
         g.DrawLine(&pen, float(colx_ + d(4)), float(y), float(colx_ + colw_ - d(4)), float(y));
     }
     for (auto& t : tchips_) {
-        const COLORREF fill = t.s < 0 ? blend(c.bg, 0.7f) : t.ghost ? mix(c.bg, strength_color(t.s), 0.8f) : strength_color(t.s);
+        const COLORREF fill = t.s < 0 ? blend(bg, stl.accent, 0.7f) : t.ghost ? mix(bg, strength_color(t.s), 0.8f) : strength_color(t.s);
         const COLORREF fg = ink_on(fill);
         Gdiplus::GraphicsPath path;
         rounded(path, t.r);
@@ -951,7 +831,7 @@ void CandWindow::paint_tree(Gdiplus::Graphics& g, HDC dc) {
     // 別の候補は強さの色の小さな札に、案内はふちどりの字で
     for (auto& t : ttexts_) {
         if (t.tiny) {
-            halo_text(t.text, ftiny, float(t.x), float(t.y), c.sub);
+            halo_text(t.text, ftiny, float(t.x), float(t.y), stl.sub);
             continue;
         }
         const RECT rc = pill_rect(dc, t.text, t.s, t.x, t.y);
@@ -995,57 +875,37 @@ int CandWindow::hit(int x, int y) const {
 
 void CandWindow::paint_notice(HDC dc) {
     if (notice_.empty()) return;
-    Colors c = colors(theme);
-    HGDIOBJ oldf = SelectObject(dc, small_);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, c.accent);
-    DrawTextW(dc, T(315), -1, &notice_title_rc_, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
-    SelectObject(dc, font_);
-    SetTextColor(dc, c.text);
+    const ThemeStyle stl = resolved_theme_style(theme, custom_theme, apps_dark(), dpi_ ? int(dpi_) : 96);
+    NoticePaint np;
+    np.title = notice_title_rc_;
+    np.body = notice_body_rc_;
+    np.cancel_btn = notice_cancel_rc_;
+    np.add_btn = notice_add_rc_;
+    np.edit_btn = notice_edit_rc_;
+    np.title_text = T(315);
+    np.cancel_text = T(317);
+    np.add_text = T(318);
+    np.edit_text = T(319);
     if (notice_lines_ > 1) {
-        RECT r1 = notice_body_rc_, r2 = notice_body_rc_;
-        r1.bottom = r1.top + (r1.bottom - r1.top) / 2;
-        r2.top = r1.bottom;
-        DrawTextW(dc, notice_l1_.c_str(), int(notice_l1_.size()), &r1, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
-        DrawTextW(dc, notice_l2_.c_str(), int(notice_l2_.size()), &r2, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+        np.body1 = notice_l1_.c_str();
+        np.body1_len = int(notice_l1_.size());
+        np.body2 = notice_l2_.c_str();
+        np.body2_len = int(notice_l2_.size());
     } else {
-        DrawTextW(dc, notice_.c_str(), int(notice_.size()), &notice_body_rc_, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+        np.body1 = notice_.c_str();
+        np.body1_len = int(notice_.size());
     }
-    SelectObject(dc, small_);
-    auto button = [&](const RECT& r, const wchar_t* label, bool primary, bool outline) {
-        HBRUSH br = CreateSolidBrush(primary ? c.accent : c.bg);
-        HPEN pen = CreatePen(PS_SOLID, 1, primary ? c.accent : outline ? c.accent : c.border);
-        HGDIOBJ ob = SelectObject(dc, br);
-        HGDIOBJ op = SelectObject(dc, pen);
-        const int rad = MulDiv(10, int(dpi_), 96);
-        RoundRect(dc, r.left, r.top, r.right, r.bottom, rad, rad);
-        SelectObject(dc, ob);
-        SelectObject(dc, op);
-        DeleteObject(br);
-        DeleteObject(pen);
-        SetTextColor(dc, primary ? c.sel_text : outline ? c.accent : c.text);
-        RECT tr = r;
-        DrawTextW(dc, label, -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
-    };
-    button(notice_cancel_rc_, T(317), false, false);
-    button(notice_add_rc_, T(318), true, false);
-    button(notice_edit_rc_, T(319), false, true);
-    SelectObject(dc, oldf);
+    shunti::win::paint_notice(dc, np, stl, font_, small_);
 }
 
 void CandWindow::paint(HDC wdc) {
-    Colors c = colors(theme);
+    const ThemeStyle stl = resolved_theme_style(theme, custom_theme, apps_dark(), dpi_ ? int(dpi_) : 96);
     RECT rc = {0, 0, width_, height_};
     // ちらつかないように裏で描いてから写す
     HDC dc = CreateCompatibleDC(wdc);
     HBITMAP bmp = CreateCompatibleBitmap(wdc, width_, height_);
     HGDIOBJ oldb = SelectObject(dc, bmp);
-    HBRUSH bg = CreateSolidBrush(c.bg);
-    FillRect(dc, &rc, bg);
-    DeleteObject(bg);
-    HBRUSH border = CreateSolidBrush(c.border);
-    FrameRect(dc, &rc, border);
-    DeleteObject(border);
+    paint_rounded_panel(dc, rc, stl, stl.bg);
     SetBkMode(dc, TRANSPARENT);
 
     if (cands_.empty() && sugg_.empty()) {   // 候補が無いときは新語追加の確認だけの窓
@@ -1066,62 +926,35 @@ void CandWindow::paint(HDC wdc) {
 
     int start = page_ * Composer::PAGE;
     int end = std::min(int(cands_.size()), start + Composer::PAGE);
-    HGDIOBJ oldf = SelectObject(dc, font_);
     for (int i = start; i < end; i++) {
-        int top = pad_ / 2 + (i - start) * row_h_;
-        RECT row = {MulDiv(3, int(dpi_), 96), top, width_ - MulDiv(3, int(dpi_), 96), top + row_h_};
-        bool selected = i == sel_;
-        if (selected) {
-            HBRUSH sb = CreateSolidBrush(c.sel_bg);
-            HGDIOBJ ob = SelectObject(dc, sb);
-            HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
-            int r = MulDiv(8, int(dpi_), 96);
-            RoundRect(dc, row.left, row.top + 1, row.right, row.bottom - 1, r, r);
-            SelectObject(dc, op);
-            SelectObject(dc, ob);
-            DeleteObject(sb);
-        }
-        wchar_t num[4] = {wchar_t(L'1' + (i - start)), 0};
-        RECT nr = {pad_, top, pad_ + num_w_, top + row_h_};
-        SetTextColor(dc, selected ? c.accent : c.sub);
-        DrawTextW(dc, num, 1, &nr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
-        RECT tr = {pad_ + num_w_, top, width_ - pad_, top + row_h_};
-        if (size_t(i) < inferred_.size() && inferred_[size_t(i)]) {   // 推し量って覚えた候補の小さな点 (絵文字は使わない)
-            const int d = MulDiv(6, int(dpi_), 96);
-            const int cx = tr.left + MulDiv(4, int(dpi_), 96);
-            const int cy = top + row_h_ / 2;
-            HBRUSH db = CreateSolidBrush(c.accent);
-            HGDIOBJ ob2 = SelectObject(dc, db);
-            HGDIOBJ op2 = SelectObject(dc, GetStockObject(NULL_PEN));
-            Ellipse(dc, cx, cy - d / 2, cx + d, cy + d / 2);
-            SelectObject(dc, ob2);
-            SelectObject(dc, op2);
-            DeleteObject(db);
-            tr.left += MulDiv(11, int(dpi_), 96);
-        }
-        u16 s = cands_[size_t(i)];
-        SetTextColor(dc, selected ? c.sel_text : c.text);
-        draw_text(dc, W(s), int(s.size()), tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
-        // 提案の種類を右に薄い字で (もしかして・絵文字 …。Windows の候補の窓の見た目に合わせる、2026-10-14)
+        const int top = pad_ / 2 + (i - start) * row_h_;
+        ThemeRowPaint rp;
+        rp.chip = {MulDiv(3, int(dpi_), 96), top + 1, width_ - MulDiv(3, int(dpi_), 96), top + row_h_ - 1};
+        rp.num = {pad_, top, pad_ + num_w_, top + row_h_};
+        rp.text = {pad_ + num_w_, top, width_ - pad_, top + row_h_};
+        const u16& s = cands_[size_t(i)];
+        rp.text_ptr = W(s);
+        rp.text_len = int(s.size());
         if (size_t(i) < notes_.size() && !notes_[size_t(i)].empty()) {
-            const u16& n = notes_[size_t(i)];   // 括弧は付けない (薄い字で注釈だと分かる)
-            SelectObject(dc, small_);
-            SetTextColor(dc, selected ? c.sel_text : c.sub);
-            DrawTextW(dc, W(n), int(n.size()), &tr, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
-            SelectObject(dc, font_);
+            const u16& n = notes_[size_t(i)];
+            rp.note_ptr = W(n);
+            rp.note_len = int(n.size());
         }
+        rp.number = i - start + 1;
+        rp.selected = i == sel_;
+        rp.inferred = size_t(i) < inferred_.size() && inferred_[size_t(i)];
+        paint_candidate_row(dc, rp, stl, font_, small_);
     }
     SelectObject(dc, small_);
     const int fy = height_ - notice_h_ - footer_h_;
     if (!sugg_.empty()) {   // 提案 (青い字の札) を下の行の左に
         const std::wstring label = sugg_label();
         RECT lr = {pad_, fy, width_ - pad_, height_};
-        SetTextColor(dc, c.accent);
+        SetTextColor(dc, stl.accent);
         DrawTextW(dc, label.c_str(), int(label.size()), &lr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
-        HPEN pen = CreatePen(PS_SOLID, 1, c.accent);
+        HPEN pen = CreatePen(PS_SOLID, 1, stl.accent);
         HGDIOBJ op = SelectObject(dc, pen);
-        HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
-        int r = MulDiv(10, int(dpi_), 96), m = MulDiv(3, int(dpi_), 96);
+        const int r = stl.chip_radius, m = MulDiv(3, int(dpi_), 96);
         SIZE fz;
         const std::wstring ft = foot_text(int(cands_.size()));
         GetTextExtentPoint32W(dc, ft.c_str(), int(ft.size()), &fz);
@@ -1129,27 +962,27 @@ void CandWindow::paint(HDC wdc) {
         for (size_t i = 0; i < sugg_.size() && i < sugg_x_.size(); i++) {
             const auto& xs = sugg_x_[i];
             if (xs.second > limit) break;   // 右の文字に重なる札は出さない
-            if (int(i) == sugg_sel_) {
-                HBRUSH sb = CreateSolidBrush(c.sel_bg);
-                HGDIOBJ obb = SelectObject(dc, sb);
-                RoundRect(dc, xs.first, fy + m, xs.second, height_ - m, r, r);
-                SelectObject(dc, obb);
+            const bool selected = int(i) == sugg_sel_;
+            HBRUSH sb = CreateSolidBrush(stl.sel_bg);
+            HGDIOBJ ob = selected ? SelectObject(dc, sb) : SelectObject(dc, GetStockObject(NULL_BRUSH));
+            RoundRect(dc, xs.first, fy + m, xs.second, height_ - m, r, r);
+            SelectObject(dc, ob);
+            if (selected) {
                 DeleteObject(sb);
+                SetTextColor(dc, stl.sel_text);
             } else {
-                RoundRect(dc, xs.first, fy + m, xs.second, height_ - m, r, r);
+                SetTextColor(dc, stl.accent);
             }
             RECT tr2 = {xs.first, fy, xs.second, height_};
-            draw_text(dc, W(sugg_[i]), int(sugg_[i].size()), tr2, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+            theme_draw_text(dc, W(sugg_[i]), int(sugg_[i].size()), tr2, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
         }
-        SelectObject(dc, ob);
         SelectObject(dc, op);
         DeleteObject(pen);
     }
     const std::wstring foot = foot_text(int(cands_.size()));
     RECT fr = {pad_, fy, width_ - pad_, height_ - MulDiv(3, int(dpi_), 96)};
-    SetTextColor(dc, c.sub);
+    SetTextColor(dc, stl.sub);
     DrawTextW(dc, foot.c_str(), int(foot.size()), &fr, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
-    SelectObject(dc, oldf);
     SetViewportOrgEx(dc, org.x, org.y, nullptr);
     width_ = full_w;
     height_ = full_h;
@@ -1212,7 +1045,7 @@ void KeyStrip::show(const u16& typed, bool fixed, const std::vector<bool>& mark,
             wc.lpszClassName = STRIP_CLASS_NAME;
             reg = RegisterClassExW(&wc) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
         }
-        hwnd_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, STRIP_CLASS_NAME, L"", WS_POPUP,
+        hwnd_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED, STRIP_CLASS_NAME, L"", WS_POPUP,
                                 0, 0, 1, 1, nullptr, nullptr, g_inst, nullptr);
         if (!hwnd_) return;
         SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
@@ -1220,10 +1053,13 @@ void KeyStrip::show(const u16& typed, bool fixed, const std::vector<bool>& mark,
     }
     UINT dpi = owner ? GetDpiForWindow(owner) : 96;
     if (!dpi) dpi = 96;
-    if (dpi != dpi_ || !font_) {
+    const ThemeStyle stl = resolved_theme_style(theme, custom_theme, apps_dark(), int(dpi));
+    if (dpi != dpi_ || !font_ || stl.face != face_ || stl.set.font_scale != font_scale_) {
         if (font_) DeleteObject(font_);
-        font_ = CreateFontW(-MulDiv(12, int(dpi), 96), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, ui_face());
+        font_ = theme_font(stl, 12, FW_NORMAL);
         dpi_ = dpi;
+        face_ = stl.face;
+        font_scale_ = stl.set.font_scale;
     }
     text_ = typed;
     fixed_ = fixed;
@@ -1242,6 +1078,7 @@ void KeyStrip::show(const u16& typed, bool fixed, const std::vector<bool>& mark,
     h_ = tm.tmHeight + py * 2;
     const int x = anchor.left - px, y = anchor.top - h_ - MulDiv(1, int(dpi_), 96);
     SetWindowPos(hwnd_, HWND_TOPMOST, x, y, w_, h_, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    apply_theme_window(hwnd_, resolved_theme_style(theme, custom_theme, apps_dark(), int(dpi_)));
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -1257,45 +1094,17 @@ void KeyStrip::move_y(int y) {
 }
 
 void KeyStrip::paint(HDC dc) {
-    const Colors c = colors(theme);
+    const ThemeStyle stl = resolved_theme_style(theme, custom_theme, apps_dark(), dpi_ ? int(dpi_) : 96);
     RECT r = {0, 0, w_, h_};
-    HBRUSH bg = CreateSolidBrush(c.bg);
-    FillRect(dc, &r, bg);
-    DeleteObject(bg);
-    HBRUSH br = CreateSolidBrush(c.border);
-    FrameRect(dc, &r, br);
-    DeleteObject(br);
-    HGDIOBJ old = SelectObject(dc, font_);
-    SetBkMode(dc, TRANSPARENT);
-    // 直した字だけ赤 (直した所が分からなければ、直したときは全部を直しの色に)。ほかは薄い字
-    const bool any = std::find(mark_.begin(), mark_.end(), true) != mark_.end();
-    TEXTMETRICW tm = {};
-    GetTextMetricsW(dc, &tm);
-    int x = MulDiv(5, int(dpi_), 96);
-    const int y = (h_ - tm.tmHeight) / 2;
-    // ふりがなの熱: 熱いほど青に寄せる (熱 100 でいちばん濃い青)。直した字の赤より優先しない
-    const float hk = 1.f;   // 冷ますのは打った数で (composer)。窓では冷まさない
-    auto heat_color = [&](size_t i, COLORREF base) {
-        const float t = std::min(1.f, (i < heat_.size() ? heat_[i] * hk : 0.f) / 100.f);
-        if (t <= 0.02f) return base;
-        // 打ち間違いの直しの赤・橙と見分けるため、熱は青に寄せる。マゼンタは色覚の多様性で赤と見分けにくい (12/15 ユーザー)。
-        // 赤・橙と青は、1 型・2 型の色覚でも明るさと色みの両方で分かれる
-        const int r = int(GetRValue(base) + (20 - GetRValue(base)) * t), g = int(GetGValue(base) + (100 - GetGValue(base)) * t),
-                  b = int(GetBValue(base) + (235 - GetBValue(base)) * t);
-        return RGB(r, g, b);
-    };
-    for (size_t i = 0; i < text_.size();) {
-        const bool m = i < mark_.size() && mark_[i];
-        size_t j = i + 1;
-        if (heat_.empty()) while (j < text_.size() && (j < mark_.size() && mark_[j]) == m) j++;
-        SetTextColor(dc, m ? RGB(220, 40, 40) : (fixed_ && !any) ? RGB(230, 90, 30) : heat_color(i, c.sub));
-        TextOutW(dc, x, y, W(text_) + i, int(j - i));
-        SIZE sz = {};
-        GetTextExtentPoint32W(dc, W(text_) + i, int(j - i), &sz);
-        x += sz.cx;
-        i = j;
-    }
-    SelectObject(dc, old);
+    paint_rounded_panel(dc, r, stl, stl.strip_bg);
+    const std::wstring txt(W(text_), text_.size());
+    StripPaint sp;
+    sp.text = txt.c_str();
+    sp.text_len = int(txt.size());
+    sp.fixed = fixed_;
+    sp.mark = &mark_;
+    sp.heat = &heat_;
+    paint_strip_text(dc, r, sp, stl, font_);
 }
 
 }  // namespace win

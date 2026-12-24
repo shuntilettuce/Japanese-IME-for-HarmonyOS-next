@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <thread>
@@ -25,6 +26,7 @@
 #include "../core/unknown_words.h"
 #include "shortcut_key.h"
 #include "strings.h"
+#include "theme_ui.h"
 
 using namespace shunti;
 using namespace shunti::win;
@@ -96,6 +98,7 @@ std::wstring text_of(int id) {
 LRESULT CALLBACK wheel_sub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR);
 void create_advanced_controls();
 void rebuild_advanced_for_dpi(UINT dpi);
+void open_theme_editor();
 
 HWND make(const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id) {
     HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, S(x), S(y), S(w), S(h), g_wnd,
@@ -920,7 +923,7 @@ void import_words(HWND owner) {
 // 記号ごとの全角/半角・テンキー・候補の数・無変換キー・再変換・プライベート・ローマ字の表・辞書の書き出し
 const wchar_t SYMS[] = L"!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
 enum { ADV_SYM0 = 500, ADV_NUMPAD = 600, ADV_PAGE, ADV_APPOPEN, ADV_PRIVATE, ADV_ROMAJI, ADV_EXPORT, ADV_CLOSE, ADV_TYPOLV, ADV_CTXL, ADV_CTXR,
-       ADV_KEYMAP = 710, ADV_LAYOUT = 711, ADV_LAYOUT_NOTE = 712, ADV_LTHUMBS = 713, ADV_LCONT, ADV_LTAP, ADV_LREP, ADV_RLIST = 720, ADV_RKEY, ADV_RKANA, ADV_RADD, ADV_RDEL, ADV_ALIST = 730, ADV_ATOGGLE, ADV_ADEL, ADV_THEME = 740, ADV_ICON, ADV_STRIP,
+       ADV_KEYMAP = 710, ADV_LAYOUT = 711, ADV_LAYOUT_NOTE = 712, ADV_LTHUMBS = 713, ADV_LCONT, ADV_LTAP, ADV_LREP, ADV_RLIST = 720, ADV_RKEY, ADV_RKANA, ADV_RADD, ADV_RDEL, ADV_ALIST = 730, ADV_ATOGGLE, ADV_ADEL, ADV_THEME = 740, ADV_ICON, ADV_STRIP, ADV_THEME_EDIT,
        ADV_SLIST = 800, ADV_SKEY, ADV_SFUNC, ADV_SADD, ADV_SCHG, ADV_SDEL, ADV_SUP, ADV_SDOWN, ADV_SRESET };
 // キー割り当ての型 (Google 日本語入力 = Mozc の keymap と同じ字)
 struct Keymap { const char* id; const wchar_t* name; };
@@ -1077,8 +1080,8 @@ void adv_save() {
     if (g_loading) return;
     HWND keep = g_wnd;
     g_wnd = g_adv;
-    const char* themes[] = {"auto", "light", "dark"};
-    g_s.theme = themes[std::max(0, selected(ADV_THEME))];
+    const char* themes[] = {"auto", "light", "dark", "custom"};
+    g_s.theme = themes[std::clamp(selected(ADV_THEME), 0, 3)];
     g_s.typed_strip = checked(ADV_STRIP);
     g_s.typo_level = std::clamp(selected(ADV_TYPOLV), 0, 2);
     g_s.ctx_left = std::clamp(int(GetDlgItemInt(g_adv, ADV_CTXL, nullptr, FALSE)), 0, CTX_LIMIT);
@@ -1529,6 +1532,7 @@ LRESULT CALLBACK adv_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         int id = LOWORD(w), code = HIWORD(w);
         if (id == ADV_CLOSE || id == IDCANCEL) DestroyWindow(h);
         else if ((id == ADV_NUMPAD || id == ADV_PAGE || id == ADV_APPOPEN || id == ADV_THEME || id == ADV_TYPOLV) && code == CBN_SELCHANGE) adv_save();
+        else if (id == ADV_THEME_EDIT) open_theme_editor();
         else if ((id == ADV_CTXL || id == ADV_CTXR) && code == EN_CHANGE) adv_save();
         else if (id == ADV_ICON) reregister_icon();
         else if (id == ADV_STRIP && code == BN_CLICKED) adv_save();
@@ -1668,8 +1672,9 @@ void create_advanced_controls() {
     y += 114;
     group(T(95), y, 112);
     make(L"STATIC", T(96), 0, 24, y + 27, 170, 20, 0);
-    combo(200, y + 23, 250, ADV_THEME, {T(97), T(98), T(99)});
+    combo(200, y + 23, 250, ADV_THEME, {T(97), T(98), T(99), T(343)});
     make(L"BUTTON", T(100), BS_PUSHBUTTON | WS_TABSTOP, 24, y + 52, 250, 25, ADV_ICON);
+    make(L"BUTTON", T(322), BS_PUSHBUTTON | WS_TABSTOP, 286, y + 52, 162, 25, ADV_THEME_EDIT);
     make(L"BUTTON", T(188), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 82, 430, 22, ADV_STRIP);
     y += 120;
     group(T(59), y, 56);   // 辞書の書き出しは「辞書の管理」へ (2026-11-18 ユーザー)
@@ -1763,7 +1768,7 @@ void create_advanced_controls() {
     g_loading = true;
     g_half = g_s.half_symbols;
     for (int i = 0; SYMS[i]; i++) sym_label(i);
-    select(ADV_THEME, g_s.theme == "light" ? 1 : g_s.theme == "dark" ? 2 : 0);
+    select(ADV_THEME, g_s.theme == "light" ? 1 : g_s.theme == "dark" ? 2 : g_s.theme == "custom" ? 3 : 0);
     check(ADV_STRIP, g_s.typed_strip);
     select(ADV_NUMPAD, g_s.numpad);
     select(ADV_TYPOLV, std::clamp(g_s.typo_level, 0, 2));
@@ -1781,6 +1786,404 @@ void create_advanced_controls() {
     adv_layout_relayout(true);
     if (!g_layouts.empty()) SetWindowTextW(GetDlgItem(g_wnd, ADV_LAYOUT_NOTE), g_layouts[size_t(layout_index(g_s.layout))].note.c_str());
     g_loading = false;
+}
+
+// ---------------- 見た目の編集 (別の窓): 候補の窓・読みの帯・モードの表示の色と形 ----------------
+HWND g_te = nullptr, g_te_preview = nullptr, g_te_owner = nullptr;
+ThemeCustom g_te_theme;
+int g_te_set = 0;                // 0 = ライト、1 = ダーク
+bool g_te_loading = false;
+constexpr int TE_CONTENT_W = 760;
+constexpr int TE_CONTENT_H = 500;
+constexpr DWORD TE_STYLE = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX;
+enum {
+    TE_PREVIEW = 900, TE_LIGHT, TE_DARK, TE_PREVIEW_LABEL,
+    TE_COLOR0 = 910,
+    TE_FONT = 930, TE_FONT_LABEL, TE_RADIUS, TE_SPACING, TE_SCALE, TE_OPACITY,
+    TE_RESET = 940, TE_SAVE, TE_CLOSE, TE_EXPORT, TE_IMPORT,
+};
+struct TeColorDef { int label; std::string ThemeSet::* field; };
+const TeColorDef TE_COLORS[] = {
+    {324, &ThemeSet::bg},       {325, &ThemeSet::text},     {326, &ThemeSet::sub},
+    {327, &ThemeSet::chip},     {328, &ThemeSet::strip_bg}, {329, &ThemeSet::sel_bg},
+    {330, &ThemeSet::sel_text}, {331, &ThemeSet::accent},   {332, &ThemeSet::border},
+};
+constexpr int TE_COLOR_N = int(sizeof(TE_COLORS) / sizeof(TE_COLORS[0]));
+
+ThemeSet& te_cur() { return g_te_set == 1 ? g_te_theme.dark : g_te_theme.light; }
+const ThemeSet& te_cur_const() { return g_te_set == 1 ? g_te_theme.dark : g_te_theme.light; }
+
+bool os_apps_dark() {
+    DWORD v = 1, n = sizeof v;
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme",
+                     RRF_RT_REG_DWORD, nullptr, &v, &n) != ERROR_SUCCESS) return false;
+    return v == 0;
+}
+
+LRESULT CALLBACK te_preview_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        RECT rc;
+        GetClientRect(h, &rc);
+        paint_theme_preview(dc, rc, te_cur_const(), g_te_set == 1, int(GetDpiForWindow(h)));
+        EndPaint(h, &ps);
+        return 0;
+    }
+    if (m == WM_ERASEBKGND) return 1;
+    return DefWindowProcW(h, m, w, l);
+}
+
+void te_refresh_controls(HWND h) {
+    if (!h) return;
+    g_te_loading = true;
+    CheckRadioButton(h, TE_LIGHT, TE_DARK, g_te_set == 0 ? TE_LIGHT : TE_DARK);
+    const ThemeSet& ts = te_cur_const();
+    for (int i = 0; i < TE_COLOR_N; i++) {
+        const std::wstring hex = W8(ts.*(TE_COLORS[i].field));
+        SetDlgItemTextW(h, TE_COLOR0 + i, hex.c_str());
+        if (HWND c = GetDlgItem(h, TE_COLOR0 + i)) InvalidateRect(c, nullptr, TRUE);
+    }
+    const std::wstring face = ts.font.empty() ? std::wstring(theme_default_face()) : W8(ts.font);
+    SetDlgItemTextW(h, TE_FONT_LABEL, (face + L"  " + std::to_wstring(ts.font_scale) + L"%").c_str());
+    SetDlgItemInt(h, TE_RADIUS, UINT(ts.radius), FALSE);
+    SetDlgItemInt(h, TE_SPACING, UINT(ts.row_spacing), FALSE);
+    SetDlgItemInt(h, TE_SCALE, UINT(ts.font_scale), FALSE);
+    SetDlgItemInt(h, TE_OPACITY, UINT(ts.opacity), FALSE);
+    g_te_loading = false;
+    if (g_te_preview) InvalidateRect(g_te_preview, nullptr, FALSE);
+}
+
+void te_apply_numeric(HWND h) {
+    if (g_te_loading || !h) return;
+    ThemeSet& ts = te_cur();
+    auto read = [&](int id, int lo, int hi, int& out) {
+        HWND e = GetDlgItem(h, id);
+        if (!e) return;
+        wchar_t buf[32] = L"";
+        GetWindowTextW(e, buf, 32);
+        wchar_t* end = nullptr;
+        const long v = wcstol(buf, &end, 10);
+        if (end == buf) return;   // 空・数字でない途中は前の値のまま
+        out = std::clamp(int(v), lo, hi);
+    };
+    read(TE_RADIUS, 0, 32, ts.radius);
+    read(TE_SPACING, 0, 24, ts.row_spacing);
+    read(TE_SCALE, 50, 200, ts.font_scale);
+    read(TE_OPACITY, 20, 100, ts.opacity);
+    const std::wstring face = ts.font.empty() ? std::wstring(theme_default_face()) : W8(ts.font);
+    SetDlgItemTextW(h, TE_FONT_LABEL, (face + L"  " + std::to_wstring(ts.font_scale) + L"%").c_str());
+    if (g_te_preview) InvalidateRect(g_te_preview, nullptr, FALSE);
+}
+
+void te_choose_color(HWND h, int idx) {
+    if (idx < 0 || idx >= TE_COLOR_N) return;
+    ThemeSet& ts = te_cur();
+    std::string& field = ts.*(TE_COLORS[size_t(idx)].field);
+    int r = 0, g = 0, b = 0;
+    theme_parse_color(field, r, g, b);
+    static COLORREF custom[16] = {};
+    CHOOSECOLORW cc = {sizeof cc};
+    cc.hwndOwner = h;
+    cc.rgbResult = RGB(r, g, b);
+    cc.lpCustColors = custom;
+    cc.Flags = CC_FULLOPEN | CC_RGBINIT | CC_ANYCOLOR;
+    if (!ChooseColorW(&cc)) return;
+    field = theme_color_hex(GetRValue(cc.rgbResult), GetGValue(cc.rgbResult), GetBValue(cc.rgbResult));
+    SetDlgItemTextW(h, TE_COLOR0 + idx, W8(field).c_str());
+    if (HWND c = GetDlgItem(h, TE_COLOR0 + idx)) InvalidateRect(c, nullptr, TRUE);
+    if (g_te_preview) InvalidateRect(g_te_preview, nullptr, FALSE);
+}
+
+void te_choose_font(HWND h) {
+    ThemeSet& ts = te_cur();
+    HDC sdc = GetDC(nullptr);
+    const int sysdpi = sdc ? GetDeviceCaps(sdc, LOGPIXELSY) : 96;
+    if (sdc) ReleaseDC(nullptr, sdc);
+    LOGFONTW lf = {};
+    lf.lfCharSet = DEFAULT_CHARSET;
+    lf.lfWeight = FW_NORMAL;
+    const std::wstring face = ts.font.empty() ? std::wstring(theme_default_face()) : W8(ts.font);
+    wcsncpy_s(lf.lfFaceName, face.c_str(), _TRUNCATE);
+    lf.lfHeight = -std::max(1, MulDiv(MulDiv(16, std::clamp(ts.font_scale, 50, 200), 100), sysdpi, 96));
+    CHOOSEFONTW cf = {sizeof cf};
+    cf.hwndOwner = h;
+    cf.lpLogFont = &lf;
+    cf.Flags = CF_SCREENFONTS | CF_INITTOLOGFONTSTRUCT | CF_NOSTYLESEL | CF_NOSCRIPTSEL | CF_NOVERTFONTS;
+    if (!ChooseFontW(&cf)) return;
+    if (lf.lfFaceName[0]) ts.font = to_utf8(U(std::wstring(lf.lfFaceName)));
+    const int hpx = std::abs(lf.lfHeight);
+    if (hpx > 0 && sysdpi > 0) {
+        const int px96 = MulDiv(hpx, 96, sysdpi);
+        ts.font_scale = std::clamp(int(std::lround(px96 * 100.0 / 16.0)), 50, 200);
+    }
+    te_refresh_controls(h);
+}
+
+void te_layout(HWND h) {
+    if (!h || !IsWindow(h)) return;
+    RECT c = {};
+    GetClientRect(h, &c);
+    const int cw = c.right - c.left, ch = c.bottom - c.top;
+    const UINT dpi = GetDpiForWindow(h);
+    auto D = [&](int v) { return MulDiv(v, int(dpi), 96); };
+    auto place = [&](int id, int x, int y, int w, int hh) {
+        if (HWND ctl = GetDlgItem(h, id)) SetWindowPos(ctl, nullptr, x, y, w, hh, SWP_NOZORDER | SWP_NOACTIVATE);
+    };
+    const int by = ch - D(38);
+    place(TE_RESET, D(16), by, D(120), D(25));
+    place(TE_EXPORT, D(146), by, D(90), D(25));
+    place(TE_IMPORT, D(246), by, D(90), D(25));
+    place(TE_CLOSE, cw - D(106), by, D(90), D(25));
+    place(TE_SAVE, cw - D(206), by, D(90), D(25));
+    if (g_te_preview) {
+        const int pw = std::max(D(160), cw - D(372));
+        const int ph = std::max(D(120), ch - D(112));
+        SetWindowPos(g_te_preview, nullptr, D(360), D(56), pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+void te_build_controls(HWND h) {
+    HWND keep = g_wnd;
+    g_wnd = h;
+    g_te_loading = true;
+    const int top = 14;
+    make(L"BUTTON", T(98), BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 16, top, 76, 22, TE_LIGHT);
+    make(L"BUTTON", T(99), BS_AUTORADIOBUTTON | WS_TABSTOP, 98, top, 76, 22, TE_DARK);
+    make(L"STATIC", T(344), 0, 360, top + 2, 100, 20, TE_PREVIEW_LABEL);
+    for (int i = 0; i < TE_COLOR_N; i++) {
+        const int ry = 46 + i * 27;
+        make(L"STATIC", T(TE_COLORS[i].label), 0, 16, ry + 2, 140, 20, 0);
+        make(L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, 160, ry, 170, 24, TE_COLOR0 + i);
+    }
+    const int fy = 300;
+    make(L"STATIC", T(337), 0, 16, fy + 2, 70, 20, 0);
+    make(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS | SS_CENTERIMAGE, 90, fy + 1, 240, 22, TE_FONT_LABEL);
+    make(L"BUTTON", T(338), BS_PUSHBUTTON | WS_TABSTOP, 16, fy + 24, 150, 25, TE_FONT);
+    auto num = [&](int label_id, int x, int yy, int edit_id) {
+        make(L"STATIC", T(label_id), 0, x, yy + 2, 96, 20, 0);
+        make(L"EDIT", L"0", ES_NUMBER | ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, x + 100, yy, 50, 23, edit_id);
+    };
+    num(333, 16, fy + 58, TE_RADIUS);
+    num(334, 186, fy + 58, TE_SPACING);
+    num(335, 16, fy + 88, TE_SCALE);
+    num(336, 186, fy + 88, TE_OPACITY);
+    static bool reg = false;
+    if (!reg) {
+        WNDCLASSEXW wc = {sizeof wc};
+        wc.lpfnWndProc = te_preview_proc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+        wc.lpszClassName = L"ShuntiImeThemePreview";
+        RegisterClassExW(&wc);
+        reg = true;
+    }
+    g_te_preview = CreateWindowExW(WS_EX_CLIENTEDGE, L"ShuntiImeThemePreview", L"", WS_CHILD | WS_VISIBLE, S(360), S(56), S(388), S(388), h,
+                                   reinterpret_cast<HMENU>(INT_PTR(TE_PREVIEW)), GetModuleHandleW(nullptr), nullptr);
+    make(L"BUTTON", T(339), BS_PUSHBUTTON | WS_TABSTOP, 16, 462, 120, 25, TE_RESET);
+    make(L"BUTTON", T(341), BS_PUSHBUTTON | WS_TABSTOP, 146, 462, 90, 25, TE_EXPORT);
+    make(L"BUTTON", T(342), BS_PUSHBUTTON | WS_TABSTOP, 246, 462, 90, 25, TE_IMPORT);
+    make(L"BUTTON", T(340), BS_DEFPUSHBUTTON | WS_TABSTOP, 554, 462, 90, 25, TE_SAVE);
+    make(L"BUTTON", T(71), BS_PUSHBUTTON | WS_TABSTOP, 654, 462, 90, 25, TE_CLOSE);
+    g_wnd = keep;
+    g_te_loading = false;
+    te_refresh_controls(h);
+    te_layout(h);
+}
+
+void te_rebuild_for_dpi(HWND h, UINT dpi) {
+    g_te_loading = true;
+    destroy_children(h);
+    g_te_preview = nullptr;
+    g_te_loading = false;
+    use_dpi(dpi);
+    te_build_controls(h);
+}
+
+void te_save(HWND h) {
+    te_apply_numeric(h);
+    te_refresh_controls(h);
+    g_s.theme_custom = g_te_theme;
+    g_s.theme = "custom";
+    if (!save_settings(g_dir / L"settings.json", g_s)) {
+        MessageBoxW(h, T(12), L"shunti IME", MB_ICONWARNING);
+        return;
+    }
+    if (g_adv && IsWindow(g_adv)) SendDlgItemMessageW(g_adv, ADV_THEME, CB_SETCURSEL, 3, 0);
+}
+
+void te_export(HWND h) {
+    te_apply_numeric(h);
+    wchar_t path[MAX_PATH] = L"shunti_theme.json";
+    std::wstring flt = std::wstring(T(345)) + L"\0*.json\0";
+    OPENFILENAMEW of = {};
+    of.lStructSize = sizeof(of);
+    of.hwndOwner = h;
+    of.lpstrFilter = flt.c_str();
+    of.lpstrFile = path;
+    of.nMaxFile = MAX_PATH;
+    of.lpstrDefExt = L"json";
+    of.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetSaveFileNameW(&of)) return;
+    const std::string j = theme_custom_json(g_te_theme);
+    std::ofstream o(path, std::ios::binary);
+    o.write(j.data(), std::streamsize(j.size()));
+    o.close();
+    if (!o) {
+        MessageBoxW(h, T(36), T(323), MB_ICONWARNING);
+        return;
+    }
+    MessageBoxW(h, T(346), T(323), MB_ICONINFORMATION);
+}
+
+void te_import(HWND h) {
+    wchar_t path[MAX_PATH] = L"";
+    std::wstring flt = std::wstring(T(345)) + L"\0*.json\0";
+    OPENFILENAMEW of = {};
+    of.lStructSize = sizeof(of);
+    of.hwndOwner = h;
+    of.lpstrFilter = flt.c_str();
+    of.lpstrFile = path;
+    of.nMaxFile = MAX_PATH;
+    of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&of)) return;
+    std::ifstream f(path, std::ios::binary);
+    if (!f.is_open()) {
+        MessageBoxW(h, T(14), T(323), MB_ICONWARNING);
+        return;
+    }
+    const std::string b((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    ThemeCustom t;
+    if (!parse_theme_custom(b, t)) {
+        MessageBoxW(h, T(347), T(323), MB_ICONWARNING);
+        return;
+    }
+    g_te_theme = t;
+    te_refresh_controls(h);
+    MessageBoxW(h, T(348), T(323), MB_ICONINFORMATION);
+}
+
+LRESULT CALLBACK te_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_GETMINMAXINFO) {
+        UINT dpi = h ? GetDpiForWindow(h) : 0;
+        if (!dpi) dpi = g_dpi ? g_dpi : 96;
+        RECT r = {0, 0, scaled(TE_CONTENT_W, dpi), scaled(TE_CONTENT_H, dpi)};
+        AdjustWindowRectExForDpi(&r, TE_STYLE, FALSE, 0, dpi);
+        MINMAXINFO* mmi = reinterpret_cast<MINMAXINFO*>(l);
+        mmi->ptMinTrackSize.x = r.right - r.left;
+        mmi->ptMinTrackSize.y = r.bottom - r.top;
+        return 0;
+    }
+    if (m == WM_SIZE) {
+        if (g_te == h) te_layout(h);
+        return 0;
+    }
+    if (m == WM_DPICHANGED) {
+        if (g_te != h) return DefWindowProcW(h, m, w, l);
+        const UINT dpi = HIWORD(w);
+        const RECT* sug = reinterpret_cast<const RECT*>(l);
+        SetWindowPos(h, nullptr, sug->left, sug->top, sug->right - sug->left, sug->bottom - sug->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        if (dpi != g_dpi) te_rebuild_for_dpi(h, dpi);
+        else te_layout(h);
+        return 0;
+    }
+    if (m == WM_DRAWITEM) {
+        auto* di = reinterpret_cast<DRAWITEMSTRUCT*>(l);
+        if (di && di->CtlID >= TE_COLOR0 && di->CtlID < TE_COLOR0 + TE_COLOR_N) {
+            const int idx = int(di->CtlID - TE_COLOR0);
+            const std::string& hex = te_cur_const().*(TE_COLORS[size_t(idx)].field);
+            int r = 0, g = 0, b = 0;
+            // 値は settings と同じ #RRGGBB にそろえてある
+            theme_parse_color(hex, r, g, b);
+            RECT rc = di->rcItem;
+            HBRUSH br = CreateSolidBrush(RGB(r, g, b));
+            FillRect(di->hDC, &rc, br);
+            DeleteObject(br);
+            SetBkMode(di->hDC, TRANSPARENT);
+            const int lum = (r * 299 + g * 587 + b * 114) / 1000;
+            SetTextColor(di->hDC, lum > 150 ? RGB(0x1C, 0x1C, 0x1E) : RGB(0xFF, 0xFF, 0xFF));
+            HGDIOBJ oldf = SelectObject(di->hDC, g_font);
+            const std::wstring sw = W8(hex);
+            RECT tr = rc;
+            DrawTextW(di->hDC, sw.c_str(), -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+            SelectObject(di->hDC, oldf);
+            HPEN pen = CreatePen(PS_SOLID, 1, (di->itemState & ODS_FOCUS) ? RGB(0, 120, 215) : RGB(0x80, 0x80, 0x80));
+            HGDIOBJ op = SelectObject(di->hDC, pen);
+            HGDIOBJ ob = SelectObject(di->hDC, GetStockObject(NULL_BRUSH));
+            Rectangle(di->hDC, rc.left, rc.top, rc.right, rc.bottom);
+            SelectObject(di->hDC, ob);
+            SelectObject(di->hDC, op);
+            DeleteObject(pen);
+            if (di->itemState & ODS_FOCUS) {
+                RECT fr = rc;
+                InflateRect(&fr, -2, -2);
+                DrawFocusRect(di->hDC, &fr);
+            }
+            return TRUE;
+        }
+    }
+    if (m == WM_COMMAND) {
+        const int id = LOWORD(w), code = HIWORD(w);
+        if (id >= TE_COLOR0 && id < TE_COLOR0 + TE_COLOR_N && code == BN_CLICKED) te_choose_color(h, id - TE_COLOR0);
+        else if ((id == TE_LIGHT || id == TE_DARK) && code == BN_CLICKED) {
+            g_te_set = id == TE_DARK ? 1 : 0;
+            te_refresh_controls(h);
+        }
+        else if (id == TE_FONT && code == BN_CLICKED) te_choose_font(h);
+        else if ((id == TE_RADIUS || id == TE_SPACING || id == TE_SCALE || id == TE_OPACITY) && code == EN_CHANGE) te_apply_numeric(h);
+        else if (id == TE_RESET && code == BN_CLICKED) {
+            if (g_te_set == 1) g_te_theme.dark = theme_default_dark();
+            else g_te_theme.light = theme_default_light();
+            te_refresh_controls(h);
+        }
+        else if (id == TE_SAVE && code == BN_CLICKED) te_save(h);
+        else if ((id == TE_CLOSE && code == BN_CLICKED) || id == IDCANCEL) DestroyWindow(h);
+        else if (id == TE_EXPORT && code == BN_CLICKED) te_export(h);
+        else if (id == TE_IMPORT && code == BN_CLICKED) te_import(h);
+        return 0;
+    }
+    if (m == WM_CLOSE) { DestroyWindow(h); return 0; }
+    if (m == WM_DESTROY) {
+        if (g_te == h) {
+            g_te = nullptr;
+            g_te_preview = nullptr;
+            if (g_te_owner && IsWindow(g_te_owner)) {
+                EnableWindow(g_te_owner, TRUE);
+                SetForegroundWindow(g_te_owner);
+            }
+            g_te_owner = nullptr;
+        }
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+void open_theme_editor() {
+    if (g_te) { SetForegroundWindow(g_te); return; }
+    static bool reg = false;
+    if (!reg) {
+        WNDCLASSEXW wc = {sizeof wc};
+        wc.lpfnWndProc = te_proc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+        wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
+        wc.lpszClassName = L"ShuntiImeTheme";
+        RegisterClassExW(&wc);
+        reg = true;
+    }
+    g_te_theme = g_s.theme_custom;
+    g_te_set = (g_s.theme == "dark" || ((g_s.theme == "auto" || g_s.theme == "custom") && os_apps_dark())) ? 1 : 0;
+    RECT r = {0, 0, S(TE_CONTENT_W), S(TE_CONTENT_H)};
+    AdjustWindowRectExForDpi(&r, TE_STYLE, FALSE, 0, g_dpi);
+    g_te_owner = g_adv ? g_adv : g_wnd;
+    g_te = CreateWindowExW(WS_EX_CONTROLPARENT, L"ShuntiImeTheme", T(323), TE_STYLE, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top,
+                           g_te_owner, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!g_te) return;
+    if (GetDpiForWindow(g_te) != g_dpi) use_dpi(GetDpiForWindow(g_te));
+    te_build_controls(g_te);
+    EnableWindow(g_te_owner, FALSE);
+    ShowWindow(g_te, SW_SHOW);
+    SetForegroundWindow(g_te);
 }
 
 void open_advanced() {
@@ -2143,6 +2546,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0)) {
+        if (g_te && IsDialogMessageW(g_te, &msg)) continue;   // 見た目の編集の窓の Tab・Enter
         if (g_dm && IsDialogMessageW(g_dm, &msg)) continue;   // 辞書の管理の窓の Tab・Enter
         if (!IsDialogMessageW(g_wnd, &msg)) {
             TranslateMessage(&msg);

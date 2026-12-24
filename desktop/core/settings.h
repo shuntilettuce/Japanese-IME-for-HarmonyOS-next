@@ -62,8 +62,62 @@ inline bool shortcut_active(const std::string& func, bool open, bool composing) 
     return true;
 }
 
+// 候補の窓・読みの帯・モードの表示の色と形 (1 組 = ライトまたはダーク)。
+// 既定は HarmonyOS 版の Theme.ets と同じ値 (panel・preview・candidate・card・accent・text・divider)
+struct ThemeSet {
+    std::string bg = "#E3E4E6";          // 窓の地 (panelBg)
+    std::string chip = "#EDEEF0";        // 選んでいない候補の札 (candidateBg)
+    std::string strip_bg = "#DADBDD";    // 読みの帯 (previewBg)
+    std::string card = "#F4F2F0";        // カード・副ボタンの地 (cardBg)
+    std::string accent = "#2F6FED";      // アクセント (accent)
+    std::string accent_soft = "#DCE7FD"; // アクセントの薄い色 (accentSoft)
+    std::string accent_strong = "#1E54C7"; // アクセントの濃い色 (accentStrong)
+    std::string text = "#1C1C1E";        // 本文 (textPrimary)
+    std::string sub = "#7A7F87";         // 補助の字 (textSecondary)
+    std::string sel_bg = "#2F6FED";      // 選んだ候補の地 (既定は accent)
+    std::string sel_text = "#FFFFFF";    // 選んだ候補の字 (onAccent)
+    std::string border = "#D7D8DB";      // 枠・区切り (divider)
+    std::string font;                    // フォントの名前 (空 = 既定の BIZ UDPGothic / Yu Gothic UI)
+    int radius = 14;                     // 窓の角の丸み (96 dpi の px。候補の札はこの 8/14)
+    int font_scale = 100;                // 字の大きさ (%)
+    int opacity = 100;                   // 窓の不透明さ (%)
+    int row_spacing = 8;                 // 候補の行の間 (96 dpi の px。元の 8 が 0 の基準)
+};
+inline ThemeSet theme_default_light() { return ThemeSet(); }
+inline ThemeSet theme_default_dark() {
+    ThemeSet t;
+    t.bg = "#232323";
+    t.chip = "#3A3A3C";
+    t.strip_bg = "#1C1C1C";
+    t.card = "#2A2A2A";
+    t.accent = "#4C8DFF";
+    t.accent_soft = "#274070";
+    t.accent_strong = "#5B9BFF";
+    t.text = "#F2F2F7";
+    t.sub = "#9A9AA0";
+    t.sel_bg = "#4C8DFF";
+    t.sel_text = "#FFFFFF";
+    t.border = "#414141";
+    return t;
+}
+struct ThemeCustom {
+    ThemeSet light = theme_default_light();
+    ThemeSet dark = theme_default_dark();
+};
+bool theme_parse_color(const std::string& s, int& r, int& g, int& b);
+std::string theme_color_hex(int r, int g, int b);
+// theme の値 (auto・light・dark・custom) から明暗を決める。custom は Windows の設定に合わせる
+bool theme_is_dark(const std::string& theme, bool system_dark);
+const ThemeSet& default_theme_set(bool dark);
+// 実際に使う組。custom のときだけ theme_custom の組を使う
+const ThemeSet& active_theme_set(const std::string& theme, const ThemeCustom& custom, bool system_dark);
+// テーマのファイル (書き出し・読み込み): {"theme_custom":{"light":{...},"dark":{...}}}
+std::string theme_custom_json(const ThemeCustom& c);
+bool parse_theme_custom(const std::string& text, ThemeCustom& out);
+
 struct Settings {
-    std::string theme = "auto";      // 候補の窓の色: auto (Windows に合わせる)・light・dark
+    std::string theme = "auto";      // 候補の窓の色: auto (Windows に合わせる)・light・dark・custom (theme_custom)
+    ThemeCustom theme_custom;        // 自分で作った見た目 (既定は HarmonyOS 版と同じ)
     bool space_fullwidth = true;     // 何も打っていないときの空白を全角に (Shift で逆)
     int punct = 0;                   // 句読点: 0 = 、。 1 = ，． 2 = 、． 3 = ，。
     bool digits_fullwidth = false;   // 数字を全角で入れる

@@ -704,7 +704,9 @@ void TextService::apply_settings() {
         if (rebuild) composer_->set_romaji(ext, ext && layout_.romaji_base_empty(), pairs);
     }
     cand_.theme = s.theme;
+    cand_.custom_theme = s.theme_custom;
     strip_.theme = s.theme;
+    strip_.custom_theme = s.theme_custom;
 }
 
 bool TextService::to_key_event(WPARAM vk, LPARAM lp, KeyEvent& ev) {
