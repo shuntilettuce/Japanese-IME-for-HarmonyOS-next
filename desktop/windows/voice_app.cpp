@@ -4,9 +4,11 @@
 // で今の入力欄に送る。部品 (辞書・変換モデル・voice_trie.bin・voice_e1.bin) は窓を開いたときに読み、閉じると返す (IME 本体は重くならない)
 // デバッグ版 (build.bat debug、SHUNTI_INPUT_LOG) だけ: 直前の 1 回 (声と結果) を次に話すまで持っておき、「今回の記録を残す」で
 // 作者が正しい文とフィードバックを書いて %APPDATA%/shunti IME/voice_log/ に残す (声の wav + voice_log.jsonl の 1 行)。配布版には入らない
+#ifdef SHUNTI_INPUT_LOG   // external_recognize (12/09)。配布版は通信の部品を持たない
 #include <winsock2.h>
 #include <ws2tcpip.h>
-#pragma comment(lib, "ws2_32.lib")   // external_recognize (12/09)
+#pragma comment(lib, "ws2_32.lib")
+#endif
 #include <windows.h>
 #include <windowsx.h>
 #include <mmsystem.h>
@@ -392,7 +394,8 @@ void stop_capture() {
     waveInReset(g_wi);   // 残りの器が MM_WIM_DATA で返ってくる。全部返ったら閉じて認識する (on_data)
 }
 
-// 12/09: 手元で別の聞き取りを試す窓口 (開発用。設定の画面には出さない)。%LOCALAPPDATA%\shunti IME\voice_external.txt に
+#ifdef SHUNTI_INPUT_LOG
+// 12/09: 手元で別の聞き取りを試す窓口 (デバッグ版だけ。設定の画面には出さない)。%LOCALAPPDATA%\shunti IME\voice_external.txt に
 // 「127.0.0.1 ポート」があれば、録音をそこへ送り (int32 のサンプル数 + float32 の PCM)、返った文 (int32 のバイト数 + UTF-8) を候補の先頭に出す
 std::u16string external_recognize(const std::vector<float>& pcm, double* ms) {
     PWSTR p = nullptr;
@@ -404,6 +407,7 @@ std::u16string external_recognize(const std::vector<float>& pcm, double* ms) {
     char host[64] = {};
     int port = 0;
     if (sscanf_s(cfg.c_str(), "%63s %d", host, unsigned(sizeof host), &port) != 2 || port <= 0) return {};
+    if (strcmp(host, "127.0.0.1") != 0) return {};   // 声をこの PC の外へ送らない
     const auto t0 = std::chrono::steady_clock::now();
     static bool wsa = [] { WSADATA w; return WSAStartup(MAKEWORD(2, 2), &w) == 0; }();
     if (!wsa) return {};
@@ -432,6 +436,7 @@ std::u16string external_recognize(const std::vector<float>& pcm, double* ms) {
     if (ms) *ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return out;
 }
+#endif
 
 void recognize_async() {
     std::vector<float> pcm = std::move(g_pcm);
@@ -448,6 +453,7 @@ void recognize_async() {
         } else {
             d = new Done{g_use_ph ? g_ph.recognize(pcm.data(), int(pcm.size())) : g_rec.recognize(pcm.data(), int(pcm.size())), {}, {}};
         }
+#ifdef SHUNTI_INPUT_LOG
         double ems = 0;
         const std::u16string ext = external_recognize(pcm, &ems);
         if (!ext.empty()) {   // 手元で試す別の聞き取り: 候補の先頭に (文節ツリーはこちらの変換の区切りなので出さない)
@@ -457,6 +463,7 @@ void recognize_async() {
             d->tree = voice::Tree();
             d->r.conv_ms += ems;
         }
+#endif
         if (VOICE_LOG) d->pcm = std::move(pcm);
         PostMessageW(wnd, WM_RESULT, 0, LPARAM(d));
     }).detach();

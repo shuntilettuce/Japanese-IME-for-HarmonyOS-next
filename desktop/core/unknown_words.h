@@ -123,6 +123,10 @@ public:
     void end_run(const KnownFn& known);
     // 読みから表記を消す。空になった読みも消す。
     bool forget(const u16& reading, const u16& surface);
+    // 期間を選んで消すときの控え (recent_add の "U"): 足した回数と、足す前の確度の印
+    struct Undo { u16 reading, surface; int add = 0; bool inferred = false; int level = 0; };
+    // 控えの順 (新しい順に渡す) に、足した分を引く。無くなった表記は消す。途中で消した語は戻さない
+    void unrecord(const std::vector<Undo>& us);
 
 private:
     struct Surface {
@@ -148,6 +152,7 @@ private:
     void bump(const u16& reading, const u16& surface, int add, bool inferred = false, Confidence level = Confidence::None);
     // LOW の推し量りは学習せず、準候補としてだけ覚えかける (回数は 1 のまま増やさない)。
     void offer_quasi(const u16& reading, const u16& surface, Confidence level);
+    void note_recent(const u16& reading, const u16& surface, int add, bool inferred, Confidence level);
     void evict_weakest();
     void settle_tail(const KnownFn& known);
     void flush(const KnownFn& known);
