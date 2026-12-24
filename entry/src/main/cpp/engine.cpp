@@ -426,8 +426,13 @@ std::vector<Piece> PIECES;
 std::vector<Sok> SOKUON;
 const char32_t* KANJI = U"〇一二三四五六七八九";
 
+void build_numbers();
+// 全体で共有する表は、同時に開かれても 1 回だけ作る (2 つのスレッドが重なると壊れる)
 void init_numbers() {
-    if (!PIECES.empty()) return;
+    static std::once_flag once;
+    std::call_once(once, build_numbers);
+}
+void build_numbers() {
     std::vector<Piece> p = {
         {U"いち", 'd', 1}, {U"に", 'd', 2}, {U"さん", 'd', 3}, {U"よん", 'd', 4}, {U"し", 'd', 4}, {U"ご", 'd', 5},
         {U"ろく", 'd', 6}, {U"なな", 'd', 7}, {U"しち", 'd', 7}, {U"はち", 'd', 8}, {U"きゅう", 'd', 9}, {U"く", 'd', 9},
@@ -795,8 +800,12 @@ std::unordered_map<char32_t, std::string> K2R;          // かな 1 字 -> ロ�
 std::unordered_map<ustr, std::string> K2R2;             // かな 2 字 (きゃ) -> ローマ字
 const char* ROWS[3] = {"qwertyuiop", "asdfghjkl", "zxcvbnm"};
 
+void build();
 void init() {
-    if (!R2K.empty()) return;
+    static std::once_flag once;
+    std::call_once(once, build);
+}
+void build() {
     const char* V = "aiueo";
     const std::pair<const char32_t*, const char*> rows[] = {
         {U"あいうえお", ""}, {U"かきくけこ", "k"}, {U"さしすせそ", "s"}, {U"たちつてと", "t"}, {U"なにぬねの", "n"},
