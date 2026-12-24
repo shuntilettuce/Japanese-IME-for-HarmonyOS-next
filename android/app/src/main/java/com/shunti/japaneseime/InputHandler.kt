@@ -1672,8 +1672,8 @@ class InputHandler(
             val sg = ArrayList(ai.suggestions.filter { it.first != 8 && it.first != 9 })
             val dates = DateTimePredictor.predict(target, Calendar.getInstance())
             val moveDates = sg.any { it.first == 2 }
-            // 単位の記号 (℃・%・° …) は文の中で使うので提案に回さない (HarmonyOS 版のエンジンと同じ、2026-10-14)
-            val symbolic = { c: String -> c.any { it !in UNIT_MARKS } && c.none { it.isLetterOrDigit() } || (tables.EMOJI_MAP[target]?.contains(c) == true) || (tables.KAOMOJI_MAP[target]?.contains(c) == true) }
+            // 単位の記号 (℃・%・° …) と丸数字 (①) は文の中で使うので提案に回さない (HarmonyOS 版のエンジンと同じ、2026-10-14)
+            val symbolic = { c: String -> c.any { it !in UNIT_MARKS && !isCircledNumber(it) } && c.none { it.isLetterOrDigit() } || (tables.EMOJI_MAP[target]?.contains(c) == true) || (tables.KAOMOJI_MAP[target]?.contains(c) == true) }
             val moved = cands.filter { c -> c != target && (sg.any { it.second == c } || (moveDates && c in dates) || (symbolic(c) && target.any { it in 'ぁ'..'ゖ' })) }
             for (c in moved) if (sg.none { it.second == c }) sg.add(7 to c)
             val rest = cands.filter { it !in moved }
@@ -1879,6 +1879,9 @@ private fun isKanjiCpForOrder(x: Int): Boolean = (x in 0x4E00..0x9FFF) || (x in 
 private fun hiraCpForOrder(x: Int): Int = if (x in 0x30A1..0x30FA) x - 0x60 else x
 
 private fun isExtraSuggestionKindForOrder(kind: Int): Boolean = kind == 4 || kind == 6 || kind == 7
+
+/** 白丸の数字 ⓪〜㊿ (エンジンの circled_number が普通の候補に入れるもの) */
+private fun isCircledNumber(c: Char): Boolean = c == '⓪' || c in '①'..'⑳' || c in '㉑'..'㉟' || c in '㊱'..'㊿'
 
 private fun isExtraSurfaceForOrder(s: String): Boolean {
     if (s.isEmpty()) return false

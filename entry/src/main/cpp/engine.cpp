@@ -603,6 +603,18 @@ bool small_number_reading(const ustr& r) {
     return parse(r, v, sk) && v >= 0 && v <= 10;
 }
 
+// 0〜50 の数の読み (まるいち・まるにじゅう・いち) に当たる白丸の数字 (①) を at 番目に。読み全体が数のときだけ。無ければ空
+ustr circled_number(const ustr& r, size_t& at) {
+    const bool maru = r.size() > 2 && r.compare(0, 2, U"まる") == 0;
+    const ustr num = maru ? r.substr(2) : r;
+    int64_t v;
+    if (!parse_num(num, v) || v < 0 || v > 50) return {};
+    // まるの無い数 (いち = 位置) は普通の語が先。1 字の に・ご・し・く は助詞などなので、いちばん後ろ
+    at = maru ? 2 : num.size() == 1 ? size_t(-1) : 5;
+    if (v == 0) return U"⓪";
+    return ustr(1, char32_t(v <= 20 ? 0x2460 + v - 1 : v <= 35 ? 0x3251 + v - 21 : 0x32B1 + v - 36));
+}
+
 // 小さい数の読みの数字だけのエッジの上乗せ。辞書の最大コスト (32,300) より大きくして、
 // 同じ区間の普通の語に必ず負けるようにする (いち -> 1 が 位置 を押しのけるのを止める。2026-12-24)
 constexpr int32_t SMALL_NUMBER_DIGIT_PENALTY = 100000;
@@ -4877,6 +4889,15 @@ KKC_API int kkc_convert(kkc_engine* e, const uint16_t* ctx, int nctx, const uint
         if (int(res.size()) > maxout) res.resize(size_t(maxout));
     }
     order_extras_after_variants(e, r, res);
+    // 丸数字は文の中で使うので、絵文字・記号の提案に回さず普通の候補に (記号の提案は表記ゆれの後ろに回り、20 番目あたりになっていた。2026-12-24)
+    size_t circled_at = 0;
+    const ustr circled = circled_number(r, circled_at);
+    if (!circled.empty() && maxout > 2 && res.size() >= 2) {
+        res.erase(std::remove(res.begin(), res.end(), circled), res.end());
+        e->suggest.erase(std::remove_if(e->suggest.begin(), e->suggest.end(), [&](const auto& x) { return x.second == circled; }), e->suggest.end());
+        if (int(res.size()) >= maxout) res.resize(size_t(maxout) - 1);
+        res.insert(res.begin() + long(std::min(circled_at, res.size())), circled);
+    }
     std::vector<uint16_t> buf;
     for (auto& s : res) { to16(s, buf); buf.push_back(0); }
     if (int(buf.size()) > cap) return -1;
