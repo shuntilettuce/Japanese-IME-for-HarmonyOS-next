@@ -429,8 +429,8 @@ const char32_t* KANJI = U"〇一二三四五六七八九";
 void build_numbers();
 // 全体で共有する表は、同時に開かれても 1 回だけ作る (2 つのスレッドが重なると壊れる)
 void init_numbers() {
-    static std::once_flag once;
-    std::call_once(once, build_numbers);
+    static const bool done = (build_numbers(), true);   // 関数内の static の初期化は C++11 から 1 回だけ (call_once は glibc 2.34 の pthread_once を呼ぶので使わない)
+    (void)done;
 }
 void build_numbers() {
     std::vector<Piece> p = {
@@ -802,8 +802,8 @@ const char* ROWS[3] = {"qwertyuiop", "asdfghjkl", "zxcvbnm"};
 
 void build();
 void init() {
-    static std::once_flag once;
-    std::call_once(once, build);
+    static const bool done = (build(), true);
+    (void)done;
 }
 void build() {
     const char* V = "aiueo";
