@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.shunti.japaneseime",
     "vendor": "shunti",
-    "versionCode": 1090100,
-    "versionName": "1.9.1",
+    "versionCode": 1090200,
+    "versionName": "1.9.2",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }
