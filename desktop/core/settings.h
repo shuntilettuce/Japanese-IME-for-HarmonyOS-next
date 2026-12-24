@@ -84,12 +84,14 @@ struct Settings {
     bool rephrase = true;            // 言い換え: 変換中の文節の候補に類義語を足す (2026-11-28)
     bool proofread = true;           // 校正: 二重敬語・慣用句の誤り・重言を直した文を候補に足す (2026-11-28)
     bool cand_tree = true;           // ツリー状の候補バー (文節の札・強さの色・別の区切り)。12/10 から既定はオン
+    bool learn_unknown_words = true; // 未知語を覚える (組み立てた未知語・推し量った読み・新語追加・準候補)
+    bool infer_readings = true;      // 読みを推し量って覚える (消した読み・消した文の続きから推し量る)
     bool ctrl_space = false;         // Ctrl+Space でも日本語入力のオン・オフ (shortcuts に移した。古い設定の読み替え用)
     std::string model = "standard";  // 変換モデル: light (XS3・メモリの少ない PC 向け)・standard (S7)
     std::string dict = "standard";   // 辞書: standard・clean (Mozc + CC0 の語、2026-11-19。モデルとは別に選ぶ。pure のモデルはいつも clean)
     // ---- 詳細設定 (2026-10-15。MS-IME・Beki IME などにある設定) ----
     std::string half_symbols;        // 半角で入れる記号 (! ? ( ) @ など。ここに無い記号は全角。, . / - [ ] は 、。・ー「」 の代わりに半角)
-    int numpad = 0;                  // テンキー: 0 = いつも半角、1 = 数字の設定に合わせる、2 = いつも全角
+    int numpad = 0;                  // テンキー: 0 = いつも半角、1 = 数字の設定に合わせる、2 = いつも全角、3 = 直接入力
     int page_size = 9;               // 候補の窓の 1 ページの数 (5〜9)
     bool muhenkan_off = true;        // 無変換キーで日本語入力をオフ (打っていないとき。shortcuts に移した。読み替え用)
     bool reconvert = true;           // 選んだ文字を変換キーで変換し直す (再変換。shortcuts に移した。読み替え用)

@@ -81,6 +81,8 @@ public:
     // 候補の窓をマウスで選んだ
     void on_candidate_clicked(int index);
     void on_suggestion_clicked(int index);
+    // 新語追加の確認 (0 = キャンセル, 1 = 追加, 2 = 編集)
+    void notice_action(int kind);
 
 private:
     enum class Action { None, Compose, Open, Close, Toggle, Private, Reconvert, RomajiReconvert, Undo, Layout, OpenSettings, ClearAll,
@@ -109,6 +111,7 @@ private:
     int pos_tries_ = 0;
     Microsoft::WRL::ComPtr<ITfContext> pos_ctx_;
     void pos_retry(ITfContext* ctx);
+    void pos_stop();
     static void CALLBACK pos_timer_proc(HWND, UINT, UINT_PTR, DWORD);
     void apply_settings();
     void begin_input(TfEditCookie ec, ITfContext* ctx);
@@ -149,6 +152,13 @@ private:
     std::unique_ptr<shunti::win::ComposerApi> composer_;   // 常駐のプロセスの組み立て (つながらなければこのプロセスの中)
     bool ensure_composer();
     void place_fallback(bool ok, RECT& rc, HWND hwnd);   // 候補の窓の位置が取れないとき
+    // 入力中 (TS_E_NOLAYOUT) はアプリが位置を返さないので、入力前・確定後に取った選択範囲 (キャレット) の四角を窓ごとに覚える
+    void cache_caret(ITfContext* ctx);
+    void remember_caret(TfEditCookie ec, ITfContext* ctx, ITfContextView* view, const RECT& rc);
+    RECT caret_rc_ = {};
+    HWND caret_root_ = nullptr;
+    size_t caret_text_len_ = 0;   // 覚えたときのキャレットの左の文の長さ
+    ULONGLONG caret_at_ = 0;      // 覚えた時刻 (GetTickCount64)
     RECT last_rc_ = {};
     HWND last_rc_root_ = nullptr;   // 最初にキーを打ったときに Composer と Core を作る
     u16 left_ctx_;
@@ -156,6 +166,7 @@ private:
     CandWindow cand_;
     KeyStrip strip_;   // 打った綴りの帯
     Microsoft::WRL::ComPtr<ITfContext> post_ctx_;   // 文の流れの続きを出した入力欄 (クリックで入れるとき)
+    Microsoft::WRL::ComPtr<ITfContext> notice_ctx_;   // 新語追加の確認を出した入力欄 (クリックで覚えるとき)
     LangBarButton* langbar_ = nullptr;
 };
 

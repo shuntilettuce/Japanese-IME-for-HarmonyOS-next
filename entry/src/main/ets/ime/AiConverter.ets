@@ -11,6 +11,7 @@ import { DEBUG_INPUT_LOG } from './InputLog';
 import type { UserPosEntry } from './ConjugationEngine';
 import { KanaKanjiConverter } from './KanaKanjiConverter';
 import { Pos, PosWord } from './Pos';
+import { SuppressedCandidates } from './SuppressedCandidates';
 
 // 長い入力で固定した前の方の 1 か所 (読みと、選び直せる候補。cands[0] が今の表記)
 interface FrozenChunk {
@@ -18,7 +19,15 @@ interface FrozenChunk {
   cands: string[];
 }
 
+export interface KeysSpan {
+  keys: string;
+  span: number[];
+}
+
 export class AiConverter {
+  // 読み kana に合う打ったキーの並び (InputHandler.keysFor)。読みに英字が残るときだけ返る。
+  // エンジンが英字の語や打ち間違いの直しを作るのに使う (PC・Android と同じ)
+  static keysFor: (kana: string) => KeysSpan | null = (_k: string) => null;
   private static ready: boolean = false;
   private static loading: boolean = false;
   private static failed: boolean = false;
@@ -146,19 +155,29 @@ export class AiConverter {
     return kkc.complete(prefix, 6, max);
   }
 
-  // その場で変換する (呼んだスレッドで。裏で変換中なら終わるまで待つ)。文節を選ぶとき・語を作れるかを確かめるときに
-  static convertNow(context: string, kana: string, max: number): KkcResult {
+  // その場で変換する (呼んだスレッドで。裏で変換中なら終わるまで待つ)。文節を選ぶとき・語を作れるかを確かめるときに。
+  // keys = true なら打ったキーの並びを渡す (読み全体のときだけ合う。Android 版と同じ)
+  static convertNow(context: string, kana: string, max: number, keys: boolean = false): KkcResult {
     if (!AiConverter.ready || kana.length === 0) {
       return { cands: [], ends: [], lens: [], waitMs: 0, runMs: 0, deliverMs: 0 } as KkcResult;
     }
-    const r = kkc.convert(context, kana, max);
-    return { cands: r.cands, ends: r.ends, lens: r.lens, waitMs: 0, runMs: 0, deliverMs: 0 } as KkcResult;
+    const ks = keys ? AiConverter.keysFor(kana) : null;
+    const r = ks !== null ? kkc.convert(context, kana, max, ks.keys, ks.span) : kkc.convert(context, kana, max);
+    return { cands: r.cands, ends: r.ends, lens: r.lens, paths: r.paths ?? [], phraseEnds: r.phraseEnds ?? [],
+      lids: r.lids ?? [], sugg: r.sugg ?? [], suggKinds: r.suggKinds ?? [],
+      waitMs: 0, runMs: 0, deliverMs: 0 } as KkcResult;
   }
 
   // AI 変換がこの読みからこの表記を出せるか (文脈なしで上位 30 個に入るか)。未知語の学習 (UnknownWordLearner) が、
   // 単漢字を組み立てて作った語が「変換で出せない語」かを確かめるのに使う
   static canProduce(reading: string, surface: string): boolean {
     return AiConverter.convertNow('', reading, 30).cands.indexOf(surface) >= 0;
+  }
+
+  // 読み・表記の語が辞書にあるか (PC 版 Converter::has_word)。未知語の MID 照合に使う
+  static hasWord(reading: string, surface: string): boolean {
+    if (!AiConverter.ready || reading.length === 0 || surface.length === 0) { return false; }
+    return kkc.hasWord(reading, surface);
   }
 
   // ユーザー辞書。登録した語を辞書の語と同じく変換の網に入れ、モデルが文脈で採点する
@@ -499,6 +518,36 @@ export class AiConverter {
     return [AiConverter.fSurf + tail];
   }
 
+  // ライブ変換の遅延 (打つ手が止まるのを待っている間) に見せる候補: 前の候補に、後から打ったかなをつないだもの。
+  // 前の候補が今の読みの前の方でなければ undefined (かなのまま見せる)。PC 版 Composer::live_stale と同じ
+  static provisional(target: string): string[] | undefined {
+    if (AiConverter.lastTarget.length === 0 || AiConverter.lastCands.length === 0 ||
+      !target.startsWith(AiConverter.lastTarget)) {
+      return undefined;
+    }
+    const extra = target.slice(AiConverter.lastTarget.length);
+    return AiConverter.lastCands.map((c: string) => c + extra);
+  }
+
+  // 今の読みの変換をこの場で済ませておく (遅延の途中で確定・変換を押したとき。PC 版の finish が先に変換するのと同じ)。
+  // 次の candidates() が控えから返す
+  static prime(context: string, target: string): void {
+    if (AiConverter.fCtx !== context || !target.startsWith(AiConverter.fKana)) { return; }
+    const tail = target.slice(AiConverter.fKana.length);
+    if (tail.length === 0) { return; }
+    const ctx2 = (context + AiConverter.fSurf).slice(-40);
+    const k = AiConverter.key(ctx2, tail);
+    if (AiConverter.cache.has(k)) { return; }
+    const ks = AiConverter.keysFor(tail);
+    const raw = ks !== null ? kkc.convert(ctx2, tail, AiConverter.CANDIDATES, ks.keys, ks.span)
+      : kkc.convert(ctx2, tail, AiConverter.CANDIDATES);
+    const r: KkcResult = { cands: raw.cands, ends: raw.ends, lens: raw.lens, paths: raw.paths ?? [],
+      phraseEnds: raw.phraseEnds ?? [], lids: raw.lids ?? [], sugg: raw.sugg ?? [], suggKinds: raw.suggKinds ?? [],
+      waitMs: 0, runMs: 0, deliverMs: 0 } as KkcResult;
+    AiConverter.cache.clear();   // 今の読みの結果だけを持つ
+    AiConverter.cache.set(k, r);
+  }
+
   // オート確定のとき: 固定した読みと表記 (呼ぶ側がこれを入力欄に確定して、残りだけを入力中に残す)
   static frozenKana(): string {
     return AiConverter.fKana;
@@ -635,7 +684,8 @@ export class AiConverter {
   private static wantCb: () => void = () => {};
 
   private static key(context: string, kana: string): string {
-    return context + '|' + kana;
+    const ks = AiConverter.keysFor(kana);
+    return context + '|' + kana + '|' + (ks !== null ? ks.keys : '');
   }
 
   // 変換中にまた頼まれたら、終わったあとで最新の 1 つだけを変換する (古い読みの変換を溜めない)
@@ -714,6 +764,19 @@ export class AiConverter {
         if (list.indexOf(b) < 0) { list.push(b); kinds.push(7); }
       }
     }
+    // 読みを空けて削除に足した表記を含む提案は出さない (Android 版 InputHandler と同じ)
+    if (list.length > 0) {
+      const keptList: string[] = [];
+      const keptKinds: number[] = [];
+      for (let i = 0; i < list.length; i++) {
+        if (SuppressedCandidates.filterAny([list[i]]).length > 0) {
+          keptList.push(list[i]);
+          keptKinds.push(kinds[i]);
+        }
+      }
+      list.splice(0, list.length, ...keptList);
+      kinds.splice(0, kinds.length, ...keptKinds);
+    }
     // 選んだことのある提案を、同じ種類の中で前に (括弧は人によって使う組が違う。ユーザー 2026-10-13)
     const firstOfKind = (kd: number): number => kinds.indexOf(kd);
     const order: number[] = list.map((_t: string, i: number) => i);
@@ -761,6 +824,8 @@ export class AiConverter {
     AppStorage.setOrCreate('suggestPending', [] as string[]);
     AppStorage.setOrCreate('suggestPendingKinds', [] as number[]);
     AppStorage.setOrCreate('suggestList', [] as string[]);
+    AppStorage.setOrCreate('suggestSplit', 0);
+    AppStorage.setOrCreate('suggestAfter', -1);
     AppStorage.setOrCreate('typoTop', '');
   }
 
@@ -793,7 +858,10 @@ export class AiConverter {
     const kana = AiConverter.wantKana;
     const cb = AiConverter.wantCb;
     const t0 = Date.now();
-    kkc.convertAsync(ctx, kana, AiConverter.CANDIDATES).then((r: KkcResult) => {
+    const ks = AiConverter.keysFor(kana);
+    const conv = ks !== null ? kkc.convertAsync(ctx, kana, AiConverter.CANDIDATES, ks.keys, ks.span)
+      : kkc.convertAsync(ctx, kana, AiConverter.CANDIDATES);
+    conv.then((r: KkcResult) => {
       AiConverter.lastMs = Date.now() - t0;
       AiConverter.lastRunMs = r.runMs;
       if (DEBUG_INPUT_LOG) {   // 変換 1 回の時間の内訳 (開発版のログだけ)

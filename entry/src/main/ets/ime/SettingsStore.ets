@@ -12,6 +12,8 @@ export interface KeyboardSettings {
   // QWERTY or FLICK independently -- see load()'s legacyLayout migration note.
   kanaKeyboardLayout: string;
   alphabetKeyboardLayout: string;
+  // GODAN の左右反転 (字の 3 列だけ逆にする)
+  godanMirror: boolean;
   oneHandedMode: boolean;
   oneHandedSide: string;
   // 変換は AI (shuntelligence、AiConverter) だけ。前に保存した値に関わらず 'ai' (mozc・hybrid・独自辞書は 1.6.2 で撤去)
@@ -23,8 +25,18 @@ export interface KeyboardSettings {
   numericPadEnabled: boolean;
   // AI学習 (既定オフ): 確定した文から、変換の点に上乗せする小さいモデルを端末の中で育てる
   aiLearn: boolean;
+  // 未知語を覚える (既定オン): 組み立てた未知語・推し量った読み・新語追加・準候補をまとめて止める
+  learnUnknownWords: boolean;
+  // 読みを推し量って覚える (既定オン): 消した読み・消した文の続きから読みを推し量る
+  inferReadings: boolean;
+  // 声の入力 (β、既定オフ)。オンなら何も入力していない時に候補バーの左端にマイクが出る
+  voiceEnabled: boolean;
+  // 声の入力の学習 (β、既定オフ)
+  voiceLearn: boolean;
   // キーを押したときに短く振動させるか。
   hapticEnabled: boolean;
+  // 振動の強さ: 0 弱, 1 中, 2 強
+  hapticStrength: number;
   // 長い入力の扱い。false = 保留 (既定。前の方は候補を持たせて入力中のまま)、true = オート確定 (Mac の IME のように前から確定)
   // 提案 (打ち間違いの直し・日付・住所) を候補の帯に混ぜず、ひらがなの帯に分けて出す (既定オン)
   separateSuggest: boolean;
@@ -32,6 +44,10 @@ export interface KeyboardSettings {
   alphaCompose: boolean;
   // グライド入力 (QWERTY のキーをなぞって入力する。既定オフ)
   glideEnabled: boolean;
+  // ライブ変換: 入力中の文字を、確定を押す前から AI の 1 位で見せる (Android 版と同じ、既定オフ)
+  liveDisplay: boolean;
+  // ライブ変換の遅延: 打つ手が止まってから変換する (Android 版の liveWait と同じ、既定オフ)
+  liveWait: boolean;
   // なぞりを中国語 (簡体字、拼音) で入れる (既定オフ。打つキーはそのまま)
   zhGlide: boolean;
   // 差別的・不適切な語も候補に出す (既定オン)
@@ -66,6 +82,10 @@ export interface KeyboardSettings {
   // という声に対して、その場で自分で追い込めるようにするための調整項目。
   // 通常のスマホ (短辺600vp以下) では常に無効 (最大幅の制約自体が働かない)。
   keyboardWidthScale: number;
+  // スマホのキーボードの幅 (60〜100%、100 = 画面いっぱい)。タブレットでは使わない。
+  keyboardWidthPercent: number;
+  // キーボードの下の余白 (dp)。画面下のボタンとキーが重なるときに足す。
+  bottomExtraDp: number;
   // キーボード本体を左右どちらへ寄せるか。-1 = 左端いっぱい、0 = 中央
   // (従来どおり)、+1 = 右端いっぱい。幅の上限を絞って画面より狭くなった
   // ぶんの余白を、どちら側に寄せるかを決める。タブレット/フォルダブルの
@@ -98,15 +118,23 @@ export interface KeyboardSettings {
 const DEFAULTS: KeyboardSettings = {
   kanaKeyboardLayout: 'QWERTY',
   alphabetKeyboardLayout: 'QWERTY',
+  godanMirror: false,
   oneHandedMode: false,
   oneHandedSide: 'right',
   conversionEngine: 'ai',
   numericPadEnabled: false,
   aiLearn: false,
+  learnUnknownWords: true,
+  inferReadings: true,
+  voiceEnabled: false,
+  voiceLearn: false,
   hapticEnabled: false,
+  hapticStrength: 0,
   separateSuggest: true,
   alphaCompose: true,
   glideEnabled: false,
+  liveDisplay: false,
+  liveWait: false,
   zhGlide: false,
   themeMode: 'system',
   keyChromeEnabled: true,
@@ -117,6 +145,8 @@ const DEFAULTS: KeyboardSettings = {
   flickSideColumnRatioPortrait: 1.0,
   flickSideColumnRatioLandscape: 1.0,
   keyboardWidthScale: 1.0,
+  keyboardWidthPercent: 100,
+  bottomExtraDp: 0,
   keyboardHorizontalOffset: 0,
   flickHintsEnabled: true,
   bracketCloseMode: 'pair',
@@ -146,14 +176,22 @@ export class SettingsStore {
       const legacyLayout = await prefs.get('keyboardLayout', DEFAULTS.kanaKeyboardLayout);
       const kanaLayout = await prefs.get('kanaKeyboardLayout', legacyLayout);
       const alphabetLayout = await prefs.get('alphabetKeyboardLayout', legacyLayout);
+      const godanMirror = await prefs.get('godanMirror', DEFAULTS.godanMirror);
       const oneHanded = await prefs.get('oneHandedMode', DEFAULTS.oneHandedMode);
       const side = await prefs.get('oneHandedSide', DEFAULTS.oneHandedSide);
       const numericPad = await prefs.get('numericPadEnabled', DEFAULTS.numericPadEnabled);
       const aiLearn = await prefs.get('aiLearn', DEFAULTS.aiLearn);
+      const learnUnknownWords = await prefs.get('learnUnknownWords', DEFAULTS.learnUnknownWords);
+      const inferReadings = await prefs.get('inferReadings', DEFAULTS.inferReadings);
+      const voiceEnabled = await prefs.get('voiceEnabled', DEFAULTS.voiceEnabled);
+      const voiceLearn = await prefs.get('voiceLearn', DEFAULTS.voiceLearn);
       const haptic = await prefs.get('hapticEnabled', DEFAULTS.hapticEnabled);
+      const hapticStrength = await prefs.get('hapticStrength', DEFAULTS.hapticStrength);
       const separateSuggest = await prefs.get('separateSuggest', DEFAULTS.separateSuggest);
       const alphaCompose = await prefs.get('alphaCompose', DEFAULTS.alphaCompose);
       const glide = await prefs.get('glideEnabled', DEFAULTS.glideEnabled);
+      const liveDisplay = await prefs.get('liveDisplay', DEFAULTS.liveDisplay);
+      const liveWait = await prefs.get('liveWait', DEFAULTS.liveWait);
       const themeMode = await prefs.get('themeMode', DEFAULTS.themeMode);
       const keyChrome = await prefs.get('keyChromeEnabled', DEFAULTS.keyChromeEnabled);
       const inPanel = await prefs.get('composingInPanel', DEFAULTS.composingInPanel);
@@ -167,6 +205,8 @@ export class SettingsStore {
       const flickRatioP = await prefs.get('flickSideColumnRatioPortrait', legacyFlickRatio);
       const flickRatioL = await prefs.get('flickSideColumnRatioLandscape', legacyFlickRatio);
       const widthScale = await prefs.get('keyboardWidthScale', DEFAULTS.keyboardWidthScale);
+      const widthPercent = await prefs.get('keyboardWidthPercent', DEFAULTS.keyboardWidthPercent);
+      const bottomExtra = await prefs.get('bottomExtraDp', DEFAULTS.bottomExtraDp);
       const hOffset = await prefs.get('keyboardHorizontalOffset', DEFAULTS.keyboardHorizontalOffset);
       const flickHints = await prefs.get('flickHintsEnabled', DEFAULTS.flickHintsEnabled);
       const bracketMode = await prefs.get('bracketCloseMode', DEFAULTS.bracketCloseMode);
@@ -179,6 +219,7 @@ export class SettingsStore {
       return {
         kanaKeyboardLayout: String(await prefs.get('kanaKeyboardLayout', kanaLayout)),
         alphabetKeyboardLayout: String(alphabetLayout),
+        godanMirror: godanMirror === true,
         oneHandedMode: oneHanded === true,
         oneHandedSide: String(side),
         // 変換方式は AI だけ (独自辞書・統計データ・ハイブリッドの旧エンジンは 1.6.1 の次で外した)。前に別のものを選んで
@@ -186,10 +227,17 @@ export class SettingsStore {
         conversionEngine: DEFAULTS.conversionEngine,
         numericPadEnabled: numericPad === true,
         aiLearn: aiLearn === true,
+        learnUnknownWords: learnUnknownWords !== false,
+        inferReadings: inferReadings !== false,
+        voiceEnabled: voiceEnabled === true,
+        voiceLearn: voiceLearn === true,
         hapticEnabled: haptic === true,
+        hapticStrength: Math.min(2, Math.max(0, Math.round(Number(hapticStrength)))),
         separateSuggest: separateSuggest !== false,
         alphaCompose: alphaCompose !== false,
         glideEnabled: glide === true,
+        liveDisplay: liveDisplay === true,
+        liveWait: liveWait === true,
         zhGlide: (await prefs.get('zhGlide', DEFAULTS.zhGlide)) === true,
         themeMode: String(themeMode),
         keyChromeEnabled: keyChrome !== false,
@@ -200,6 +248,8 @@ export class SettingsStore {
         flickSideColumnRatioPortrait: Number(flickRatioP),
         flickSideColumnRatioLandscape: Number(flickRatioL),
         keyboardWidthScale: Number(widthScale),
+        keyboardWidthPercent: Math.min(100, Math.max(60, Math.round(Number(widthPercent)))),
+        bottomExtraDp: Math.min(48, Math.max(0, Math.round(Number(bottomExtra)))),
         keyboardHorizontalOffset: Number(hOffset),
         flickHintsEnabled: flickHints !== false,
         bracketCloseMode: String(bracketMode),
@@ -214,15 +264,23 @@ export class SettingsStore {
       return {
         kanaKeyboardLayout: DEFAULTS.kanaKeyboardLayout,
         alphabetKeyboardLayout: DEFAULTS.alphabetKeyboardLayout,
+        godanMirror: DEFAULTS.godanMirror,
         oneHandedMode: DEFAULTS.oneHandedMode,
         oneHandedSide: DEFAULTS.oneHandedSide,
         conversionEngine: DEFAULTS.conversionEngine,
         numericPadEnabled: DEFAULTS.numericPadEnabled,
         aiLearn: DEFAULTS.aiLearn,
+        learnUnknownWords: DEFAULTS.learnUnknownWords,
+        inferReadings: DEFAULTS.inferReadings,
+        voiceEnabled: DEFAULTS.voiceEnabled,
+        voiceLearn: DEFAULTS.voiceLearn,
         hapticEnabled: DEFAULTS.hapticEnabled,
+        hapticStrength: DEFAULTS.hapticStrength,
         separateSuggest: DEFAULTS.separateSuggest,
         alphaCompose: DEFAULTS.alphaCompose,
         glideEnabled: DEFAULTS.glideEnabled,
+        liveDisplay: DEFAULTS.liveDisplay,
+        liveWait: DEFAULTS.liveWait,
         zhGlide: DEFAULTS.zhGlide,
         themeMode: DEFAULTS.themeMode,
         keyChromeEnabled: DEFAULTS.keyChromeEnabled,
@@ -233,6 +291,8 @@ export class SettingsStore {
         flickSideColumnRatioPortrait: DEFAULTS.flickSideColumnRatioPortrait,
         flickSideColumnRatioLandscape: DEFAULTS.flickSideColumnRatioLandscape,
         keyboardWidthScale: DEFAULTS.keyboardWidthScale,
+        keyboardWidthPercent: DEFAULTS.keyboardWidthPercent,
+        bottomExtraDp: DEFAULTS.bottomExtraDp,
         keyboardHorizontalOffset: DEFAULTS.keyboardHorizontalOffset,
         flickHintsEnabled: DEFAULTS.flickHintsEnabled,
         bracketCloseMode: DEFAULTS.bracketCloseMode,
@@ -269,6 +329,18 @@ export class SettingsStore {
     }
   }
 
+  static async saveGodanMirror(context: common.Context, enabled: boolean): Promise<void> {
+    InputLog.recordSetting('godanMirror', String(enabled));
+    try {
+      const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
+      await prefs.put('godanMirror', enabled);
+      await prefs.flush();
+      console.info('shuntiIME SettingsStore.saveGodanMirror ok', enabled);
+    } catch (e) {
+      console.error('shuntiIME SettingsStore.saveGodanMirror error', JSON.stringify(e));
+    }
+  }
+
   static async saveOneHanded(context: common.Context, enabled: boolean, side: string): Promise<void> {
     InputLog.recordSetting('oneHanded', JSON.stringify([enabled, side]));
     try {
@@ -297,6 +369,42 @@ export class SettingsStore {
     } catch (_e) {}
   }
 
+  static async saveLearnUnknownWords(context: common.Context, enabled: boolean): Promise<void> {
+    InputLog.recordSetting('learnUnknownWords', String(enabled));
+    try {
+      const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
+      await prefs.put('learnUnknownWords', enabled);
+      await prefs.flush();
+    } catch (_e) {}
+  }
+
+  static async saveInferReadings(context: common.Context, enabled: boolean): Promise<void> {
+    InputLog.recordSetting('inferReadings', String(enabled));
+    try {
+      const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
+      await prefs.put('inferReadings', enabled);
+      await prefs.flush();
+    } catch (_e) {}
+  }
+
+  static async saveVoiceEnabled(context: common.Context, enabled: boolean): Promise<void> {
+    InputLog.recordSetting('voiceEnabled', String(enabled));
+    try {
+      const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
+      await prefs.put('voiceEnabled', enabled);
+      await prefs.flush();
+    } catch (_e) {}
+  }
+
+  static async saveVoiceLearn(context: common.Context, enabled: boolean): Promise<void> {
+    InputLog.recordSetting('voiceLearn', String(enabled));
+    try {
+      const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
+      await prefs.put('voiceLearn', enabled);
+      await prefs.flush();
+    } catch (_e) {}
+  }
+
   static async saveHapticEnabled(context: common.Context, enabled: boolean): Promise<void> {
     InputLog.recordSetting('hapticEnabled', String(enabled));
     try {
@@ -306,11 +414,30 @@ export class SettingsStore {
     } catch (_e) {}
   }
 
+  static async saveHapticStrength(context: common.Context, strength: number): Promise<void> {
+    InputLog.recordSetting('hapticStrength', String(strength));
+    try {
+      const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
+      await prefs.put('hapticStrength', Math.min(2, Math.max(0, Math.round(strength))));
+      await prefs.flush();
+    } catch (_e) {}
+  }
+
   static async saveGlideEnabled(context: common.Context, enabled: boolean): Promise<void> {
     InputLog.recordSetting('glideEnabled', String(enabled));
     try {
       const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
       await prefs.put('glideEnabled', enabled);
+      await prefs.flush();
+    } catch (_e) {}
+  }
+
+  static async saveLiveConversion(context: common.Context, display: boolean, wait: boolean): Promise<void> {
+    InputLog.recordSetting('liveConversion', JSON.stringify([display, wait]));
+    try {
+      const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
+      await prefs.put('liveDisplay', display);
+      await prefs.put('liveWait', wait);
       await prefs.flush();
     } catch (_e) {}
   }
@@ -368,6 +495,24 @@ export class SettingsStore {
     try {
       const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
       await prefs.put('keyboardWidthScale', scale);
+      await prefs.flush();
+    } catch (_e) {}
+  }
+
+  static async saveKeyboardWidthPercent(context: common.Context, percent: number): Promise<void> {
+    InputLog.recordSetting('keyboardWidthPercent', String(percent));
+    try {
+      const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
+      await prefs.put('keyboardWidthPercent', Math.min(100, Math.max(60, Math.round(percent))));
+      await prefs.flush();
+    } catch (_e) {}
+  }
+
+  static async saveBottomExtraDp(context: common.Context, dp: number): Promise<void> {
+    InputLog.recordSetting('bottomExtraDp', String(dp));
+    try {
+      const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
+      await prefs.put('bottomExtraDp', Math.min(48, Math.max(0, Math.round(dp))));
       await prefs.flush();
     } catch (_e) {}
   }

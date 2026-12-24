@@ -5,10 +5,18 @@ package com.shunti.japaneseime
  * 表 (ROMAJI_TABLE) は Tables が HarmonyOS 版から読んだもの。打ったキーを溜めて、かなに決まった分を committed、
  * まだ決まらないローマ字を pending として返す (kk → っk、n の後が母音・y・n 以外なら ん)。
  */
-class JapaneseConverter(private val table: Map<String, String>) {
+class JapaneseConverter(rawTable: Map<String, String>) {
     class Result(val committed: String, val pending: String)
 
     private var buffer = ""
+    // ヘボン式の綴り。端末の表 (hmos_tables.json) に無い・古い版でも ch / sh / j / tsu / fu を必ずかなにする
+    private val table: Map<String, String> = HashMap<String, String>().apply {
+        put("cha", "ちゃ"); put("chi", "ち"); put("chu", "ちゅ"); put("che", "ちぇ"); put("cho", "ちょ")
+        put("sha", "しゃ"); put("shi", "し"); put("shu", "しゅ"); put("she", "しぇ"); put("sho", "しょ")
+        put("ja", "じゃ"); put("ji", "じ"); put("ju", "じゅ"); put("je", "じぇ"); put("jo", "じょ")
+        put("tsu", "つ"); put("fu", "ふ")
+        putAll(rawTable)
+    }
     private val prefixes: Set<String> = HashSet<String>().apply {
         for (k in table.keys) for (i in 1..k.length) add(k.substring(0, i))
         add("n")

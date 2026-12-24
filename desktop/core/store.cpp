@@ -68,8 +68,12 @@ bool write_file_atomic(const fs::path& p, const std::string& data) {
     bool ok = fwrite(data.data(), 1, data.size(), f) == data.size() && fflush(f) == 0 && SYNC_FILE(f) == 0;
     ok = fclose(f) == 0 && ok;
     if (!ok) { fs::remove(tmp, ec); return false; }
+    // 書き換えたら時刻を必ず進める。速い PC では前の保存と同じ時刻になり、ほかの所が読み直さなかった (12/23 Arm の runner)
+    const fs::file_time_type before = fs::last_write_time(p, ec);
+    const bool had = !ec;
     fs::rename(tmp, p, ec);
     if (ec) { fs::remove(tmp, ec); return false; }
+    if (had && fs::last_write_time(p, ec) <= before && !ec) fs::last_write_time(p, before + std::chrono::milliseconds(1), ec);
     return true;
 }
 
@@ -378,15 +382,33 @@ Learning::Undo Learning::record(const u16& reading, const u16& surface, int add,
     if (!e) {
         if (entries_.size() >= MAX_READINGS) {
             // 回数が少なく長く使っていない読みを捨てる (回数 1 は 30 日ぶん。20 回以上は同じ扱い)
+            // 消した候補 (回数 -1) と、読みに関係なく隠す表記の行 (読みが空) は捨てない
             const int t = today();
             auto score = [&](const Entry& x) {
                 int m = 0;
                 for (auto& c : x.counts) m = std::max(m, c.second);
                 return std::min(m / 2, 20) * 30 - (x.day > 0 ? t - x.day : 365);
             };
-            auto weakest = std::min_element(entries_.begin(), entries_.end(), [&](const Entry& a, const Entry& b) { return score(a) < score(b); });
-            entries_.erase(weakest);
-            reindex();
+            Entry* weakest = nullptr;
+            int weak_score = 0;
+            for (auto& x : entries_) {
+                if (x.reading.empty()) continue;
+                bool has_hidden = false;
+                for (auto& c : x.counts) if (c.second < 0) has_hidden = true;
+                if (has_hidden) continue;
+                const int sc = score(x);
+                if (!weakest || sc < weak_score) { weakest = &x; weak_score = sc; }
+            }
+            if (weakest) {
+                const size_t i = size_t(weakest - entries_.data());
+                const size_t last = entries_.size() - 1;
+                idx_.erase(entries_[i].reading);
+                if (i != last) {
+                    entries_[i] = std::move(entries_[last]);
+                    idx_[entries_[i].reading] = i;
+                }
+                entries_.pop_back();
+            }
         }
         entries_.push_back({reading, {}});
         idx_[reading] = entries_.size() - 1;
@@ -912,7 +934,7 @@ int UserDict::remove_pack(const std::string& name, bool with_words) {
 
 // まとめて登録: MS-IME の「一覧の出力」(読み<TAB>語句<TAB>品詞、! で始まる行は説明) や、読み,語句,品詞 の CSV。
 // 返り値: (登録できた数, 登録できなかった行の説明)
-std::pair<int, std::vector<std::string>> UserDict::import_text(const u16& text, const std::string& pack) {
+std::pair<int, std::vector<std::string>> UserDict::import_text(const u16& text, const std::string& pack, bool trim_surface) {
     // 読み直し・重なりの確かめ・保存はまとめて 1 回 (1 語ごとにファイル全体を書き直していて、8000 語で 2 分止まった。2026-11-18)
     refresh();
     std::unordered_set<u16> have;
@@ -958,7 +980,7 @@ std::pair<int, std::vector<std::string>> UserDict::import_text(const u16& text, 
         if (f.size() < 2) { bad.push_back(std::to_string(line_no) + " 行目: 読みと語句がありません"); continue; }
         auto pg = pos_from_label(f.size() >= 3 ? f[2] : u16());
         Entry en;
-        std::string err = make_entry(f[0], f[1], pg.first, pg.second, pack, en);
+        std::string err = make_entry(f[0], f[1], pg.first, pg.second, pack, en, trim_surface);
         if (err.empty()) {
             if (!have.insert(pair_key(en.reading, en.word)).second) continue;   // もう登録してある
             entries_.push_back(std::move(en));
@@ -1111,10 +1133,11 @@ u16 UserDict::latin_find(const u16& key) const {
     return f == latin_map_.end() ? u16() : f->second;
 }
 
-std::string UserDict::add(const u16& reading, const u16& word, const std::string& pos, const std::string& group, const std::string& pack) {
+std::string UserDict::add(const u16& reading, const u16& word, const std::string& pos, const std::string& group, const std::string& pack,
+                          bool trim_surface) {
     refresh();
     Entry en;
-    std::string err = make_entry(reading, word, pos, group, pack, en);
+    std::string err = make_entry(reading, word, pos, group, pack, en, trim_surface);
     if (!err.empty()) return err;
     for (auto& e : entries_) if (e.reading == en.reading && e.word == en.word) return "もう登録してあります";
     entries_.push_back(std::move(en));
@@ -1122,10 +1145,11 @@ std::string UserDict::add(const u16& reading, const u16& word, const std::string
     return "";
 }
 
-std::string UserDict::update(const u16& old_reading, const u16& old_word, const u16& reading, const u16& word, const std::string& pos, const std::string& group, const std::string& pack) {
+std::string UserDict::update(const u16& old_reading, const u16& old_word, const u16& reading, const u16& word, const std::string& pos, const std::string& group,
+                             const std::string& pack, bool trim_surface) {
     refresh();
     Entry en;
-    std::string err = make_entry(reading, word, pos, group, pack, en);
+    std::string err = make_entry(reading, word, pos, group, pack, en, trim_surface);
     if (!err.empty()) return err;
     Entry* target = nullptr;
     for (auto& e : entries_) {
@@ -1138,14 +1162,15 @@ std::string UserDict::update(const u16& old_reading, const u16& old_word, const 
     return "";
 }
 
-std::string UserDict::make_entry(const u16& reading0, const u16& word0, const std::string& pos, const std::string& group, const std::string& pack, Entry& out) const {
+std::string UserDict::make_entry(const u16& reading0, const u16& word0, const std::string& pos, const std::string& group, const std::string& pack,
+                                 Entry& out, bool trim_surface) const {
     auto trim = [](u16 s) {
         while (!s.empty() && (s.back() == u' ' || s.back() == 0x3000)) s.pop_back();
         size_t i = 0;
         while (i < s.size() && (s[i] == u' ' || s[i] == 0x3000)) i++;
         return s.substr(i);
     };
-    u16 r = to_hiragana(trim(reading0)), w = trim(word0);
+    u16 r = to_hiragana(trim(reading0)), w = trim_surface ? trim(word0) : word0;
     // 英字の語 (ShuntiLettuce・shuntIME): 読みを空にすると、打ったままの綴り (小文字・空白なし) を読みにする。
     // ローマ字で英字のまま打つと出る (エンジンの英字の辺・打ち切った綴りが同じなら候補の 2 番目。2026-10-23)
     std::string p = pos;

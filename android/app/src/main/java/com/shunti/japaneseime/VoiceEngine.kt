@@ -37,7 +37,9 @@ class VoiceEngine(private val ctx: Context) {
     private val worker = Executors.newSingleThreadExecutor()
     @Volatile private var opened = false
     @Volatile private var recording = false
+    @Volatile private var gen = 0
     private var rec: AudioRecord? = null
+    private var recThread: Thread? = null
     private var pcm = ShortArray(0)
     private var n = 0
 
@@ -63,7 +65,11 @@ class VoiceEngine(private val ctx: Context) {
             State.IDLE -> {
                 if (!opened) {
                     set(State.LOADING)
-                    prepare { if (opened) { state = State.IDLE; start() } else set(State.IDLE) }
+                    val g = gen
+                    prepare {
+                        if (g != gen) return@prepare   // 準備中に閉じられた
+                        if (opened) { state = State.IDLE; start() } else set(State.IDLE)
+                    }
                 } else start()
             }
             else -> {}
@@ -81,30 +87,43 @@ class VoiceEngine(private val ctx: Context) {
         pcm = ShortArray(RATE * MAX_SEC)
         n = 0
         recording = true
+        val g = gen
         r.startRecording()
         set(State.RECORDING)
-        Thread {
+        recThread = Thread {
             val buf = ShortArray(RATE / 50)   // 20 ms ずつ読んで、スペクトラムを動かす
             val spec = Spectrum()
-            while (recording && n < pcm.size) {
-                val k = r.read(buf, 0, minOf(buf.size, pcm.size - n))
-                if (k <= 0) break
-                System.arraycopy(buf, 0, pcm, n, k)
-                n += k
-                val lv = spec.levels(pcm, n)
-                main.post { onLevels?.invoke(lv) }
+            try {
+                while (recording && g == gen && n < pcm.size) {
+                    val k = r.read(buf, 0, minOf(buf.size, pcm.size - n))
+                    if (k <= 0 || !recording || g != gen) break
+                    System.arraycopy(buf, 0, pcm, n, k)
+                    n += k
+                    val lv = spec.levels(pcm, n)
+                    main.post { onLevels?.invoke(lv) }
+                }
+            } finally {
+                // 録音のスレッドが AudioRecord を止めて解放する (read の最中に release しない)
+                runCatching { r.stop() }
+                r.release()
             }
-            if (recording) main.post { if (state == State.RECORDING) stop() }   // 最長の長さに届いた
-        }.start()
+            if (recording && g == gen) main.post { if (state == State.RECORDING) stop() }   // 最長の長さに届いた
+        }.also { it.start() }
+    }
+
+    private fun joinRecThread() {
+        val t = recThread ?: return
+        recThread = null
+        if (t !== Thread.currentThread()) runCatching { t.join(500) }
     }
 
     private fun stop() {
         recording = false
-        val r = rec ?: return
+        if (rec == null) return
         rec = null
-        runCatching { r.stop() }
-        r.release()
+        joinRecThread()   // 録音のスレッドが録音を終えて解放するのを待つ
         set(State.BUSY)
+        val g = gen
         val len = n
         val x = FloatArray(len) { pcm[it] / 32768f }
         worker.execute {
@@ -114,6 +133,7 @@ class VoiceEngine(private val ctx: Context) {
             val cands = if (out.size > 2) out.drop(2).filter { it.isNotEmpty() } else emptyList()
             val t = if (cands.isNotEmpty()) VoiceTree.parse(nativeTree()) else null
             main.post {
+                if (g != gen) return@post   // 取り消した後の結果は捨てる
                 state = State.IDLE
                 tree = t
                 onChange?.invoke()
@@ -124,11 +144,18 @@ class VoiceEngine(private val ctx: Context) {
 
     /** 録音を捨てて止める (キーボードを閉じた時) */
     fun cancel() {
-        if (state != State.RECORDING) return
-        recording = false
-        rec?.let { runCatching { it.stop() }; it.release() }
-        rec = null
-        set(State.IDLE)
+        gen++
+        when (state) {
+            State.LOADING -> set(State.IDLE)   // あとで始まる start() を止める
+            State.RECORDING -> {
+                recording = false
+                rec = null
+                joinRecThread()
+                set(State.IDLE)
+            }
+            State.BUSY -> set(State.IDLE)   // あとで届く結果を捨てる
+            else -> {}
+        }
     }
 
     companion object {

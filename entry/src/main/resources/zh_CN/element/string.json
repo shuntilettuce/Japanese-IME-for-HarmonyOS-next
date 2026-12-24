@@ -61,6 +61,18 @@
       "value": "请在系统「设置 → 通用 → 键盘与输入法」中启用 shunti 日语输入法，然后在输入框中通过地球图标切换。"
     },
     {
+      "name": "home_test_title",
+      "value": "试打"
+    },
+    {
+      "name": "home_test_hint",
+      "value": "点按此处，用键盘试打"
+    },
+    {
+      "name": "version_label",
+      "value": "版本 %s"
+    },
+    {
       "name": "privacy_policy",
       "value": "隐私政策"
     },
@@ -91,6 +103,10 @@
     {
       "name": "vibrate_permission_reason",
       "value": "用于在按键时让设备短暂振动"
+    },
+    {
+      "name": "microphone_permission_reason",
+      "value": "用于语音输入，在本设备上将语音转换为文字"
     }
   ]
 }

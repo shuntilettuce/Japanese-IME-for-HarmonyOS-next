@@ -58,6 +58,20 @@ std::string json_string(const std::string& j, size_t pos) {
     return o;
 }
 
+// 添付 1 つ分の JSON (from から to まで) の digest ("sha256:…") を読む。形が違えば空
+std::string sha256_digest(const std::string& j, size_t from, size_t to) {
+    std::string v;
+    size_t p = 0;
+    if (!next_value(j.substr(from, to - from), "digest", p, v) || v.rfind("sha256:", 0) != 0) return {};
+    v = v.substr(7);
+    if (v.size() != 64) return {};
+    for (char& c : v) {
+        if (c >= 'A' && c <= 'F') c = char(c - 'A' + 'a');
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return {};
+    }
+    return v;
+}
+
 std::vector<int> parts(const std::string& v) {
     std::vector<int> o;
     int x = 0;
@@ -133,17 +147,20 @@ ReleaseInfo latest_release(const std::string& body, const std::string& tag_prefi
         if (!best.version.empty() && !version_older(best.version, ver)) continue;
         const std::string block = body.substr(pos, next_tag == std::string::npos ? std::string::npos : next_tag - pos);
         size_t q = 0;
-        std::string url, asset;
-        while (next_value(block, "browser_download_url", q, url)) {
+        std::string url, asset, sha;
+        for (size_t from = 0; next_value(block, "browser_download_url", q, url); from = q) {   // digest は同じ添付の中で URL より前にある
             const size_t slash = url.rfind('/');
             const std::string name = slash == std::string::npos ? url : url.substr(slash + 1);
             if (name.rfind(asset_prefix, 0) == 0 && name.size() >= asset_suffix.size() &&
-                name.compare(name.size() - asset_suffix.size(), asset_suffix.size(), asset_suffix) == 0)
+                name.compare(name.size() - asset_suffix.size(), asset_suffix.size(), asset_suffix) == 0) {
                 asset = url;
+                sha = sha256_digest(block, from, q);
+            }
         }
         if (asset.empty()) continue;
         best.version = ver;
         best.asset_url = asset;
+        best.asset_sha256 = sha;
         best.page_url = PAGE + tag;
         best.changes.clear();
         const size_t b = block.find("\"body\"");

@@ -3,6 +3,53 @@ import { kbTheme } from './Theme';
 import { JP_FONT_FAMILY } from './JpFont';
 import { promptAction } from '@kit.ArkUI';
 
+// 声の入力のマイクのチップ (Android 版 KkcIme の候補バーの左端)。絵文字は使わず、ベクターのマイクの絵を描く。
+// 録音中は「止める」、変換中は「変換中…」、読み込み中は「準備中…」の字に変わる
+@Component
+export struct VoiceChip {
+  @StorageLink('isDark') isDark: boolean = false;
+  @StorageLink('isLandscape') isLandscape: boolean = false;
+  @StorageLink('voiceState') voiceState: string = 'idle';
+  @Prop barHeightVp: number = 48;
+
+  private chipHeightVp(): number {
+    return Math.max(18, this.barHeightVp - 6);
+  }
+
+  private chipFontSize(): number {
+    return Math.max(10, Math.min(16, this.chipHeightVp() * 0.42));
+  }
+
+  private label(): string {
+    if (this.voiceState === 'recording') { return '止める'; }
+    if (this.voiceState === 'busy') { return '変換中…'; }
+    if (this.voiceState === 'loading') { return '準備中…'; }
+    return '';
+  }
+
+  build() {
+    Row() {
+      if (this.label().length > 0) {
+        Text(this.label())
+          .fontFamily(JP_FONT_FAMILY)
+          .fontSize(this.chipFontSize())
+          .fontColor(kbTheme(this.isDark).accent)
+      } else {
+        SymbolGlyph($r('sys.symbol.mic'))
+          .fontSize(Math.max(12, this.chipHeightVp() * 0.55))
+          .fontColor([kbTheme(this.isDark).accent])
+      }
+    }
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .height(this.chipHeightVp())
+    .padding({ left: this.isLandscape ? 10 : 14, right: this.isLandscape ? 10 : 14 })
+    .borderRadius(this.chipHeightVp() / 2)
+    .backgroundColor(kbTheme(this.isDark).candidateBg)
+    .onClick(() => { InputHandler.getInstance().onMic(); })
+  }
+}
+
 @Component
 export struct CandidateBar {
   @Prop candidates: string[] = [];
@@ -18,10 +65,14 @@ export struct CandidateBar {
   // まだ LEARN_THRESHOLD 未満の未知語(準候補)。通常候補と見分けが付くよう
   // 点線の縁取りだけ足す (UnknownWordLearner.quasiCandidates 参照)。
   @StorageLink('quasiCandidateSurfaces') quasiCandidateSurfaces: string[] = [];
+  // 推し量った読みで覚えた候補。小さな点で示す (UnknownWordLearner.inferredFlags)。
+  @StorageLink('inferredCandidateSurfaces') inferredCandidateSurfaces: string[] = [];
   // 提案 (打ち間違いの直し・日付・住所・絵文字…)。候補の帯の 1 位のすぐ後ろに、青枠で見分けられるようにして並べる
   // (ひらがなの帯の中に分けて出すのはやめた。ユーザー 2026-10-15)
   @StorageLink('suggestList') suggestList: string[] = [];
   @StorageLink('suggestKinds') suggestKinds: number[] = [];
+  @StorageLink('suggestSplit') suggestSplit: number = -1;
+  @StorageLink('suggestAfter') suggestAfter: number = -1;
   @StorageLink('typoTop') typoTop: string = '';   // 1 位にした打ち間違いの直し (“ ” で囲んで見せる)
   @StorageLink('suggestFrom') suggestFrom: string = '';
   // Which chip is showing its 削除 popup (-1 = none), and the text that chip
@@ -72,6 +123,31 @@ export struct CandidateBar {
     return this.suggestList.length > 0 && this.candidates.length > 0;
   }
 
+  private frontSplit(): number {
+    return this.suggestSplit < 0 ? this.suggestList.length : Math.min(this.suggestSplit, this.suggestList.length);
+  }
+
+  private hasExtraSuggs(): boolean {
+    return this.suggestInBar() && this.frontSplit() < this.suggestList.length && this.suggestAfter > 0;
+  }
+
+  private extraAfterIndex(): number {
+    return Math.min(Math.max(this.suggestAfter, 1), this.candidates.length);
+  }
+
+  private extraSuggs(): string[] {
+    return this.suggestList.slice(this.frontSplit());
+  }
+
+  private frontSuggAt(index: number): string {
+    const j = index - 2;
+    return this.suggestInBar() && index >= 2 && j < this.frontSplit() ? (this.suggestList[j] ?? '') : '';
+  }
+
+  private extraSuggKey(index: number): string {
+    return this.hasExtraSuggs() && index === this.extraAfterIndex() - 1 ? this.extraSuggs().join('\u0001') : '';
+  }
+
   private isTypoSugg(i: number): boolean {
     return i < this.suggestKinds.length && this.suggestKinds[i] === 1;
   }
@@ -94,7 +170,7 @@ export struct CandidateBar {
       Scroll(this.scroller) {
         Row({ space: 6 }) {
           ForEach(this.candidates, (candidate: string, index: number) => {
-            if (index >= 2 && index - 2 < this.suggestList.length && this.suggestInBar()) {
+            if (index >= 2 && index - 2 < this.frontSplit() && this.suggestInBar()) {
               // 提案: 候補と交互に 1 つずつ (1 位・2 位の後ろから)。ひと固めにすると惜しい 2 位以降が遠くなった (ユーザー 2026-10-14)。
               // 縁と字を強調色に (✦ は青枠で足りるので外した、2026-10-14)。押すとその提案で確定 (学習はしない)
               Row({ space: 3 }) {
@@ -114,7 +190,11 @@ export struct CandidateBar {
               .border({ width: 1, color: kbTheme(this.isDark).accent })
               .onClick(() => { InputHandler.getInstance().commitSuggestion(index - 2); })
             }
-            Row() {
+            Row({ space: 4 }) {
+              if (this.inferredCandidateSurfaces.includes(candidate)) {
+                Circle({ width: 4, height: 4 })
+                  .fill(index === this.selectedIndex ? kbTheme(this.isDark).onAccent : kbTheme(this.isDark).accent)
+              }
               Text(this.typoTop.length > 0 && candidate === this.typoTop ? `“${candidate}”` : candidate)
                 .fontFamily(JP_FONT_FAMILY)
                 .fontSize(this.chipFontSize())
@@ -161,7 +241,27 @@ export struct CandidateBar {
             .onClick(() => {
               InputHandler.getInstance().commitCandidate(index);
             })
-          }, (candidate: string, index: number) => `${index}-${candidate}-${candidate === this.typoTop ? 'T' : ''}-${this.suggestInBar() && index >= 2 ? (this.suggestList[index - 2] ?? "") : ""}`)
+            if (this.hasExtraSuggs() && index === this.extraAfterIndex() - 1) {
+              Row({ space: 6 }) {
+                ForEach(this.extraSuggs(), (t: string, k: number) => {
+                  Row({ space: 3 }) {
+                    Text(this.isTypoSugg(this.frontSplit() + k) ? `“${t}”` : this.suggestLabel(t, this.frontSplit() + k))
+                      .fontFamily(JP_FONT_FAMILY)
+                      .fontSize(this.chipFontSize())
+                      .fontColor(kbTheme(this.isDark).textPrimary)
+                  }
+                  .justifyContent(FlexAlign.Center)
+                  .alignItems(VerticalAlign.Center)
+                  .height(this.chipHeightVp())
+                  .padding({ left: this.isLandscape ? 10 : 18, right: this.isLandscape ? 10 : 18 })
+                  .backgroundColor(kbTheme(this.isDark).candidateBg)
+                  .borderRadius(this.chipHeightVp() / 2)
+                  .border({ width: 1, color: kbTheme(this.isDark).accent })
+                  .onClick(() => { InputHandler.getInstance().commitSuggestion(this.frontSplit() + k); })
+                }, (t: string, k: number) => `${this.frontSplit() + k}-${t}`)
+              }
+            }
+          }, (candidate: string, index: number) => `${index}-${candidate}-${candidate === this.typoTop ? 'T' : ''}-${this.frontSuggAt(index)}-${this.extraSuggKey(index)}`)
         }
         .padding({ left: 4, right: 4 })
       }

@@ -2,6 +2,7 @@
 #include "typo_alts.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <ctime>
@@ -23,6 +24,9 @@ static bool camel(const u16& w);   // 2 字目以降に大文字があり小文�
 constexpr int kCandidates = 30;
 
 namespace {
+
+std::atomic<uint32_t> g_notice_seq{0};
+uint32_t next_notice_id() { return ++g_notice_seq; }
 
 bool is_digit(char16_t c) { return c >= u'0' && c <= u'9'; }
 bool is_upper(char16_t c) { return c >= u'A' && c <= u'Z'; }
@@ -141,6 +145,123 @@ void add_brackets(const u16& reading, std::vector<u16>& cands) {
         cands.insert(cands.begin() + long(at++), b);
     }
 }
+
+bool is_kana_cp16(char16_t c) { return (c >= 0x3041 && c <= 0x3096) || (c >= 0x30A1 && c <= 0x30FA) || c == 0x30FC; }
+bool is_kanji_cp16(char16_t c) { return (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF); }
+char16_t hira_cp16(char16_t c) { return c >= 0x30A1 && c <= 0x30FA ? char16_t(c - 0x60) : c; }
+bool is_kana_reading16(const u16& r) {
+    if (r.empty()) return false;
+    for (char16_t c : r) if (!((c >= 0x3041 && c <= 0x3096) || c == 0x30FC)) return false;
+    return true;
+}
+bool is_extra_surface16(const u16& s) {
+    if (s.empty()) return false;
+    bool word = false, latin = false, special = false, emoji = false;
+    for (char16_t c : s) {
+        const uint32_t x = uint32_t(c);
+        if (is_kana_cp16(c) || is_kanji_cp16(c) || c == 0x3005 || c == 0x3007) word = true;
+        if ((x >= 0xD800 && x <= 0xDFFF) || (x >= 0x2600 && x <= 0x27BF) || (x >= 0x2B00 && x <= 0x2BFF)) emoji = true;
+        if ((c >= u'a' && c <= u'z') || (c >= u'A' && c <= u'Z') || (x >= 0xFF21 && x <= 0xFF5A) ||
+            (x >= 0x0370 && x <= 0x052F) || (x >= 0x0250 && x <= 0x02AF))
+            latin = true;
+        if (c == u'(' || c == u')' || c == u'[' || c == u']' || c == u'{' || c == u'}') special = true;
+    }
+    return !word && (emoji || latin || special);
+}
+bool uniform_kana_eq16(const u16& s, const u16& r) {
+    if (s.empty()) return false;
+    bool h = false, k = false;
+    u16 norm;
+    for (char16_t c : s) {
+        if (!is_kana_cp16(c)) return false;
+        if (c >= 0x30A1 && c <= 0x30FA) k = true;
+        else if (c != 0x30FC) h = true;
+        norm.push_back(hira_cp16(c));
+    }
+    if (h && k) return false;
+    u16 rn;
+    for (char16_t c : r) rn.push_back(hira_cp16(c));
+    return norm == rn;
+}
+bool mixed_kana_script16(const u16& s) {
+    bool h = false, k = false;
+    for (char16_t c : s) {
+        if (c >= 0x3041 && c <= 0x3096) h = true;
+        else if (c >= 0x30A1 && c <= 0x30FA) k = true;
+    }
+    return h && k;
+}
+bool all_kanji16(const u16& s) {
+    if (s.empty()) return false;
+    for (char16_t c : s) if (!is_kanji_cp16(c)) return false;
+    return true;
+}
+int shared_kanji16(const u16& a, const u16& b) {
+    int n = 0;
+    for (char16_t c : a)
+        if (is_kanji_cp16(c) && std::find(b.begin(), b.end(), c) != b.end()) n++;
+    return n;
+}
+bool trailing_kana_suffix16(const u16& c, const u16& r) {
+    bool has_kanji = false;
+    for (char16_t ch : c) has_kanji = has_kanji || is_kanji_cp16(ch);
+    if (!has_kanji) return false;
+    u16 tail;
+    for (size_t i = c.size(); i-- > 0;) {
+        if (!is_kana_cp16(c[i])) break;
+        tail.insert(tail.begin(), hira_cp16(c[i]));
+    }
+    if (tail.size() < 2) return false;
+    u16 rn;
+    for (char16_t ch : r) rn.push_back(hira_cp16(ch));
+    return rn.size() >= tail.size() && rn.compare(rn.size() - tail.size(), tail.size(), tail) == 0;
+}
+bool is_extra_suggestion_kind(int kind) { return kind == 4 || kind == 6 || kind == 7; }
+bool is_variant_of_top16(const u16& r, const u16& top, const u16& c, const Converter* conv) {
+    if (c == top) return true;
+    if (is_extra_surface16(c)) return false;
+    bool jp = false;
+    for (char16_t ch : c) jp = jp || is_kana_cp16(ch) || is_kanji_cp16(ch) || ch == 0x3005 || ch == 0x3007;
+    if (!jp) return false;
+    if (!mixed_kana_script16(top) && uniform_kana_eq16(c, r)) return true;
+    bool has_kanji = false;
+    for (char16_t ch : c) has_kanji = has_kanji || is_kanji_cp16(ch);
+    if (has_kanji) {
+        const int shared = shared_kanji16(top, c);
+        if (shared >= 2) return true;
+        if (shared >= 1 && all_kanji16(top) && all_kanji16(c)) return true;
+        if (trailing_kana_suffix16(c, r)) return true;
+    }
+    if (conv && (conv->same_variant_group(top, c) || conv->same_variant_group(r, c))) return true;
+    return false;
+}
+void order_kana_extras16(const u16& r, std::vector<u16>& cands, const Converter* conv, const std::vector<u16>* fixed = nullptr) {
+    if (!is_kana_reading16(r) || cands.size() < 2) return;
+    const size_t lim = std::min<size_t>(cands.size(), 20);
+    size_t last = 0;
+    u16 anchor;
+    for (size_t i = 1; i < lim; i++) {
+        if (is_extra_surface16(cands[i])) continue;
+        if (is_variant_of_top16(r, cands[0], cands[i], conv)) {
+            last = i;
+            anchor = cands[i];
+        }
+    }
+    if (last == 0) return;
+    std::vector<u16> early, kept;
+    for (size_t i = 0; i < cands.size(); i++) {
+        const bool fixed_extra = fixed && std::find(fixed->begin(), fixed->end(), cands[i]) != fixed->end();
+        if (i > 0 && i < last && is_extra_surface16(cands[i]) && !fixed_extra) early.push_back(cands[i]);
+        else kept.push_back(cands[i]);
+    }
+    if (early.empty()) return;
+    size_t at = cands.size();
+    for (size_t i = 0; i < kept.size(); i++)
+        if (kept[i] == anchor) { at = i + 1; break; }
+    if (at > kept.size()) at = kept.size();
+    kept.insert(kept.begin() + long(at), early.begin(), early.end());
+    cands.swap(kept);
+}
 }  // namespace
 
 u16 greeting_fix(const u16& reading, const u16& surf) {
@@ -163,7 +284,8 @@ static int head_lid(const std::vector<Word>& ws, size_t r0) {
     return -1;
 }
 
-Composer::Composer(Converter* conv, Learning* learning, UserDict* dict) : conv_(conv), learning_(learning), dict_(dict) {
+Composer::Composer(Converter* conv, Learning* learning, UserDict* dict, std::filesystem::path unknown_words)
+    : conv_(conv), learning_(learning), dict_(dict), unknown_(std::move(unknown_words)) {
     // 品詞の記録の無い (前の版の) 学習の表記は、読みと表記だけで網をたどって品詞を決める (2026-11-06)
     if (learning_ && conv_) {
         // 辞書が同じなら品詞も同じなので Composer の間で共有 (別のスレッドの Composer もあるので鍵をかける)
@@ -188,6 +310,147 @@ Composer::Composer(Converter* conv, Learning* learning, UserDict* dict) : conv_(
             return lid;
         });
     }
+    unknown_.on_known_assembly = [this](const u16& r, const u16& s) {
+        if (learning_ && !quiet()) learning_->record(r, s, 2, u16(), -1);
+    };
+    unknown_.on_inferred = [this](const u16& r, const u16& s) {
+        if (quiet() || !unknown_.has_pending_inferred()) return;
+        notice_ = inferred_notice(s, r);
+        notice_id_ = next_notice_id();
+    };
+    unknown_.has_word = [this](const u16& r, const u16& s) { return conv_ && conv_->has_word(r, s); };
+}
+
+bool Composer::unknown_known(const u16& reading, const u16& surface) {
+    if (contains(unknown_.candidates(reading), surface)) return true;
+    if (!conv_) return false;
+    // 学習の印 (直前に確定した断片の表記) を入れずに確かめる。印を入れると、その断片の組み合わせが
+    // 候補に上がって「変換で既に作れる語」と誤認され、未知語として覚えられない (HarmonyOS の canProduce と同じ)
+    return contains(conv_->convert_plain(u16(), reading, kCandidates).cands, surface);
+}
+
+bool Composer::unknown_eligible(const u16& reading, const u16& surface) const {
+    return !quiet() && unknown_.enabled() && options.learn_unknown_words && !reading.empty() && !surface.empty();
+}
+
+void Composer::unknown_sync() {
+    if (!unknown_.enabled()) return;
+    unknown_.learn = options.learn_unknown_words;
+    unknown_.infer = options.infer_readings;
+    if (!unknown_.learn) {
+        if (unknown_.has_pending_inferred()) dismiss_inferred();
+        unknown_.abandon_run();
+        return;
+    }
+    if (!unknown_.infer && unknown_.has_pending_inferred()) dismiss_inferred();
+}
+
+void Composer::clear_notice() {
+    notice_.clear();
+    notice_id_ = next_notice_id();
+}
+
+void Composer::dismiss_inferred() {
+    if (!unknown_.has_pending_inferred()) return;
+    unknown_.cancel_inferred();
+    clear_notice();
+}
+
+bool Composer::confirm_inferred() {
+    if (!unknown_.confirm_inferred()) return false;
+    unknown_save();
+    clear_notice();
+    rebuild_view();
+    return true;
+}
+
+bool Composer::edit_inferred(const u16& reading, const u16& surface) {
+    if (!unknown_.confirm_inferred(reading, surface)) return false;
+    unknown_save();
+    clear_notice();
+    rebuild_view();
+    return true;
+}
+
+void Composer::cancel_inferred() {
+    unknown_.cancel_inferred();
+    clear_notice();
+    rebuild_view();
+}
+
+void Composer::unknown_observe_segment(const u16& reading, const u16& surface) {
+    unknown_sync();
+    if (!options.learn_unknown_words) return;
+    const bool quasi = unknown_.is_quasi(reading, surface);
+    if (unk_trace)
+        unk_trace("observe_segment", reading, surface,
+                  std::string("enabled=") + (unknown_.enabled() ? "1" : "0") + " quiet=" + (quiet() ? "1" : "0") +
+                      " eligible=" + (unknown_eligible(reading, surface) ? "1" : "0") + " infer=" + (unknown_.infer ? "1" : "0") +
+                      " quasi=" + (quasi ? "1" : "0"));
+    if (quasi) unknown_.confirm_quasi(reading, surface);
+    unknown_.observe(reading, surface, [this](const u16& r, const u16& s) { return unknown_known(r, s); });
+}
+
+void Composer::unknown_observe_frozen() {
+    if (quiet() || !unknown_.enabled() || !options.learn_unknown_words) return;
+    unknown_sync();
+    for (const auto& f : frozen_) unknown_observe_segment(f.reading, f.surface);
+}
+
+void Composer::unknown_observe_tail(const u16& reading, const u16& surface) {
+    if (!unknown_eligible(reading, surface) || contains(sugg_set_, surface) || is_completion(reading, surface)) return;
+    unknown_observe_segment(reading, surface);
+}
+
+void Composer::unknown_save() {
+    // 組み立てた読みが消した読みと合ったら、次の打鍵を待たずに確定のその場で判定する (知らせを確定の直後に出す)
+    if (unknown_.enabled() && unknown_.run_matches_abandoned()) { unknown_end_run(); return; }
+    if (unknown_.enabled()) unknown_.save();
+}
+
+void Composer::unknown_end_run() {
+    if (!unknown_.enabled()) return;
+    unknown_sync();
+    unknown_.end_run([this](const u16& r, const u16& s) { return unknown_known(r, s); });
+    unknown_save();
+}
+
+void Composer::unknown_abandon_run() {
+    if (unknown_.enabled()) unknown_.abandon_run();
+}
+
+void Composer::unknown_note_commit() {
+    if (!unknown_.enabled()) return;
+    unknown_sync();
+    unknown_.note_commit();
+}
+
+// 読みを消し切って確定せずに戻った: 消した読みを一度だけ覚える。
+void Composer::unknown_note_abandoned() {
+    if (!unknown_.enabled() || quiet() || composing_watermark_.empty()) {
+        if (unk_trace)
+            unk_trace("note_abandoned", composing_watermark_, u16(),
+                      std::string("stored=0 enabled=") + (unknown_.enabled() ? "1" : "0") + " quiet=" + (quiet() ? "1" : "0") +
+                          " watermark_len=" + std::to_string(composing_watermark_.size()));
+        return;
+    }
+    unknown_sync();
+    unknown_.note_abandoned_reading(composing_watermark_);
+    if (unk_trace)
+        unk_trace("note_abandoned", composing_watermark_, u16(),
+                  std::string("stored=") + (unknown_.abandoned_reading() == composing_watermark_ ? "1" : "0") +
+                      " infer=" + (unknown_.infer ? "1" : "0") + " enabled=1 quiet=0");
+}
+
+// 固定した前の分 (確定した所) を残して、残りの読みを消し切った: 残りの読みを覚える。
+void Composer::unknown_note_deleted_tail() {
+    if (!unknown_.enabled() || quiet() || frozen_.empty()) return;
+    unknown_sync();
+    if (!options.learn_unknown_words || !unknown_.infer) return;
+    const u16 prefix = frozen_reading();
+    if (prefix.empty() || composing_watermark_.size() <= prefix.size()) return;
+    if (composing_watermark_.compare(0, prefix.size(), prefix) != 0) return;
+    unknown_.note_deleted_tail(composing_watermark_.substr(prefix.size()));
 }
 
 
@@ -204,8 +467,13 @@ bool Composer::will_handle_for(int state, bool post_empty, const KeyEvent& ev) {
     return true;
 }
 
+// テンキーの直接入力で扱う字 (数字と + - * / .)
+static bool numpad_direct_char(char16_t c) { return is_digit(c) || c == u'+' || c == u'-' || c == u'*' || c == u'/' || c == u'.'; }
+
 bool Composer::press(const KeyEvent& ev) {
     if (!will_handle(ev)) return false;
+    unknown_sync();
+    if (unknown_.enabled() && unknown_.has_pending_inferred()) dismiss_inferred();
     last_commit_ = {};   // 取り消せるのは確定の直後だけ (このキーで確定したらまた覚える)
     bool handled = false;
     switch (state_) {
@@ -218,11 +486,17 @@ bool Composer::press(const KeyEvent& ev) {
                 bool full = ev.shift != options.space_fullwidth;
                 if (options.space_literal && !history_.empty()) full = history_.back() >= 0x80;   // 前の字に合わせる
                 commit_text(full ? u"　" : u" ");
+                if (full) unknown_end_run();
                 handled = true;
             } else if (ev.key == Key::Char) {
-                start_input();
-                type_char(ev.ch, ev.raw);
-                handled = true;
+                if (ev.raw && options.numpad == 3 && numpad_direct_char(ev.ch)) {   // テンキーの直接入力: 打っていないときは半角のまますぐ確定
+                    commit_text(u16(1, ev.ch));
+                    handled = true;
+                } else {
+                    start_input();
+                    type_char(ev.ch, ev.raw);
+                    handled = true;
+                }
             }
             break;
         case State::Input: handled = press_input(ev); break;
@@ -240,6 +514,8 @@ bool Composer::press(const KeyEvent& ev) {
 }
 
 void Composer::start_input() {
+    // 消して諦めた読みを組み立て直し切っていたら、次の入力を始める前に判定して知らせる
+    if (unknown_.enabled() && unknown_.run_matches_abandoned()) unknown_end_run();
     post_.clear();
     u16 c = context_ ? context_() : u16();
     ctx_ = tail(c.empty() ? history_ : c, options.ctx_max);
@@ -255,6 +531,7 @@ void Composer::start_input() {
     live_read_.clear();
     live_pending_ = false;
     prev_segs_.clear();
+    composing_watermark_.clear();
 }
 
 void Composer::insert(const u16& t) {
@@ -294,7 +571,7 @@ void Composer::flush_romaji() {
 void Composer::type_char(char16_t c, bool raw) {
     if (raw_valid_ && caret_ == kana_.size()) raw_.push_back(c);
     else raw_valid_ = false;
-    if (raw) {   // テンキー: 詳細設定で半角・数字の設定に合わせる・全角
+    if (raw) {   // テンキー: 詳細設定で半角・数字の設定に合わせる・全角 (直接入力は打っている間は半角を読みに足す)
         flush_romaji();
         const bool full = options.numpad == 2 || (options.numpad == 1 && options.digits_fullwidth);
         insert(u16(1, full && c > 0x20 && c < 0x7F ? char16_t(c + 0xFEE0) : c));
@@ -370,10 +647,14 @@ void Composer::commit_shown() {
         u16 t = live_top_;
         log({"commit", kana_, t, ctx_, live_cands_, 0, {}, "live"});
         confirm_live(t);
+        unknown_observe_frozen();
+        unknown_observe_tail(kana_, t);
+        unknown_save();
         commit_text(frozen_surface() + t);
         to_idle();
         return;
     }
+    unknown_end_run();
     log({"raw", kana_, kana_, ctx_});
     confirm_frozen();
     confirm_learned(kana_, kana_, conv_ctx());
@@ -474,9 +755,13 @@ bool Composer::press_input(const KeyEvent& ev) {
             return true;
         case Key::Escape:
             log({"clear", frozen_reading() + kana_ + romaji_.pending(), u16(), ctx_});
-            if (!cancel_reconvert()) to_idle();
+            if (!cancel_reconvert()) {
+                unknown_note_abandoned();
+                to_idle();
+            }
             return true;
-        case Key::Backspace:
+        case Key::Backspace: {
+            const bool had_kana = !kana_.empty();
             heat_quiet_ = 4;   // 打ち間違いを消して打ち直す間は熱を足さない (12/15 ユーザー「タイポして打ち直すと超加熱される」)
             if (romaji_.pending().empty() && caret_ == 0) unfreeze_last();   // 固定した所を消す: 最後の文節を読みに戻す
             // 最後に打ったキーを取り消す: 打ったキー (raw_) から 1 キー抜いて、ローマ字を打ち直した形にする。キーの並びを使い続けられる
@@ -493,13 +778,26 @@ bool Composer::press_input(const KeyEvent& ev) {
                 caret_--;
                 raw_valid_ = false;
             }
-            if (kana_.empty() && romaji_.pending().empty() && frozen_.empty()) to_idle();
+            if (kana_.empty() && romaji_.pending().empty() && frozen_.empty()) {
+                unknown_note_abandoned();
+                to_idle();
+            } else if (kana_.empty() && romaji_.pending().empty() && !frozen_.empty() && had_kana) {
+                unknown_note_deleted_tail();
+            }
             return true;
-        case Key::Delete:
+        }
+        case Key::Delete: {
+            const bool had_kana = !kana_.empty();
             flush_romaji();
             if (caret_ < kana_.size()) { kana_.erase(caret_, 1); raw_valid_ = false; }
-            if (kana_.empty() && frozen_.empty()) to_idle();
+            if (kana_.empty() && frozen_.empty()) {
+                unknown_note_abandoned();
+                to_idle();
+            } else if (kana_.empty() && !frozen_.empty() && had_kana) {
+                unknown_note_deleted_tail();
+            }
             return true;
+        }
         case Key::Left:
         case Key::Right:
             // 空白キーで変換しない (space_literal) ときは、矢印キーで文節に分ける変換に入る (ユーザー 2026-10-23「変換変更は矢印キーで起動
@@ -668,6 +966,11 @@ bool Composer::press_convert(const KeyEvent& ev) {
                 }
                 return true;
             }
+            if (ev.raw && options.numpad == 3 && numpad_direct_char(ev.ch)) {   // テンキーの直接入力: 変換を確定してから数字をそのまま確定
+                commit_all();
+                commit_text(u16(1, ev.ch));
+                return true;
+            }
             // 変換中に次の字を打った: 確定してから打ち始める (文脈は確定した文まで)
             u16 carry = ctx_;
             for (auto& x : segs_) carry += x.surface;
@@ -721,12 +1024,15 @@ bool Composer::press_convert(const KeyEvent& ev) {
             back_to_input();
             return true;
         case Key::Delete:   // Ctrl+Delete: 選んでいる候補を消す (MS-IME と同じ。読みのまま・カタカナは消さない)
-            if (ev.ctrl && learning_) {
+            if (ev.ctrl && (learning_ || unknown_.enabled())) {
                 if (!s.loaded) load_cands(focus_);
                 if (s.cands.empty()) return true;
                 const u16 x = s.cands[size_t(std::max(0, std::min(s.sel, int(s.cands.size()) - 1)))];
                 if (x == s.reading || x == to_katakana(s.reading)) return true;
-                if (!quiet()) learning_->hide(s.reading, x, !options.private_mode);
+                if (!quiet()) {
+                    if (learning_) learning_->hide(s.reading, x, !options.private_mode);
+                    if (unknown_.enabled() && unknown_.forget(s.reading, x)) unknown_save();
+                }
                 log({"hide", s.reading, x, left_context(focus_), s.cands, s.sel});
                 const size_t at = size_t(std::find(s.cands.begin(), s.cands.end(), x) - s.cands.begin());
                 if (at < s.scores.size()) s.scores.erase(s.scores.begin() + long(at));
@@ -762,6 +1068,7 @@ bool Composer::press_convert(const KeyEvent& ev) {
 }
 
 u16 Composer::sugg_note(const u16& x) const {
+    if (contains(live_quasi_, x)) return u"組み立て中";
     // 候補の右に薄い字で添える種類 (Windows・Linux。スマホの青枠の代わり。2026-10-14)
     for (auto& pn : proof_notes_) if (pn.first == x) return pn.second;   // 校正: 理由 (二重敬語・慣用句・重言 …)
     if ((!typo_top_.empty() && x == typo_top_) || contains(sugg_typo_, x)) return u"もしかして";
@@ -823,6 +1130,9 @@ void Composer::select_candidate(int index) {
             learn_picked_words(c);
             new_learn_.push_back(learning_->record(kana_, c, 2, conv_ctx(), head_lid(conv_->path_pos(kana_, c), 0)));
         }
+        unknown_observe_frozen();
+        unknown_observe_tail(kana_, c);
+        unknown_save();
         if (flow && !quiet() && contains(sugg_set_, c)) flow->record_suggest(c);
         commit_text(frozen_surface() + c);
         to_idle();
@@ -854,6 +1164,7 @@ static u16 frozen_prefix_reading(const std::vector<Word>& ws) {
 // 字を打っている間は変換を待つ。消す・動かすなどのキーでは、今までどおりその場で変換する
 void Composer::after_input(bool typed) {
     live_pending_ = typed && options.live_wait && options.live_display;
+    if (state_ == State::Input && typed && !kana_.empty()) composing_watermark_ = frozen_reading() + kana_;
     if (!live_pending_) update_live();
 }
 
@@ -883,6 +1194,7 @@ void Composer::update_live() {
     // 打っている間の変換は、候補の窓 (live) かリアルタイム変換 (live_display) のどちらかで要る。窓とは別に選べる (ユーザー 2026-10-14)
     if (!(options.live || options.live_display) || state_ != State::Input || !conv_ || kana_.empty()) {
         live_cands_.clear();
+        live_quasi_.clear();
         live_key_.clear();
         return;
     }
@@ -1032,6 +1344,14 @@ void Composer::update_live() {
         live_sugg_kinds_.swap(k2);
     }
     std::vector<u16> cands = c.cands;
+    std::vector<u16> fixed_extras;
+    if (unknown_.enabled()) {
+        size_t at = std::min<size_t>(1, cands.size());
+        for (auto& x : unknown_.candidates(kana_))
+            if (!contains(cands, x)) {
+                cands.insert(cands.begin() + long(at++), x);
+            }
+    }
     add_brackets(kana_, cands);   // 学習の並べ替えより前に (よく選ぶ括弧が上に来るように)
     if (learning_) cands = learning_->apply_order(kana_, cands);
     prefer_greetings(kana_, cands);
@@ -1088,15 +1408,43 @@ void Composer::update_live() {
     sugg_typo_.clear();
     date_cands_.clear();
     proof_notes_.clear();
+    size_t delay_last = 0;
+    u16 delay_anchor;
+    const bool delay_extras = is_kana_reading16(kana_) && !cands.empty();
+    if (delay_extras) {
+        const size_t lim = std::min<size_t>(cands.size(), 20);
+        for (size_t i = 1; i < lim; i++) {
+            if (is_extra_surface16(cands[i])) continue;
+            if (is_variant_of_top16(kana_, cands[0], cands[i], conv_)) {
+                delay_last = i;
+                delay_anchor = cands[i];
+            }
+        }
+    }
     size_t at = 2;
+    std::vector<size_t> delayed;
     for (size_t si = 0; si < live_sugg_.size(); si++) {
         const u16& s = live_sugg_[si];
         if (contains(cands, s)) continue;
+        if (delay_last > 0 && is_extra_suggestion_kind(live_sugg_kinds_[si])) {
+            delayed.push_back(si);
+            continue;
+        }
         if (live_sugg_kinds_[si] == 1) sugg_typo_.push_back(s);
         if (at > cands.size()) at = cands.size();
         cands.insert(cands.begin() + long(at), s);
         at += 2;
         sugg_set_.push_back(s);
+    }
+    if (!delayed.empty() && !delay_anchor.empty()) {
+        auto it = std::find(cands.begin(), cands.end(), delay_anchor);
+        size_t pos = it != cands.end() ? size_t(it - cands.begin()) + 1 : std::min<size_t>(cands.size(), delay_last + 1);
+        for (size_t si : delayed) {
+            const u16& s = live_sugg_[si];
+            if (contains(cands, s)) continue;
+            cands.insert(cands.begin() + long(pos++), s);
+            sugg_set_.push_back(s);
+        }
     }
     // 校正 (2026-11-28): 1 位の文に二重敬語・慣用句の誤り・重言があれば、直した文を 1 位の直後に。1 位は変えない・選んでも学習しない
     if (proof_ && options.proofread && !cands.empty()) {
@@ -1114,7 +1462,11 @@ void Composer::update_live() {
     if (dict_ && raw_valid_ && !raw_.empty() && frozen_.empty()) {
         const u16 k = latin_key(raw_);
         u16 hit;
-        if (k.size() >= 2) hit = dict_->latin_find(k);
+        bool keep_hit = false;
+        if (k.size() >= 2) {
+            hit = dict_->latin_find(k);
+            keep_hit = !hit.empty();
+        }
         // 辞書の英字の語も、2 字目以降に大文字があり小文字も混ざる書き方 (OpenAI・YouTube・iPhone) なら同じく 2 番目に。
         // 全部小文字 (same)・頭だけ大文字 (Radon)・全部大文字 (ZETTON・AKASHI) は日本語の読みとぶつかって誤爆した (camel)
         if (hit.empty() && k.size() >= 2 && conv_) {
@@ -1141,6 +1493,7 @@ void Composer::update_live() {
                     typed += letter && ((kc >= u'a' && kc <= u'z') || (kc >= u'A' && kc <= u'Z')) ? kc : c;
                 }
                 hit = typed;
+                keep_hit = true;
             }
         }
         if (!hit.empty()) {
@@ -1155,8 +1508,16 @@ void Composer::update_live() {
             const bool exact = keys == bare && std::any_of(keys.begin(), keys.end(), [](char16_t c) { return c >= u'A' && c <= u'Z'; });
             cands.insert(cands.begin() + long(std::min<size_t>(exact ? 0 : 1, cands.size())), hit);
             if (exact) live_top_ = hit;   // リアルタイム変換の見え方も
+            if (keep_hit) fixed_extras.push_back(hit);
         }
     }
+    live_quasi_.clear();
+    if (unknown_.enabled()) {
+        live_quasi_ = unknown_.quasi_candidates(kana_);
+        for (auto& x : live_quasi_)
+            if (!contains(cands, x)) cands.push_back(x);
+    }
+    order_kana_extras16(kana_, cands, conv_, &fixed_extras);
     live_cands_ = std::move(cands);
 }
 
@@ -1754,6 +2115,8 @@ void Composer::load_cands(size_t i) {
     Seg& s = segs_[i];
     std::vector<u16> list;
     if (dict_) for (auto& w : dict_->lookup(s.reading)) push_unique(list, w);
+    if (unknown_.enabled() && s.tail_r.empty())
+        for (auto& w : unknown_.candidates(s.reading)) push_unique(list, w);
     if (segs_.size() == 1 && !whole_.empty()) {
         for (auto& c : whole_) push_unique(list, c);
     } else if (conv_) {
@@ -2033,7 +2396,11 @@ void Composer::commit_all() {
         } else {
             confirm_learned(s.reading, s.surface, left, lid);
         }
+        if (unknown_eligible(s.reading, s.surface) && !contains(sugg_set_, s.surface) && !contains(s.rephr, s.surface) &&
+            !is_completion(s.reading, s.surface))
+            unknown_observe_segment(s.reading, s.surface);
     }
+    unknown_save();
     if (on_log) {
         int idx = -1;
         for (size_t i = 0; i < first_cands_.size(); i++) if (first_cands_[i] == t) idx = int(i);
@@ -2068,6 +2435,7 @@ static u16 settle_spaces(u16 s) {
 
 void Composer::commit_text(const u16& t0) {
     const u16 t = options.space_literal ? settle_spaces(t0) : t0;
+    if (!t0.empty()) unknown_note_commit();
     commit_ += t;
     if (!t.empty() && !kana_.empty() && t != kana_) last_commit_ = {t, frozen_reading() + kana_};
     else last_commit_ = {};
@@ -2127,6 +2495,7 @@ u16 Composer::reading_of(const u16& text) const {
 
 bool Composer::start_reconvert(const u16& reading, const u16& original) {
     if (reading.empty() || state_ != State::Idle) return false;
+    unknown_abandon_run();
     start_input();
     insert(reading);
     raw_valid_ = false;   // 打ったキーの並びが無い
@@ -2195,6 +2564,13 @@ u16 Composer::romaji_reading(const u16& text) const {
 }
 
 void Composer::passthrough(const KeyEvent& ev) {
+    if (state_ == State::Idle && unknown_.enabled()) {
+        if (ev.key == Key::Backspace) {
+            if (!unknown_.truncate()) unknown_.abandon_run();
+        } else if (ev.key == Key::Enter) {
+            unknown_end_run();
+        }
+    }
     last_commit_ = {};
     // 確定した文字を後ろから消している (確定した分より多く消したり、ほかのキーを押したら打ち直しではない)
     if (ev.key == Key::Backspace && !retype_.surface.empty() && !retype_.erased) {
@@ -2209,6 +2585,17 @@ void Composer::passthrough(const KeyEvent& ev) {
     post_.clear();
     flow->save();
     rebuild_view();
+}
+
+void Composer::reset_history() {
+    dismiss_inferred();
+    history_.clear();
+    post_.clear();
+    last_commit_ = {};
+    retype_ = {};
+    composing_watermark_.clear();
+    unknown_end_run();
+    if (flow) flow->reset();
 }
 
 void Composer::heat_update(const Conversion& c) {
@@ -2270,8 +2657,10 @@ void Composer::to_idle() {
     alpha_run_ = false;
     live_key_.clear();
     live_cands_.clear();
+    live_quasi_.clear();
     live_read_.clear();
     live_pending_ = false;
+    composing_watermark_.clear();
     live_sugg_.clear();
     sugg_focus_ = -1;
     live_sugg_kinds_.clear();
@@ -2281,6 +2670,7 @@ void Composer::to_idle() {
 }
 
 void Composer::finish() {
+    dismiss_inferred();
     if (state_ == State::Input) {
         flush_romaji();
         // ライブ変換で変換した文が見えているなら、それで確定する (Enter と同じ)。英語入力に切り替えたときに、
@@ -2289,8 +2679,12 @@ void Composer::finish() {
         if (live_shown()) {
             log({"commit", kana_, live_top_, ctx_, live_cands_, 0, {}, "live"});
             confirm_live(live_top_);
+            unknown_observe_frozen();
+            unknown_observe_tail(kana_, live_top_);
+            unknown_save();
             commit_text(frozen_surface() + live_top_);
         } else {
+            unknown_end_run();
             confirm_frozen();
             confirm_learned(kana_, kana_, conv_ctx());
             commit_text(frozen_surface() + kana_);
@@ -2299,11 +2693,14 @@ void Composer::finish() {
     } else if (state_ == State::Convert) {
         commit_all();
     }
+    unknown_end_run();
     rebuild_view();
 }
 
 void Composer::cancel() {
+    dismiss_inferred();
     to_idle();
+    unknown_end_run();
     rebuild_view();
 }
 
@@ -2323,7 +2720,15 @@ bool Composer::live_stale() const {
 }
 
 void Composer::rebuild_view() {
+    unknown_sync();
     View v;
+    v.notice = notice_;
+    v.notice_id = notice_id_;
+    if (unknown_.has_pending_inferred()) {
+        const auto& p = unknown_.pending_inferred();
+        if (p.reading != u16()) v.notice_reading = p.reading;
+        if (p.surface != u16()) v.notice_surface = p.surface;
+    }
     if (state_ == State::Idle) v.post = post_;
     if (state_ == State::Input) {
         const u16& p = romaji_.pending();
@@ -2385,6 +2790,7 @@ void Composer::rebuild_view() {
             v.cand_open = true;
             v.cands = live_cands_;
             for (auto& x : v.cands) v.cand_notes.push_back(sugg_note(x));
+            v.cand_inferred = unknown_.enabled() ? unknown_.inferred_flags(kana_, v.cands) : std::vector<bool>(v.cands.size(), false);
             v.cand_sel = -1;
         }
     } else if (state_ == State::Convert) {
@@ -2401,6 +2807,7 @@ void Composer::rebuild_view() {
             const Seg& fs = segs_[focus_];
             if (segs_.size() == 1 || !fs.rephr.empty())
                 for (auto& x : v.cands) v.cand_notes.push_back(contains(fs.rephr, x) ? u16(u"言い換え") : segs_.size() == 1 ? sugg_note(x) : u16());
+            v.cand_inferred = unknown_.enabled() ? unknown_.inferred_flags(fs.reading, v.cands) : std::vector<bool>(v.cands.size(), false);
             v.cand_sel = segs_[focus_].sel;
             v.cand_short = segs_[focus_].tree_k;
             v.cand_scores = segs_[focus_].scores;

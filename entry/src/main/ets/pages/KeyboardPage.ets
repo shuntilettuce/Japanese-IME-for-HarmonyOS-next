@@ -3,7 +3,9 @@ import { promptAction } from '@kit.ArkUI';
 import { InputHandler, InputState, InputMode, applyKeyboardWidthsForVp } from '../ime/KeyboardController';
 import { CandidateBar } from '../components/CandidateBar';
 import { PredictionBar } from '../components/PredictionBar';
+import { NewWordConfirmBar } from '../components/NewWordConfirmBar';
 import { KeyboardView } from '../components/KeyboardView';
+import { GodanKeyboardView } from '../components/GodanKeyboardView';
 import { FlickKeyboardView } from '../components/FlickKeyboardView';
 import { AlphabetFlickKeyboardView } from '../components/AlphabetFlickKeyboardView';
 import { SymbolView } from '../components/SymbolView';
@@ -14,8 +16,11 @@ import { ExpandedCandidateView } from '../components/ExpandedCandidateView';
 import { SettingsBar } from '../components/SettingsBar';
 import { LayoutAdjustBar } from '../components/LayoutAdjustBar';
 import { DictEditBar } from '../components/DictEditBar';
+import { SuppressedAddBar } from '../components/SuppressedAddBar';
 import { SettingsStore, KeyboardSettings } from '../ime/SettingsStore';
 import { InputLog, DEBUG_INPUT_LOG } from '../ime/InputLog';
+import { VoicePanel } from '../components/VoicePanel';
+import { VoiceChip } from '../components/CandidateBar';
 import { kbTheme } from '../components/Theme';
 import { JP_FONT_FAMILY, registerJpFont } from '../components/JpFont';
 
@@ -59,8 +64,11 @@ struct KeyboardPage {
   @StorageLink('inputMode') inputMode: string = InputMode.HIRAGANA;
   @StorageLink('composingText') composingText: string = '';
   @StorageLink('pendingRomaji') pendingRomaji: string = '';
+  // ライブ変換で見せている候補 (空なら入力中の読みのまま)
+  @StorageLink('liveTopText') liveTopText: string = '';
   @StorageLink('showComposingPanel') showComposingPanel: boolean = true;
   @StorageLink('candidates') candidates: string[] = [];
+  @StorageLink('pendingInferredActive') pendingInferredActive: boolean = false;
   @StorageLink('predictions') predictions: string[] = [];
   @StorageLink('selectedCandidateIndex') selectedIndex: number = 0;
   @StorageLink('isLandscape') isLandscape: boolean = false;
@@ -81,10 +89,16 @@ struct KeyboardPage {
   @StorageLink('bracketCloseMode') bracketCloseMode: string = 'pair';
   // 辞書の登録欄をキーボードの上に出しているか (DictEditBar 参照)。
   @StorageLink('dictEditMode') dictEditMode: boolean = false;
+  // 削除した候補に手で足す欄をキーボードの上に出しているか (SuppressedAddBar 参照)。
+  @StorageLink('suppressAddMode') suppressAddMode: boolean = false;
+  // キーボードの下の余白 (dp)。固定表示のときだけ下を空ける。
+  @StorageLink('bottomExtraDp') bottomExtraDp: number = 0;
   @StorageLink('bunsetsuTexts') bunsetsuTexts: string[] = [];
   @StorageLink('bunsetsuCurrent') bunsetsuCurrent: number = 0;
   @StorageLink('isDark') isDark: boolean = false;
   @StorageLink('clipboardPreview') clipboardPreview: string = '';
+  @StorageLink('voiceShowing') voiceShowing: boolean = false;
+  @StorageLink('voiceEnabled') voiceEnabled: boolean = false;
   @StorageLink('oneHandedMode') oneHandedMode: boolean = false;
   @StorageLink('oneHandedSide') oneHandedSide: string = 'right';
   @StorageLink('candidateExpanded') candidateExpanded: boolean = false;
@@ -141,6 +155,11 @@ struct KeyboardPage {
   // HEIGHT_RATIO 参照。
   // 入力中の文字列の帯の幅 (vp)。長い入力を帯に収めるための字間の計算に使う
   @State composingStripWidthVp: number = 0;
+
+  // 入力中のかなの行に出す文字列 (ライブ変換で見せている候補があればそれ + 打ちかけのローマ字)
+  private composingDisplay(): string {
+    return (this.liveTopText.length > 0 ? this.liveTopText : this.composingText) + this.pendingRomaji;
+  }
 
   // 入力中の文字列が帯からはみ出すとき、文字の横幅を縮めて全体を収める (字は重ならない)。
   // 文字列の本来の幅 (vp) と、横の縮小率 (1 = 縮めない) を返す。縮めるのは 0.4 倍まで
@@ -234,13 +253,23 @@ struct KeyboardPage {
       console.info('shuntiIME KeyboardPage settings reload applied', JSON.stringify(s));
       AppStorage.setOrCreate('kanaKeyboardLayout', s.kanaKeyboardLayout);
       AppStorage.setOrCreate('alphabetKeyboardLayout', s.alphabetKeyboardLayout);
+      AppStorage.setOrCreate('godanMirror', s.godanMirror);
       AppStorage.setOrCreate('oneHandedMode', s.oneHandedMode);
       AppStorage.setOrCreate('oneHandedSide', s.oneHandedSide);
       AppStorage.setOrCreate('numericPadEnabled', s.numericPadEnabled);
       AppStorage.setOrCreate('themeMode', s.themeMode);
       AppStorage.setOrCreate('keyChromeEnabled', s.keyChromeEnabled);
+      AppStorage.setOrCreate('liveDisplay', s.liveDisplay);
+      AppStorage.setOrCreate('liveWait', s.liveWait);
       AppStorage.setOrCreate('flickHintsEnabled', s.flickHintsEnabled);
       AppStorage.setOrCreate('bracketCloseMode', s.bracketCloseMode);
+      AppStorage.setOrCreate('voiceEnabled', s.voiceEnabled);
+      AppStorage.setOrCreate('voiceLearn', s.voiceLearn);
+      InputHandler.getInstance().applyLearnUnknownWords(s.learnUnknownWords);
+      InputHandler.getInstance().applyInferReadings(s.inferReadings);
+      AppStorage.setOrCreate('hapticStrength', s.hapticStrength);
+      AppStorage.setOrCreate('keyboardWidthPercent', s.keyboardWidthPercent);
+      AppStorage.setOrCreate('bottomExtraDp', s.bottomExtraDp);
       // かなの表示先は決め打ち (設定は廃止、2026-10-14)。入力欄の対応状況は InputHandler が混ぜる
       InputHandler.getInstance().applyComposingDisplay(false, true);
       InputHandler.getInstance().setThemeMode(s.themeMode);
@@ -284,6 +313,9 @@ struct KeyboardPage {
           inputMode: this.inputMode,
           isLandscape: this.isLandscape
         })
+          .hitTestBehavior(this.keyboardSubMode === 'layoutAdjust' ? HitTestMode.None : HitTestMode.Default)
+      } else if (this.kanaKeyboardLayout === 'GODAN' && this.inputMode !== InputMode.ALPHANUMERIC) {
+        GodanKeyboardView()
           .hitTestBehavior(this.keyboardSubMode === 'layoutAdjust' ? HitTestMode.None : HitTestMode.Default)
       } else if (this.kanaKeyboardLayout === 'FLICK' && this.inputMode !== InputMode.ALPHANUMERIC) {
         FlickKeyboardView({
@@ -543,6 +575,9 @@ struct KeyboardPage {
           if (this.dictEditMode) {
             DictEditBar()
           }
+          if (this.suppressAddMode) {
+            SuppressedAddBar()
+          }
           // Preview bar
           if (this.inputState === InputState.BUNSETSU) {
             // Two-row preview: segment chips on top, candidates below
@@ -595,7 +630,7 @@ struct KeyboardPage {
                         .fontColor(kbTheme(this.isDark).textSecondary)
                         .maxLines(1)
                     } else {
-                      Text(this.composingText + this.pendingRomaji)
+                      Text(this.composingDisplay())
                         .fontFamily(JP_FONT_FAMILY)
                         .fontSize(this.isLandscape ? 12 : 16)
                         .fontWeight(FontWeight.Medium)
@@ -603,14 +638,14 @@ struct KeyboardPage {
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Clip })
                         .padding({ left: 12, right: 8 })
-                        .border((this.composingText + this.pendingRomaji).length > 0 ?
+                        .border(this.composingDisplay().length > 0 ?
                           { width: { bottom: 2 }, color: kbTheme(this.isDark).accent } :
                           { width: { bottom: 0 } })
                         // はみ出すときは本来の幅で並べてから横だけ縮める (左端を基準に)
-                        .width(this.composingFit(this.composingText + this.pendingRomaji)[1] < 1
-                          ? this.composingFit(this.composingText + this.pendingRomaji)[0] + 24 : '100%')
-                        .layoutWeight(this.composingFit(this.composingText + this.pendingRomaji)[1] < 1 ? 0 : 1)
-                        .scale({ x: this.composingFit(this.composingText + this.pendingRomaji)[1], y: 1, centerX: 0, centerY: '50%' })
+                        .width(this.composingFit(this.composingDisplay())[1] < 1
+                          ? this.composingFit(this.composingDisplay())[0] + 24 : '100%')
+                        .layoutWeight(this.composingFit(this.composingDisplay())[1] < 1 ? 0 : 1)
+                        .scale({ x: this.composingFit(this.composingDisplay())[1], y: 1, centerX: 0, centerY: '50%' })
                     }
                   }
                   Blank()
@@ -662,8 +697,15 @@ struct KeyboardPage {
 
               // Candidate bar row + layout toggle
               Row() {
+                // 声の入力: 何も入力していない時に候補バーの左端にマイク (Android 版と同じ)
+                if (this.voiceEnabled && this.inputState === InputState.IDLE) {
+                  VoiceChip({ barHeightVp: this.candidateBarHeightVp() })
+                    .margin({ left: 4 })
+                }
                 Row() {
-                  if (this.candidates.length > 0) {
+                  if (this.pendingInferredActive && !this.dictEditMode) {
+                    NewWordConfirmBar({ barHeightVp: this.candidateBarHeightVp() })
+                  } else if (this.candidates.length > 0) {
                     CandidateBar({
                       candidates: this.candidates,
                       selectedIndex: this.selectedIndex,
@@ -803,7 +845,14 @@ struct KeyboardPage {
           // applyKeyboardWidthsForVp system: each inner view still measures and
           // lays out its keys at full intended size, then this wrapper visually
           // (and for hit-testing) scales the whole thing down toward one side.
-          this.KeyboardArea()
+          // 声の入力をしている間は、キーボードの場所に声の画面を出す (Android 版 VoicePanel と同じ)
+          if (this.voiceShowing) {
+            VoicePanel()
+              .width('100%')
+              .layoutWeight(1)
+          } else {
+            this.KeyboardArea()
+          }
         }
       }
       .width(this.floatingMode ? this.floatingCardWVp : '100%')
@@ -816,6 +865,7 @@ struct KeyboardPage {
         x: this.floatingMode ? FLOATING_MARGIN_VP : 0,
         y: this.floatingMode ? FLOATING_MARGIN_VP : 0,
       })
+      .padding({ bottom: this.floatingMode ? 0 : Math.min(48, Math.max(0, this.bottomExtraDp)) })
       .backgroundColor(kbTheme(this.isDark).panelBg)
       // フローティング中だけ、画面下端に張り付いた通常のキーボードとは
       // 見た目でも区別が付くよう角丸+縁取り+影を付ける (「デザインが馴染

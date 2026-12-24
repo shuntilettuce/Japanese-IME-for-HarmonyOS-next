@@ -24,12 +24,15 @@ export interface KkcResult {
   /** 提案の種類: 1 = 打ち間違いの直し、2 = 日付・時刻、3 = 住所 */
   suggKinds?: number[];
 }
-/** 変換 (呼んだスレッドで。時間の内訳は 0)。文節を選ぶとき・語を作れるかを確かめるときに */
-export const convert: (ctx: string, kana: string, max: number) => KkcResult;
-/** 変換 (裏のスレッドで。UI を止めない) */
-export const convertAsync: (ctx: string, kana: string, max: number) => Promise<KkcResult>;
+/** 変換 (呼んだスレッドで。時間の内訳は 0)。文節を選ぶとき・語を作れるかを確かめるときに。
+ * keys・span = 打ったキーと、読みの字ごとの「その字までのキーの数」(読みに英字が残るときだけ。kkc_set_keys) */
+export const convert: (ctx: string, kana: string, max: number, keys?: string, span?: number[]) => KkcResult;
+/** 変換 (裏のスレッドで。UI を止めない)。keys・span = 打ったキーと、読みの字ごとの「その字までのキーの数」(kkc_set_keys) */
+export const convertAsync: (ctx: string, kana: string, max: number, keys?: string, span?: number[]) => Promise<KkcResult>;
 /** 予測: 読みが prefix で始まり、あと maxExtra 字までの辞書の語を、よく使う順に最大 maxOut 個 */
 export const complete: (prefix: string, maxExtra: number, maxOut: number) => string[];
+/** 読み・表記の語が辞書にあるか (PC 版 Converter::has_word。未知語の MID 照合に使う) */
+export const hasWord: (reading: string, surface: string) => boolean;
 /** ユーザー辞書を入れ直す。forms は [読み, 表記, 代表語の読み, 代表語の表記] を 4 つずつ並べたもの。入った形の数を返す。
  * lids は形ごとの品詞の左 ID (省略可)。0 以上の形は辞書のその品詞の仲間の項目として置く */
 export const setUserWords: (forms: string[], bonus: number, lids?: number[]) => number;
@@ -56,6 +59,20 @@ export const aiLearnAsync: (ctx: string, reading: string, text: string) => Promi
 /** AI学習で育てた中身を消す (学習のリセット。オフでも消す)。使っていれば初めの値に戻す */
 export const aiForget: (path: string) => boolean;
 export const close: () => boolean;
+/** 声の入力の部品を開く (裏のスレッドで)。rawfile の kkc_lex.bin / voice_xs3l0.bin / voice_e3.bin を HAP の中のまま mmap し、
+ * 初回は kkc_lex.bin から音素の辞書を作って cache に控える。hear = 聞き間違いの表のファイル。
+ * 返り値: 0 = 開けた、1 = 開けた (音素の辞書を作った)、負 = 失敗 */
+export const voiceOpenAsync: (resMgr: resourceManager.ResourceManager, cache: string, hear: string) => Promise<number>;
+/** 声の認識 (裏のスレッドで)。pcm = 16 kHz・モノラル・-1〜1 の Float32. 返り値 = [音響の ms, 変換の ms, 候補…] */
+export const voiceRecognizeAsync: (pcm: ArrayBuffer) => Promise<string[]>;
+/** 最後の認識の文節ツリー (VoiceTree.parse に渡す行の並び) */
+export const voiceTree: () => string[];
+/** 聞き間違いの操作の名前 ("CS\tb\tm")、無ければ空 */
+export const voiceOpName: (i: number) => string;
+/** 使う人ごとの操作のコスト (行 = 種類 TAB 正解 TAB 聞いた TAB 足すコスト)。空で消す */
+export const voiceOpBias: (tsv: string) => void;
+/** 声の入力の部品を閉じる */
+export const voiceClose: () => boolean;
 /** グライド入力の結果: 読み (mode 0) か英単語 (mode 1) の候補を良い順に、なぞりのコスト、変換で選び直した候補の番号 */
 export interface GlideResult {
   readings: string[];

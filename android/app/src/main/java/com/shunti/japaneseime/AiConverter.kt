@@ -381,6 +381,12 @@ class AiConverter(private val engine: Engine, private val worker: ExecutorServic
 
     fun complete(prefix: String, max: Int) = engine.complete(prefix, max)
 
+    fun canProduce(reading: String, surface: String): Boolean =
+        reading.isNotEmpty() && surface.isNotEmpty() && convertNow("", reading, 30).cands.contains(surface)
+
+    fun hasWord(reading: String, surface: String): Boolean =
+        reading.isNotEmpty() && surface.isNotEmpty() && engine.hasWord(reading, surface)
+
     // ---- グライド入力 (HarmonyOS 版 AiConverter.glidePrepare・glide と同じ。2026-12-08) ----
     private val glidePrepared = booleanArrayOf(false, false)
 

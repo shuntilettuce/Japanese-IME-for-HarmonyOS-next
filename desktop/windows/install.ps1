@@ -3,6 +3,8 @@
 #   外す:   powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall
 # このスクリプトと同じフォルダの shunti_ime_x64.dll・shunti_ime_x86.dll・kkc_lex.bin・kkc_model.bin を
 # C:\Program Files\shunti IME に写し、64 ビットと 32 ビットの両方を登録して、使う人のキーボードの一覧に足す。
+# ARM64 の Windows では ARM64X の shunti_ime_arm64.dll を登録し (ARM64 のアプリと x64 のアプリの両方がこれを使う)、
+# 32 ビットのアプリ用に shunti_ime_x86.dll も登録する。
 # ファイルの写しと登録は管理者の権限で (UAC で頼む)、キーボードの一覧はその人の設定なので権限なしで行う。
 # 使っているアプリが DLL を開いたままでも入れ直せるように、古いファイルは名前を変えて残し、次の再起動で消す。
 param([switch]$Uninstall, [switch]$Elevated, [switch]$Pause)
@@ -12,11 +14,24 @@ $Dest = Join-Path $env:ProgramFiles 'shunti IME'
 $Files = @('shunti_ime_x64.dll', 'shunti_ime_x86.dll', 'shunti_settings.exe', 'kkc_lex.bin', 'kkc_model.bin', 'LICENSE.txt')
 # 軽量・高精度の変換モデル (設定で選ぶ)。無ければ標準 (kkc_model.bin) だけで動く
 $Optional = @('install.ps1', 'uninstall.bat', 'shunti_hand.exe', 'shunti_clip.exe', 'shunti_host.exe', 'shunti_kana_fix.exe', 'shunti_voice.exe', 'voice_trie.bin', 'voice_e1.bin', 'voice_e2ph.bin', 'voice_lex_ph.bin', 'voice_xs2l.bin', 'voice_e3.bin', 'voice_xs3l0.bin', 'voice_hear_ops.tsv', 'voice_variants.tsv', 'kkc_model_light.bin', 'kkc_model_s2.bin', 'kkc_model_m5.bin','kkc_model_pure.bin','kkc_lex_clean.bin','kkc_variants_clean.tsv','kkc_variants.tsv', 'kkc_register.bin', 'kkc_synonyms.tsv', 'kkc_proof.tsv')   # kkc_variants.tsv = 表記ゆれの表・kkc_register.bin = 文の種類の判定器
-# スタートメニューの「shunti IME の設定」(全員分)
-$Shortcut = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\shunti IME の設定.lnk'
 $Is64 = [Environment]::Is64BitOperatingSystem
+$IsArm64 = $false
+try { $IsArm64 = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -eq 'Arm64' } catch {}
+if (-not $IsArm64) { $IsArm64 = ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') }
 $Reg64 = Join-Path $env:windir 'System32\regsvr32.exe'
 $Reg32 = if ($Is64) { Join-Path $env:windir 'SysWOW64\regsvr32.exe' } else { $Reg64 }
+# ARM64 の PC: ARM64 版の助っ人を普通の名前で入れる (x64 のエミュレーションを使わない)
+$Arm64Map = @{}
+if ($IsArm64) {
+    $Files = @('shunti_ime_arm64.dll', 'shunti_ime_x86.dll', 'shunti_settings.exe', 'kkc_lex.bin', 'kkc_model.bin', 'LICENSE.txt')
+    $Optional = @('install.ps1', 'uninstall.bat', 'shunti_hand.exe', 'shunti_clip.exe', 'shunti_host_arm64.exe', 'shunti_kana_fix.exe', 'shunti_voice_arm64.exe', 'voice_trie.bin', 'voice_e1.bin', 'voice_e2ph.bin', 'voice_lex_ph.bin', 'voice_xs2l.bin', 'voice_e3.bin', 'voice_xs3l0.bin', 'voice_hear_ops.tsv', 'voice_variants.tsv', 'kkc_model_light.bin', 'kkc_model_s2.bin', 'kkc_model_m5.bin','kkc_model_pure.bin','kkc_lex_clean.bin','kkc_variants_clean.tsv','kkc_variants.tsv', 'kkc_register.bin', 'kkc_synonyms.tsv', 'kkc_proof.tsv')   # kkc_variants.tsv = 表記ゆれの表・kkc_register.bin = 文の種類の判定器
+    $Arm64Map = @{
+        'shunti_host_arm64.exe' = 'shunti_host.exe'
+        'shunti_voice_arm64.exe' = 'shunti_voice.exe'
+    }
+}
+# スタートメニューの「shunti IME の設定」(全員分)
+$Shortcut = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\shunti IME の設定.lnk'
 # 入力の方法の印 (言語 0411 = 日本語、テキストサービスの CLSID、プロファイルの GUID)
 $UninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\shunti IME'   # 設定の「インストールされているアプリ」から外せるように
 $Log = Join-Path $env:TEMP 'shunti-ime-install.log'   # 管理者の側で失敗した理由 (こちらの窓に出す)
@@ -43,18 +58,36 @@ function Remove-OrRetire([string]$path) {
     [void][Shunti.Native]::MoveFileEx($old, [NullString]::Value, 4)   # MOVEFILE_DELAY_UNTIL_REBOOT
 }
 
-# 登録に使う regsvr32 と DLL の組 (32 ビット版の Windows では 32 ビットだけ)
+# ARM64 版の助っ人は普通の名前で入れる (*.exe)
+function Get-DestName([string]$f) {
+    if ($Arm64Map.ContainsKey($f)) { return $Arm64Map[$f] }
+    return $f
+}
+
+# 登録に使う regsvr32 と DLL の組 (32 ビット版の Windows では 32 ビットだけ。
+# ARM64 では ARM64X の shunti_ime_arm64.dll (ARM64 のアプリと x64 のアプリの両方が読む) と x86 版)
 function Get-Pairs {
     $pairs = New-Object System.Collections.Generic.List[object]
     $pairs.Add([pscustomobject]@{ Reg = $Reg32; Dll = 'shunti_ime_x86.dll' })
-    if ($Is64) { $pairs.Add([pscustomobject]@{ Reg = $Reg64; Dll = 'shunti_ime_x64.dll' }) }
+    if ($IsArm64) {
+        $pairs.Add([pscustomobject]@{ Reg = $Reg64; Dll = 'shunti_ime_arm64.dll' })
+    } elseif ($Is64) {
+        $pairs.Add([pscustomobject]@{ Reg = $Reg64; Dll = 'shunti_ime_x64.dll' })
+    }
     return $pairs
+}
+
+# regsvr32 を呼ぶ (ARM64 でも System32 の regsvr32 だけで ARM64X の DLL を登録できる)
+function Invoke-Regsvr($pair, [switch]$Unregister) {
+    $verb = @(if ($Unregister) { '/u', '/s' } else { '/s' })   # @() で包む (要素 1 個の配列は if で文字列になり、+ で引数が 1 つにつながっていた)
+    $dll = Join-Path $Dest $pair.Dll
+    return Start-Process $pair.Reg -ArgumentList ($verb + @("`"$dll`"")) -Wait -PassThru
 }
 
 function Unregister-All {
     foreach ($pair in (Get-Pairs)) {
         $dll = Join-Path $Dest $pair.Dll
-        if (Test-Path -LiteralPath $dll) { Start-Process $pair.Reg -ArgumentList @('/u', '/s', "`"$dll`"") -Wait }
+        if (Test-Path -LiteralPath $dll) { [void](Invoke-Regsvr $pair -Unregister) }
     }
 }
 
@@ -85,17 +118,21 @@ function Invoke-AdminPart {
     # キー配列の表 (layout_*.tsv) もあれば全部
     $Layouts = @(Get-ChildItem -LiteralPath $src -Filter 'layout_*.tsv' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
     $Copy = @($Files + $Layouts + ($Optional | Where-Object { Test-Path -LiteralPath (Join-Path $src $_) }))
+    # zip から展開したファイルは「ダウンロード元の確認」が付いていて、写した先で DLL を読み込めないことがある。元と先の両方で Unblock-File する
+    Get-ChildItem -LiteralPath $src -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
     try {
-        foreach ($f in $Copy) { Copy-Item -LiteralPath (Join-Path $src $f) -Destination (Join-Path $Dest "$f.new") -Force }
+        foreach ($f in $Copy) { Copy-Item -LiteralPath (Join-Path $src $f) -Destination (Join-Path $Dest ((Get-DestName $f) + '.new')) -Force }
     } catch {
-        foreach ($f in $Copy) { Remove-Item -LiteralPath (Join-Path $Dest "$f.new") -Force -ErrorAction SilentlyContinue }
+        foreach ($f in $Copy) { Remove-Item -LiteralPath (Join-Path $Dest ((Get-DestName $f) + '.new')) -Force -ErrorAction SilentlyContinue }
         throw
     }
     Unregister-All
     foreach ($f in $Copy) {
-        $to = Join-Path $Dest $f
+        $name = Get-DestName $f
+        $to = Join-Path $Dest $name
         Remove-OrRetire $to
-        Rename-Item -LiteralPath "$to.new" -NewName $f -Force
+        Rename-Item -LiteralPath "$to.new" -NewName $name -Force
+        Unblock-File -LiteralPath $to -ErrorAction SilentlyContinue
     }
     # 前の版の音声入力の部品 (0.8.4 で使わなくなった。音素の辞書は初回に作る)。配布物に無ければ消す
     foreach ($f in @('voice_trie.bin', 'voice_e1.bin', 'voice_e2ph.bin', 'voice_lex_ph.bin', 'voice_xs2l.bin')) {
@@ -103,7 +140,7 @@ function Invoke-AdminPart {
         if (($Copy -notcontains $f) -and (Test-Path -LiteralPath $to)) { Remove-OrRetire $to }
     }
     foreach ($pair in (Get-Pairs)) {
-        $p = Start-Process $pair.Reg -ArgumentList @('/s', "`"$(Join-Path $Dest $pair.Dll)`"") -Wait -PassThru
+        $p = Invoke-Regsvr $pair
         if ($p.ExitCode -ne 0) { throw "登録に失敗しました ($($pair.Dll): $($p.ExitCode))" }
     }
     try {

@@ -104,6 +104,7 @@ std::vector<float> Net::run(const std::vector<float>& pts, const std::vector<flo
     const int D = d_, H = 4 * D, S = D / 8, K = int(keys.size() / 2);
     // 64 点に取り直す (点の番号で線形補間。タッチの点はほぼ一定の間隔で来る)
     const int n = int(pts.size() / 2);
+    if (n == 0) return {};
     float p[T][2];
     for (int t = 0; t < T; t++) {
         const float u = n > 1 ? float(t) * float(n - 1) / float(T - 1) : 0.0f;

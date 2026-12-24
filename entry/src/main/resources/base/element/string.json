@@ -61,6 +61,18 @@
       "value": "端末の「設定 → 一般 → キーボードと入力方法」から shunti Japanese IME を有効にして、入力欄で地球儀アイコンから切り替えてください。"
     },
     {
+      "name": "home_test_title",
+      "value": "試し打ち"
+    },
+    {
+      "name": "home_test_hint",
+      "value": "ここをタップして、キーボードで試し打ちできます"
+    },
+    {
+      "name": "version_label",
+      "value": "バージョン %s"
+    },
+    {
       "name": "privacy_policy",
       "value": "プライバシーポリシー"
     },
@@ -91,6 +103,10 @@
     {
       "name": "vibrate_permission_reason",
       "value": "キーを押したときに端末を短く振動させるため"
+    },
+    {
+      "name": "microphone_permission_reason",
+      "value": "声の入力で、話した声をこの端末の中で文字にするため"
     }
   ]
 }

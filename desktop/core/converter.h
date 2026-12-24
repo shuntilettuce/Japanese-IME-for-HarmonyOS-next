@@ -87,12 +87,15 @@ public:
     bool personal() const;
     void set_variants(const std::string& tsv_utf8);
     void set_marks(const std::vector<std::pair<u16, int>>& marks);
+    // 個人の学習の印・書き方の癖を入れずに変換する (未知語の既知判定用。HarmonyOS の canProduce と同じ)
+    Conversion convert_plain(const u16& ctx, const u16& kana, int max);
     // 書き方の癖 (style.h): 文の種類の判定器・書き方の記録。オフのときは 1 位を入れ替えない
     bool set_register(const std::string& bin) { return style_.set_register(bin); }
     void set_style_counts(const std::unordered_map<u16, StyleModel::Count>& counts) { style_.set_counts(counts); }
     void set_restyle(bool on) { restyle_ = on; }
     std::array<float, 2> style_weight(const u16& ctx) const { return style_.weight_of(ctx); }
     bool is_variant(const u16& surface) const;
+    bool same_variant_group(const u16& a, const u16& b) const;
     // 直前の変換で、打ち間違いの直しの道の直した所 (読みの区間の (始め, 終わり))
     std::vector<std::pair<int, int>> typo_spans() const;
     // 確定した文 (読み, 表記) の中の、書き方の対の表にある語 (書き方の記録に数える)
@@ -133,6 +136,8 @@ private:
     bool typo_ = true;
     float typo_bias_ = 0.f;
     std::string variants_;   // モデルを替えて開き直したときに入れ直す
+    std::vector<std::pair<u16, int>> marks_;   // 最後に入れた学習の印 (convert_plain で外して戻す)
+    void apply_marks(const std::vector<std::pair<u16, int>>& marks);
     StyleModel style_;
     bool restyle_ = false;
     std::filesystem::path ai_base_;   // 渡された保存先 (…/ai_learn.bin)

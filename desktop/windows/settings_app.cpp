@@ -31,11 +31,11 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr wchar_t VERSION[] = L"0.8.6";
+constexpr wchar_t VERSION[] = L"0.9.0";
 
 enum Id {
     ID_PUNCT = 100, ID_SPACE, ID_DIGITS, ID_LIVE, ID_LIVEDISPLAY, ID_LIVECOMMIT, ID_SUGGEST,
-    ID_ADVANCED, ID_UPDATE, ID_RESET, ID_RECENT_SPAN, ID_RECENT_FORGET, ID_RECENT_SPAN_AI, ID_RECENT_FORGET_AI, ID_LEARN_LOG, ID_LEARN_CLEAR, ID_LICENSE, ID_GITHUB, ID_MODEL, ID_DICT, ID_CANDTREE, ID_SPACELIT, ID_LATIN, ID_CAPS, ID_TYPO, ID_PUNCTCOMMIT, ID_AILEARN, ID_CLIPHIST, ID_LOG_CUT, ID_DICTMGR, ID_REPHRASE, ID_PROOF, ID_SUPPRESSED, ID_VOICEAUTO, ID_VOICELEARN, ID_VOICERESET, ID_MODETIP,
+    ID_ADVANCED, ID_UPDATE, ID_RESET, ID_RECENT_SPAN, ID_RECENT_FORGET, ID_RECENT_SPAN_AI, ID_RECENT_FORGET_AI, ID_LEARN_LOG, ID_LEARN_CLEAR, ID_LICENSE, ID_GITHUB, ID_MODEL, ID_DICT, ID_CANDTREE, ID_SPACELIT, ID_LATIN, ID_CAPS, ID_TYPO, ID_PUNCTCOMMIT, ID_AILEARN, ID_CLIPHIST, ID_LOG_CUT, ID_DICTMGR, ID_REPHRASE, ID_PROOF, ID_SUPPRESSED, ID_VOICEAUTO, ID_VOICELEARN, ID_VOICERESET, ID_MODETIP, ID_INFERREAD, ID_LEARNUNK,
 };
 
 // 変換モデル (settings.json の model の値と、画面の表示)。名前は配布の呼び名 (開発名は出さない)
@@ -57,6 +57,7 @@ fs::path g_dir;
 Settings g_s;
 UserDict* g_dict = nullptr;
 HWND g_wnd = nullptr;
+HWND g_adv = nullptr;
 HFONT g_font = nullptr;
 UINT g_dpi = 96;
 bool g_loading = false;
@@ -75,10 +76,13 @@ std::wstring text_of(int id) {
     return s;
 }
 
+LRESULT CALLBACK wheel_sub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR);
+
 HWND make(const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id) {
     HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, S(x), S(y), S(w), S(h), g_wnd,
                              reinterpret_cast<HMENU>(INT_PTR(id)), GetModuleHandleW(nullptr), nullptr);
     SendMessageW(c, WM_SETFONT, WPARAM(g_font), TRUE);
+    SetWindowSubclass(c, wheel_sub, 1, 0);
     return c;
 }
 
@@ -88,6 +92,152 @@ HWND combo(int x, int y, int w, int id, std::initializer_list<const wchar_t*> it
     HWND c = make(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, x, y, w, 200, id);
     for (auto it : items) SendMessageW(c, CB_ADDSTRING, 0, LPARAM(it));
     return c;
+}
+
+// ---- 画面が作業領域より高くなるときの縦スクロール (150% の拡大など) ----
+struct ScrollWin {
+    HWND hwnd = nullptr;
+    int content_h = 0;   // 中身の高さ (クライアント座標の下端 + 余白)
+    int offset = 0;      // いまの縦スクロール (0 = 先頭)
+};
+ScrollWin g_main_scroll, g_adv_scroll;
+
+// 縦スクロールの位置を target に合わせ、子ウィンドウを動かして背景を ScrollWindowEx で描き直す
+void scroll_to(HWND hwnd, ScrollWin& sw, int target) {
+    if (!hwnd || !IsWindow(hwnd)) return;
+    sw.hwnd = hwnd;
+    RECT c = {};
+    GetClientRect(hwnd, &c);
+    const int visible = c.bottom - c.top;
+    const int max_off = std::max(0, sw.content_h - visible);
+    target = std::clamp(target, 0, max_off);
+    const int delta = target - sw.offset;
+    if (delta != 0) {
+        // 画面の外にある子コントロールも一緒に動かす (ScrollWindowEx の SW_SCROLLCHILDREN だけでは
+        // クライアントの外にある子が動かないことがあるため、子は 1 つずつ動かして背景を ScrollWindowEx で描き直す)
+        for (HWND c = GetWindow(hwnd, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
+            RECT cr = {};
+            GetWindowRect(c, &cr);
+            MapWindowPoints(nullptr, hwnd, reinterpret_cast<POINT*>(&cr), 2);
+            SetWindowPos(c, nullptr, cr.left, cr.top - delta, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+        }
+        ScrollWindowEx(hwnd, 0, -delta, nullptr, nullptr, nullptr, nullptr, SW_INVALIDATE | SW_ERASE);
+        sw.offset = target;
+        RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+        UpdateWindow(hwnd);
+    }
+    SCROLLINFO si = {sizeof si};
+    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+    si.nMin = 0;
+    si.nMax = std::max(0, sw.content_h - 1);
+    si.nPage = UINT(std::max(1, visible));
+    si.nPos = sw.offset;
+    SetScrollInfo(hwnd, SB_VERT, &si, TRUE);
+}
+
+// 中身の高さが作業領域に収まらないときだけ、窓を作業領域に収めて WS_VSCROLL を付ける。
+// 収まるときは従来どおり中身に合わせた高さ (WS_VSCROLL なし)
+void fit_scroll_window(HWND hwnd, ScrollWin& sw, int client_w, int content_h, DWORD style) {
+    if (!hwnd) return;
+    sw.hwnd = hwnd;
+    if (sw.offset != 0) scroll_to(hwnd, sw, 0);
+    sw.content_h = content_h;
+    const int dpi = GetDpiForWindow(hwnd);
+    DWORD st = style & ~DWORD(WS_VSCROLL);
+    RECT r = {0, 0, client_w, content_h};
+    AdjustWindowRectExForDpi(&r, st, FALSE, 0, dpi);
+    int w = r.right - r.left, h = r.bottom - r.top;
+    MONITORINFO mi = {sizeof mi};
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if (!GetMonitorInfoW(mon, &mi)) {
+        mi.rcWork = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    }
+    const RECT& work = mi.rcWork;
+    const int max_w = std::max(1, int(work.right - work.left));
+    const int max_h = std::max(1, int(work.bottom - work.top));
+    bool scroll = false;
+    if (h > max_h) {   // 作業領域より高い: 収めて縦スクロールバーを付ける
+        scroll = true;
+        st |= WS_VSCROLL;
+        r = {0, 0, client_w, content_h};
+        AdjustWindowRectExForDpi(&r, st, FALSE, 0, dpi);
+        w = r.right - r.left;
+        h = r.bottom - r.top;
+        if (h > max_h) h = max_h;
+    }
+    if (w > max_w) w = max_w;
+    RECT cur = {};
+    GetWindowRect(hwnd, &cur);
+    int x = int(cur.left), y = int(cur.top);
+    if (x < work.left) x = work.left;
+    if (y < work.top) y = work.top;
+    if (x + w > work.right) x = std::max<int>(int(work.left), int(work.right) - w);
+    if (y + h > work.bottom) y = std::max<int>(int(work.top), int(work.bottom) - h);
+    const LONG_PTR old_style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    if (LONG_PTR(st) != old_style) SetWindowLongPtrW(hwnd, GWL_STYLE, LONG_PTR(st));
+    SetWindowPos(hwnd, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    ShowScrollBar(hwnd, SB_VERT, scroll ? TRUE : FALSE);
+    if (!scroll) sw.offset = 0;
+    RECT c = {};
+    GetClientRect(hwnd, &c);
+    const int visible = c.bottom - c.top;
+    sw.offset = std::clamp(sw.offset, 0, std::max(0, sw.content_h - visible));
+    SCROLLINFO si = {sizeof si};
+    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+    si.nMin = 0;
+    si.nMax = std::max(0, sw.content_h - 1);
+    si.nPage = UINT(std::max(1, visible));
+    si.nPos = sw.offset;
+    SetScrollInfo(hwnd, SB_VERT, &si, TRUE);
+}
+
+void scroll_vscroll(HWND hwnd, ScrollWin& sw, WPARAM w) {
+    if (!hwnd || !sw.hwnd) return;
+    SCROLLINFO si = {sizeof si};
+    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS | SIF_TRACKPOS;
+    GetScrollInfo(hwnd, SB_VERT, &si);
+    RECT c = {};
+    GetClientRect(hwnd, &c);
+    const int line = S(24);
+    const int page = std::max(line, int(c.bottom - c.top) - line);
+    int pos = sw.offset;
+    switch (LOWORD(w)) {
+        case SB_LINEUP: pos -= line; break;
+        case SB_LINEDOWN: pos += line; break;
+        case SB_PAGEUP: pos -= page; break;
+        case SB_PAGEDOWN: pos += page; break;
+        case SB_THUMBTRACK:
+        case SB_THUMBPOSITION: pos = si.nTrackPos; break;
+        case SB_TOP: pos = 0; break;
+        case SB_BOTTOM: pos = sw.content_h; break;
+        default: return;
+    }
+    scroll_to(hwnd, sw, pos);
+}
+
+void scroll_wheel(HWND hwnd, ScrollWin& sw, WPARAM w) {
+    if (!hwnd || !sw.hwnd) return;
+    const int delta = GET_WHEEL_DELTA_WPARAM(w);
+    if (delta == 0) return;
+    int steps = delta / WHEEL_DELTA;
+    if (steps == 0) steps = delta > 0 ? 1 : -1;
+    scroll_to(hwnd, sw, sw.offset - steps * S(72));
+}
+
+// 子ウィンドウ (ボタン・チェック・静的テキストなど) の上でのホイールも、親のスクロールに使う
+LRESULT CALLBACK wheel_sub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+    if (m == WM_MOUSEWHEEL) {
+        const HWND p = GetParent(h);
+        if (p == g_wnd && p == g_main_scroll.hwnd && g_main_scroll.content_h > 0) {
+            scroll_wheel(p, g_main_scroll, w);
+            return 0;
+        }
+        if (p == g_adv && p == g_adv_scroll.hwnd && g_adv_scroll.content_h > 0) {
+            scroll_wheel(p, g_adv_scroll, w);
+            return 0;
+        }
+    }
+    return DefSubclassProc(h, m, w, l);
 }
 
 void check(int id, bool on) { SendDlgItemMessageW(g_wnd, id, BM_SETCHECK, on ? BST_CHECKED : BST_UNCHECKED, 0); }
@@ -114,6 +264,8 @@ void save() {
     g_s.clip_history = checked(ID_CLIPHIST);
     g_s.voice_auto_commit = checked(ID_VOICEAUTO);
     g_s.mode_tip = checked(ID_MODETIP);
+    g_s.learn_unknown_words = checked(ID_LEARNUNK);
+    g_s.infer_readings = checked(ID_INFERREAD);
     g_s.voice_learn = checked(ID_VOICELEARN);
     g_s.ai_learn = checked(ID_AILEARN);
     g_s.live_commit = checked(ID_LIVECOMMIT);
@@ -141,11 +293,12 @@ std::wstring pos_label(const UserDict::Entry& e) {
 struct NamePrompt {
     std::wstring title, value;
     bool has_check = false, check = true;   // has_check: 読み込みの確認 (チェックを外すと未収録に入れる)
+    bool has_trim = false, trim = true;     // has_trim: 単語の前後の空白を取り除く (既定オン)
     const wchar_t* ok = nullptr;
     bool done = false, accepted = false;
 };
 NamePrompt* g_np = nullptr;
-enum { NP_CHECK = 10, NP_EDIT = 11 };   // 1・2 は IDOK・IDCANCEL と重なる (欄が選ばれた知らせで「やめる」になっていた)
+enum { NP_CHECK = 10, NP_EDIT = 11, NP_TRIM = 12 };   // 1・2 は IDOK・IDCANCEL と重なる (欄が選ばれた知らせで「やめる」になっていた)
 
 LRESULT CALLBACK np_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_COMMAND && g_np) {
@@ -159,6 +312,7 @@ LRESULT CALLBACK np_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             while (!v.empty() && (v.back() == L' ' || v.back() == 0x3000)) v.pop_back();
             while (!v.empty() && (v[0] == L' ' || v[0] == 0x3000)) v.erase(0, 1);
             g_np->check = !g_np->has_check || SendDlgItemMessageW(h, NP_CHECK, BM_GETCHECK, 0, 0) == BST_CHECKED;
+            g_np->trim = !g_np->has_trim || SendDlgItemMessageW(h, NP_TRIM, BM_GETCHECK, 0, 0) == BST_CHECKED;
             if (g_np->check && v.empty()) { MessageBoxW(h, T(272), g_np->title.c_str(), MB_ICONINFORMATION); return 0; }
             g_np->value = v;
             g_np->accepted = g_np->done = true;
@@ -184,7 +338,8 @@ bool ask_name(HWND owner, NamePrompt& p) {
         RegisterClassExW(&wc);
         reg = true;
     }
-    const int top = p.has_check ? 34 : 0;
+    const int checks = (p.has_check ? 1 : 0) + (p.has_trim ? 1 : 0);
+    const int top = checks ? 12 + (checks - 1) * 26 + 22 : 0;
     RECT r = {0, 0, S(400), S(top + 92)};
     AdjustWindowRectExForDpi(&r, WS_POPUP | WS_CAPTION | WS_SYSMENU, FALSE, WS_EX_DLGMODALFRAME, g_dpi);
     RECT o = {};
@@ -195,9 +350,15 @@ bool ask_name(HWND owner, NamePrompt& p) {
     if (!h) return false;
     HWND keep = g_wnd;
     g_wnd = h;
+    int cy = 12;
     if (p.has_check) {
-        make(L"BUTTON", T(257), BS_AUTOCHECKBOX | WS_TABSTOP, 14, 12, 376, 22, NP_CHECK);
+        make(L"BUTTON", T(257), BS_AUTOCHECKBOX | WS_TABSTOP, 14, cy, 376, 22, NP_CHECK);
         check(NP_CHECK, p.check);
+        cy += 26;
+    }
+    if (p.has_trim) {
+        make(L"BUTTON", T(314), BS_AUTOCHECKBOX | WS_TABSTOP, 14, cy, 376, 22, NP_TRIM);
+        check(NP_TRIM, p.trim);
     }
     make(L"STATIC", T(258), 0, 14, top + 17, 90, 20, 0);
     HWND e = make(L"EDIT", p.value.c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 106, top + 14, 280, 23, NP_EDIT);
@@ -231,10 +392,11 @@ std::vector<std::string> g_dm_empty;             // 作ったばかりで語が�
 std::vector<uint32_t> g_dm_rows;                 // 右の一覧の行 → 辞書の語の番号 (一覧は表示する行だけ字を問い合わせる形。10 万語でも止まらないように)
 int g_dm_sel = 0;                                // 0 = すべて、1 = 未収録、2 以降 = パック
 std::string g_dm_target;                         // 新規登録の登録先のパック (空 = 未収録)。左でパック・未収録を選ぶとそれに合わせる
-enum { DM_PACKS = 700, DM_LIST, DM_READING, DM_WORD, DM_POS, DM_ADD, DM_DEL, DM_MOVETO, DM_MOVE, DM_NEW, DM_RENAME, DM_DROP, DM_IMPORT, DM_FORMAT, DM_EXPORT, DM_TARGET, DM_MOVELBL, DM_EDIT, DM_EDITCANCEL, DM_FORM };
+enum { DM_PACKS = 700, DM_LIST, DM_READING, DM_WORD, DM_POS, DM_ADD, DM_DEL, DM_MOVETO, DM_MOVE, DM_NEW, DM_RENAME, DM_DROP, DM_IMPORT, DM_FORMAT, DM_EXPORT, DM_TARGET, DM_MOVELBL, DM_TRIM, DM_EDIT, DM_EDITCANCEL, DM_FORM };
 bool g_dm_editing = false;                       // 新規登録の欄で、登録した語 (g_dm_edit_old) を編集している
 std::pair<u16, u16> g_dm_edit_old;
 std::string g_dm_edit_target;                    // 編集の前の登録先 (終わったら戻す)
+WPARAM g_dm_edit_trim = BST_CHECKED;             // 編集の前の「前後の空白を取り除く」(終わったら戻す)
 
 // 今の左の選択に当たるパックの名前。すべてなら null
 const std::string* dm_filter() {
@@ -353,7 +515,7 @@ void dm_pos_changed() {
 // 編集の間は下の欄だけを使えるようにする (途中で語やパックが変わらないように)
 void dm_edit_mode(bool on) {
     g_dm_editing = on;
-    SetDlgItemTextW(g_dm, DM_FORM, T(on ? 313 : 276));
+    SetDlgItemTextW(g_dm, DM_FORM, T(on ? 319 : 276));
     SetDlgItemTextW(g_dm, DM_ADD, T(on ? 248 : 278));
     ShowWindow(GetDlgItem(g_dm, DM_EDITCANCEL), on ? SW_SHOW : SW_HIDE);
     for (int id : {DM_PACKS, DM_LIST, DM_NEW, DM_RENAME, DM_DROP, DM_MOVELBL, DM_MOVETO, DM_MOVE, DM_EDIT, DM_DEL, DM_IMPORT, DM_EXPORT, DM_FORMAT})
@@ -374,6 +536,10 @@ void dm_edit_begin() {
     SetDlgItemTextW(g_dm, DM_WORD, W(e.word).c_str());
     SendDlgItemMessageW(g_dm, DM_POS, CB_SETCURSEL, WPARAM(std::max(0, pos_index(e))), 0);
     dm_pos_changed();
+    // 前後に空白のある語は、そのまま保存しても空白が消えないようにチェックを外しておく
+    auto space = [](char16_t c) { return c == u' ' || c == 0x3000; };
+    g_dm_edit_trim = WPARAM(SendDlgItemMessageW(g_dm, DM_TRIM, BM_GETCHECK, 0, 0));
+    if (!e.word.empty() && (space(e.word.front()) || space(e.word.back()))) SendDlgItemMessageW(g_dm, DM_TRIM, BM_SETCHECK, BST_UNCHECKED, 0);
     HWND word = GetDlgItem(g_dm, DM_WORD);
     SetFocus(word);
     SendMessageW(word, EM_SETSEL, 0, -1);
@@ -384,6 +550,7 @@ void dm_edit_end() {
     dm_edit_mode(false);
     SetFocus(g_dm_list);
     g_dm_target = g_dm_edit_target;
+    SendDlgItemMessageW(g_dm, DM_TRIM, BM_SETCHECK, g_dm_edit_trim, 0);
     SetDlgItemTextW(g_dm, DM_READING, L"");
     SetDlgItemTextW(g_dm, DM_WORD, L"");
     SendDlgItemMessageW(g_dm, DM_POS, CB_SETCURSEL, 0, 0);
@@ -396,8 +563,9 @@ void dm_add() {
     const int p = std::max(0, int(SendDlgItemMessageW(g_dm, DM_POS, CB_GETCURSEL, 0, 0)));
     const auto& pi = pos_items()[size_t(p)];
     const std::wstring r = std::string(pi.pos) == "latin" ? L"" : dlg_text(g_dm, DM_READING), w = dlg_text(g_dm, DM_WORD);
-    const std::string err = g_dm_editing ? g_dict->update(g_dm_edit_old.first, g_dm_edit_old.second, U(r), U(w), pi.pos, pi.group, g_dm_target)
-                                         : g_dict->add(U(r), U(w), pi.pos, pi.group, g_dm_target);
+    const bool trim = SendDlgItemMessageW(g_dm, DM_TRIM, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    const std::string err = g_dm_editing ? g_dict->update(g_dm_edit_old.first, g_dm_edit_old.second, U(r), U(w), pi.pos, pi.group, g_dm_target, trim)
+                                         : g_dict->add(U(r), U(w), pi.pos, pi.group, g_dm_target, trim);
     if (!err.empty()) { MessageBoxW(g_dm, W8(err).c_str(), T(13), MB_ICONINFORMATION); return; }
     if (g_dm_editing) { dm_edit_end(); return; }
     SetDlgItemTextW(g_dm, DM_READING, L"");
@@ -556,7 +724,7 @@ void open_dict_manager() {
         RegisterClassExW(&wc);
         reg = true;
     }
-    RECT r = {0, 0, S(800), S(500)};
+    RECT r = {0, 0, S(800), S(520)};
     AdjustWindowRectExForDpi(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE, 0, g_dpi);
     g_dm = CreateWindowExW(0, L"ShuntiImeDict", T(253), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
                            CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, g_wnd, nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -584,10 +752,10 @@ void open_dict_manager() {
     make(L"STATIC", T(264), 0, 222, 266, 140, 20, DM_MOVELBL);
     make(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 366, 262, 130, 240, DM_MOVETO);
     make(L"BUTTON", T(265), BS_PUSHBUTTON | WS_TABSTOP, 502, 261, 84, 25, DM_MOVE);
-    make(L"BUTTON", T(313), BS_PUSHBUTTON | WS_TABSTOP, 616, 261, 84, 25, DM_EDIT);
+    make(L"BUTTON", T(319), BS_PUSHBUTTON | WS_TABSTOP, 616, 261, 84, 25, DM_EDIT);
     make(L"BUTTON", T(79), BS_PUSHBUTTON | WS_TABSTOP, 706, 261, 84, 25, DM_DEL);
     // 新規登録と編集 (仕切った欄。登録先のパックも選ぶ)
-    make(L"BUTTON", T(276), BS_GROUPBOX, 222, 296, 568, 118, DM_FORM);
+    make(L"BUTTON", T(276), BS_GROUPBOX, 222, 296, 568, 144, DM_FORM);
     make(L"STATIC", T(118), 0, 236, 321, 44, 20, 0);
     make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 282, 318, 190, 23, DM_READING);
     make(L"STATIC", T(119), 0, 486, 321, 44, 20, 0);
@@ -599,14 +767,16 @@ void open_dict_manager() {
     make(L"STATIC", T(277), 0, 486, 352, 60, 20, 0);
     make(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 548, 348, 140, 240, DM_TARGET);
     make(L"BUTTON", T(278), BS_PUSHBUTTON | WS_TABSTOP, 692, 347, 84, 25, DM_ADD);
-    make(L"STATIC", T(279), 0, 236, 384, 450, 20, 0);
+    make(L"BUTTON", T(314), BS_AUTOCHECKBOX | WS_TABSTOP, 236, 377, 450, 22, DM_TRIM);
+    SendDlgItemMessageW(g_dm, DM_TRIM, BM_SETCHECK, BST_CHECKED, 0);
+    make(L"STATIC", T(279), 0, 236, 404, 540, 20, 0);
     ShowWindow(make(L"BUTTON", T(249), BS_PUSHBUTTON | WS_TABSTOP, 692, 379, 84, 25, DM_EDITCANCEL), SW_HIDE);
     // ファイル: 読み込み (パックとして保存するかを聞く)・書き出し (左で選んでいるもの: すべて・未収録・そのパック)
-    make(L"BUTTON", T(121), BS_PUSHBUTTON | WS_TABSTOP, 222, 428, 200, 25, DM_IMPORT);
-    make(L"BUTTON", T(266), BS_PUSHBUTTON | WS_TABSTOP, 530, 427, 98, 25, DM_EXPORT);
-    combo(634, 428, 156, DM_FORMAT, {T(268), T(269), T(270)});
+    make(L"BUTTON", T(121), BS_PUSHBUTTON | WS_TABSTOP, 222, 448, 200, 25, DM_IMPORT);
+    make(L"BUTTON", T(266), BS_PUSHBUTTON | WS_TABSTOP, 530, 447, 98, 25, DM_EXPORT);
+    combo(634, 448, 156, DM_FORMAT, {T(268), T(269), T(270)});
     SendDlgItemMessageW(g_dm, DM_FORMAT, CB_SETCURSEL, 0, 0);
-    make(L"BUTTON", T(71), BS_PUSHBUTTON | WS_TABSTOP, 706, 465, 84, 25, IDCANCEL);
+    make(L"BUTTON", T(71), BS_PUSHBUTTON | WS_TABSTOP, 706, 480, 84, 25, IDCANCEL);
     g_wnd = keep;
     g_dm_sel = 0;
     g_dm_target.clear();
@@ -648,6 +818,8 @@ void import_words(HWND owner) {
     NamePrompt p;
     p.title = T(259);
     p.has_check = true;
+    p.has_trim = true;
+    p.trim = true;
     p.ok = T(260);
     p.value = fs::path(path).stem().wstring();
     const size_t at = text.find(L"!パック: ");   // このアプリで書き出したパック
@@ -658,7 +830,7 @@ void import_words(HWND owner) {
     if (!ask_name(owner, p)) return;
     const std::string pack = p.check ? to_utf8(U(p.value)) : "";
     HCURSOR old = SetCursor(LoadCursor(nullptr, IDC_WAIT));
-    auto res = g_dict->import_text(U(text), pack);
+    auto res = g_dict->import_text(U(text), pack, p.trim);
     SetCursor(old);
     dm_refresh(p.check ? &pack : nullptr);
     std::wstring msg = std::to_wstring(res.first) + T(15);
@@ -737,7 +909,6 @@ int layout_index(const std::string& id) {
     return 0;
 }
 HWND g_rlist = nullptr;   // ローマ字の表に足した綴りの一覧
-HWND g_adv = nullptr;
 std::string g_half;   // 詳細設定の窓で選んでいる「半角にする記号」
 
 // その記号を打ったときに入る字 (半角ならそのまま、全角なら 、。・ー「」￥ や全角の記号)
@@ -768,6 +939,7 @@ constexpr int ADV_RIGHT_BOTTOM = 8 + 341 + 10 + ADV_ROMAJI_LIST_H + 66;   // 右
 // 欄と窓の高さをそれに合わせる (ユーザー 2026-10-16)
 void adv_layout_relayout() {
     if (!g_adv || !g_lgroup) return;
+    if (g_adv_scroll.offset != 0) scroll_to(g_adv, g_adv_scroll, 0);
     const int idx = layout_index(g_s.layout);
     const bool any = !g_s.layout.empty();
     const bool thumb = idx > 0 && idx < int(g_layouts.size()) && g_layouts[size_t(idx)].thumbs;
@@ -801,9 +973,7 @@ void adv_layout_relayout() {
     // 閉じるボタンと窓の高さ (両方の列の下端より下)
     const int bottom = std::max(y, ay + list_h + 56) + 10;
     place(GetDlgItem(g_adv, ADV_CLOSE), 870, bottom, 80, 25, true);
-    RECT r = {0, 0, S(960), S(bottom + 35)};
-    AdjustWindowRectExForDpi(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE, 0, g_dpi);
-    SetWindowPos(g_adv, nullptr, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE);
+    fit_scroll_window(g_adv, g_adv_scroll, S(960), S(bottom + 35), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU);
     InvalidateRect(g_adv, nullptr, TRUE);
 }
 
@@ -812,7 +982,12 @@ void reregister_icon() {
     wchar_t exe[MAX_PATH], sys[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     GetSystemDirectoryW(sys, MAX_PATH);
-    std::wstring args = L"/s \"" + (fs::path(exe).parent_path() / L"shunti_ime_x64.dll").wstring() + L"\"";
+    // ARM64 では ARM64X の shunti_ime_arm64.dll を登録し直す (x64 版を登録すると x64 アプリ用の CLSID が上書きされる)
+    std::wstring dll = L"shunti_ime_x64.dll";
+    SYSTEM_INFO si{};
+    GetNativeSystemInfo(&si);
+    if (si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64) dll = L"shunti_ime_arm64.dll";
+    std::wstring args = L"/s \"" + (fs::path(exe).parent_path() / dll).wstring() + L"\"";
     std::wstring reg = std::wstring(sys) + L"\\regsvr32.exe";
     if (reinterpret_cast<INT_PTR>(ShellExecuteW(g_adv, L"runas", reg.c_str(), args.c_str(), nullptr, SW_HIDE)) > 32)
         MessageBoxW(g_adv, T(128),
@@ -830,7 +1005,7 @@ void adv_save() {
     g_s.ctx_left = std::clamp(int(GetDlgItemInt(g_adv, ADV_CTXL, nullptr, FALSE)), 0, CTX_LIMIT);
     g_s.ctx_right = std::clamp(int(GetDlgItemInt(g_adv, ADV_CTXR, nullptr, FALSE)), 0, CTX_LIMIT);
     g_s.half_symbols = g_half;
-    g_s.numpad = std::max(0, selected(ADV_NUMPAD));
+    g_s.numpad = std::clamp(selected(ADV_NUMPAD), 0, 3);
     g_s.page_size = 5 + std::max(0, selected(ADV_PAGE));
     g_s.private_mode = checked(ADV_PRIVATE);
     g_s.app_default_open = SendDlgItemMessageW(g_adv, ADV_APPOPEN, CB_GETCURSEL, 0, 0) != 1;
@@ -1247,6 +1422,8 @@ void open_suppressed() {
 }
 
 LRESULT CALLBACK adv_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_VSCROLL) { scroll_vscroll(h, g_adv_scroll, w); return 0; }
+    if (m == WM_MOUSEWHEEL) { scroll_wheel(h, g_adv_scroll, w); return 0; }
     if (m == WM_ACTIVATE && LOWORD(w) != WA_INACTIVE) load_settings(g_dir / L"settings.json", g_s);   // メインの窓と同じ。古い値で書き戻さない
     if (m == WM_COMMAND) {
         int id = LOWORD(w), code = HIWORD(w);
@@ -1279,7 +1456,7 @@ LRESULT CALLBACK adv_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         else if (id == ADV_SRESET) shortcut_reset();
         return 0;
     }
-    if (m == WM_DESTROY) { g_adv = nullptr; EnableWindow(g_wnd, TRUE); SetForegroundWindow(g_wnd); return 0; }
+    if (m == WM_DESTROY) { g_adv = nullptr; g_adv_scroll = {}; EnableWindow(g_wnd, TRUE); SetForegroundWindow(g_wnd); return 0; }
     return DefWindowProcW(h, m, w, l);
 }
 
@@ -1373,6 +1550,8 @@ void open_advanced() {
     g_adv = CreateWindowExW(0, L"ShuntiImeAdvanced", T(48), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
                             CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, g_wnd, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!g_adv) return;   // 窓を作れなかった: 設定の窓を使えないままにしない
+    g_adv_scroll = {};
+    g_adv_scroll.hwnd = g_adv;
     HWND keep = g_wnd;
     g_wnd = g_adv;
     int y = 8;
@@ -1382,7 +1561,7 @@ void open_advanced() {
     y += 146;
     group(T(50), y, 114);
     make(L"STATIC", T(51), 0, 24, y + 27, 120, 20, 0);
-    combo(150, y + 23, 300, ADV_NUMPAD, {T(52), T(53), T(54)});
+    combo(150, y + 23, 300, ADV_NUMPAD, {T(52), T(53), T(54), T(313)});
     make(L"STATIC", T(55), 0, 24, y + 57, 120, 20, 0);
     combo(150, y + 53, 100, ADV_PAGE, {L"5", L"6", L"7", L"8", L"9"});
     make(L"STATIC", T(56), 0, 24, y + 87, 120, 20, 0);
@@ -1629,14 +1808,16 @@ void build() {
     make(L"BUTTON", T(292), BS_PUSHBUTTON | WS_TABSTOP, 224, y + 22, 190, 25, ID_SUPPRESSED);   // 削除した候補 (12/09)
     y += 68;
 
-    // 学習: AI学習のチェック 1 つと、消去 (期間を選んで消す・全部消す) をひとまとめに (2026-11-06 ユーザー)
-    group(T(187), y, 88);
+    // 学習: AI学習と読みの推し量りのチェック、消去 (期間を選んで消す・全部消す) をひとまとめに (2026-11-06 ユーザー)
+    group(T(187), y, 140);
     make(L"BUTTON", T(195), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 22, 430, 22, ID_AILEARN);
-    combo(24, y + 53, 90, ID_RECENT_SPAN, {T(168), T(169), T(170), T(171), T(172), T(173), T(217)});
+    make(L"BUTTON", T(320), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 47, 430, 22, ID_LEARNUNK);   // 未知語を覚える (既定はオン)
+    make(L"BUTTON", T(312), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 72, 430, 22, ID_INFERREAD);   // 読みを推し量って覚える (既定はオン)
+    combo(24, y + 105, 90, ID_RECENT_SPAN, {T(168), T(169), T(170), T(171), T(172), T(173), T(217)});
     select(ID_RECENT_SPAN, 1);
-    make(L"BUTTON", T(174), BS_PUSHBUTTON | WS_TABSTOP, 120, y + 52, 165, 25, ID_RECENT_FORGET);
-    make(L"BUTTON", T(218), BS_PUSHBUTTON | WS_TABSTOP, 291, y + 52, 165, 25, ID_LOG_CUT);
-    y += 96;
+    make(L"BUTTON", T(174), BS_PUSHBUTTON | WS_TABSTOP, 120, y + 104, 165, 25, ID_RECENT_FORGET);
+    make(L"BUTTON", T(218), BS_PUSHBUTTON | WS_TABSTOP, 291, y + 104, 165, 25, ID_LOG_CUT);
+    y += 148;
     make(L"BUTTON", T(124), BS_PUSHBUTTON | WS_TABSTOP, 10, y, 120, 25, ID_ADVANCED);
     make(L"BUTTON", T(125), BS_PUSHBUTTON | WS_TABSTOP, 138, y, 120, 25, ID_UPDATE);
     y += 35;
@@ -1678,6 +1859,9 @@ void show_settings() {
     check(ID_CLIPHIST, g_s.clip_history);
     check(ID_VOICEAUTO, g_s.voice_auto_commit);
     check(ID_MODETIP, g_s.mode_tip);
+    check(ID_LEARNUNK, g_s.learn_unknown_words);
+    check(ID_INFERREAD, g_s.infer_readings);
+    EnableWindow(GetDlgItem(g_wnd, ID_INFERREAD), g_s.learn_unknown_words);
     check(ID_VOICELEARN, g_s.voice_learn);
     check(ID_AILEARN, g_s.ai_learn && g_s.learn_log);
     check(ID_LIVECOMMIT, g_s.live_commit);
@@ -1685,6 +1869,8 @@ void show_settings() {
 }
 
 LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_VSCROLL) { scroll_vscroll(h, g_main_scroll, w); return 0; }
+    if (m == WM_MOUSEWHEEL) { scroll_wheel(h, g_main_scroll, w); return 0; }
     switch (m) {
         case WM_APP + 8: {
             std::unique_ptr<shunti::update::Latest> latest(reinterpret_cast<shunti::update::Latest*>(l));
@@ -1698,7 +1884,10 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             int id = LOWORD(w), code = HIWORD(w);
             if ((id == ID_PUNCT || id == ID_MODEL || id == ID_DICT || id == ID_LIVEDISPLAY) && code == CBN_SELCHANGE) { save(); if (id == ID_MODEL) show_settings(); }
             else if (id == IDCANCEL) DestroyWindow(h);   // 「閉じる」と Esc
-            else if (((id >= ID_SPACE && id <= ID_LIVECOMMIT) || id == ID_CANDTREE || id == ID_SPACELIT || id == ID_LATIN || id == ID_CAPS || id == ID_TYPO || id == ID_PUNCTCOMMIT || id == ID_CLIPHIST || id == ID_VOICEAUTO || id == ID_MODETIP || id == ID_VOICELEARN || id == ID_REPHRASE || id == ID_PROOF) && code == BN_CLICKED) save();
+            else if (((id >= ID_SPACE && id <= ID_LIVECOMMIT) || id == ID_CANDTREE || id == ID_SPACELIT || id == ID_LATIN || id == ID_CAPS || id == ID_TYPO || id == ID_PUNCTCOMMIT || id == ID_CLIPHIST || id == ID_VOICEAUTO || id == ID_MODETIP || id == ID_INFERREAD || id == ID_LEARNUNK || id == ID_VOICELEARN || id == ID_REPHRASE || id == ID_PROOF) && code == BN_CLICKED) {
+                save();
+                if (id == ID_LEARNUNK) EnableWindow(GetDlgItem(g_wnd, ID_INFERREAD), g_s.learn_unknown_words);
+            }
             else if (id == ID_AILEARN && code == BN_CLICKED) toggle_ai_learn();
             else if (id == ID_DICTMGR) open_dict_manager();
             else if (id == ID_SUPPRESSED) open_suppressed();
@@ -1794,13 +1983,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
     SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof ncm, &ncm, 0, g_dpi);
     g_font = CreateFontIndirectW(&ncm.lfMessageFont);
     build();
-    {   // 窓の高さを中身に合わせる (チェックを足すたびに下が見切れていた。ユーザー 2026-10-27)
+    {   // 窓の高さを中身に合わせる (チェックを足すたびに下が見切れていた。ユーザー 2026-10-27)。
+        // 作業領域に収まらない (150% など) ときは収めて縦スクロールバーを付ける
         RECT b = {};
         GetWindowRect(GetDlgItem(g_wnd, IDCANCEL), &b);
         MapWindowPoints(nullptr, g_wnd, reinterpret_cast<POINT*>(&b), 2);
-        RECT need = {0, 0, S(480), b.bottom + S(10)};
-        AdjustWindowRectExForDpi(&need, WS_OVERLAPPEDWINDOW & ~(WS_MAXIMIZEBOX | WS_THICKFRAME), FALSE, 0, g_dpi);
-        SetWindowPos(g_wnd, nullptr, 0, 0, need.right - need.left, need.bottom - need.top, SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE);
+        g_main_scroll = {};
+        g_main_scroll.hwnd = g_wnd;
+        fit_scroll_window(g_wnd, g_main_scroll, S(480), b.bottom + S(10), WS_OVERLAPPEDWINDOW & ~(WS_MAXIMIZEBOX | WS_THICKFRAME));
     }
     ShowWindow(g_wnd, show);
     PostMessageW(g_wnd, WM_APP + 7, 0, 0);   // 開いた後に更新を確かめる (1 日 1 回まで)

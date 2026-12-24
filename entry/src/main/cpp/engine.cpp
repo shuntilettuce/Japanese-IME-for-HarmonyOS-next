@@ -39,8 +39,9 @@
 
 // x86 (PC) では、AVX2 + FMA が使える CPU のときだけ速い版の計算 (engine_simd.h) を使う (起動時に CPU を見て選ぶ)。
 // ビルドは古い命令のまま (どの x86 の CPU でも動く)。ARM (スマホ) は今までどおり (コンパイラが NEON にする)
+// Windows の ARM64 には AVX2 が無いので、scalar の経路 (KKC_X86 = 0) にする
 #include <cstdlib>
-#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#if (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)) && !defined(_M_ARM64) && !defined(_M_ARM64EC)
 #define KKC_X86 1
 #if defined(_MSC_VER) && !defined(__clang__)
 #include <intrin.h>
@@ -425,8 +426,13 @@ std::vector<Piece> PIECES;
 std::vector<Sok> SOKUON;
 const char32_t* KANJI = U"〇一二三四五六七八九";
 
+void build_numbers();
+// 全体で共有する表は、同時に開かれても 1 回だけ作る (2 つのスレッドが重なると壊れる)
 void init_numbers() {
-    if (!PIECES.empty()) return;
+    static const bool done = (build_numbers(), true);   // 関数内の static の初期化は C++11 から 1 回だけ (call_once は glibc 2.34 の pthread_once を呼ぶので使わない)
+    (void)done;
+}
+void build_numbers() {
     std::vector<Piece> p = {
         {U"いち", 'd', 1}, {U"に", 'd', 2}, {U"さん", 'd', 3}, {U"よん", 'd', 4}, {U"し", 'd', 4}, {U"ご", 'd', 5},
         {U"ろく", 'd', 6}, {U"なな", 'd', 7}, {U"しち", 'd', 7}, {U"はち", 'd', 8}, {U"きゅう", 'd', 9}, {U"く", 'd', 9},
@@ -580,6 +586,26 @@ bool parse_num(const ustr& r, int64_t& v) {
     bool sk;
     return parse(r, v, sk) && !sk;
 }
+
+// 数字だけの表記か (半角・全角のアラビア数字)
+bool digit_surface(const ustr& s) {
+    if (s.empty()) return false;
+    for (char32_t c : s)
+        if (!((c >= U'0' && c <= U'9') || (c >= 0xFF10 && c <= 0xFF19))) return false;
+    return true;
+}
+
+// 読みが小さい数 (0〜10。いち・に・ご・じゅう など) か
+bool small_number_reading(const ustr& r) {
+    int64_t v;
+    if (parse_num(r, v)) return v >= 0 && v <= 10;
+    bool sk;
+    return parse(r, v, sk) && v >= 0 && v <= 10;
+}
+
+// 小さい数の読みの数字だけのエッジの上乗せ。辞書の最大コスト (32,300) より大きくして、
+// 同じ区間の普通の語に必ず負けるようにする (いち -> 1 が 位置 を押しのけるのを止める。2026-12-24)
+constexpr int32_t SMALL_NUMBER_DIGIT_PENALTY = 100000;
 
 void number_edges(const Lex& L, const ustr& r, std::vector<Edge>& out) {
     const int base = 4000, per_char = -150;
@@ -774,8 +800,12 @@ std::unordered_map<char32_t, std::string> K2R;          // かな 1 字 -> ロ�
 std::unordered_map<ustr, std::string> K2R2;             // かな 2 字 (きゃ) -> ローマ字
 const char* ROWS[3] = {"qwertyuiop", "asdfghjkl", "zxcvbnm"};
 
+void build();
 void init() {
-    if (!R2K.empty()) return;
+    static const bool done = (build(), true);
+    (void)done;
+}
+void build() {
     const char* V = "aiueo";
     const std::pair<const char32_t*, const char*> rows[] = {
         {U"あいうえお", ""}, {U"かきくけこ", "k"}, {U"さしすせそ", "s"}, {U"たちつてと", "t"}, {U"なにぬねの", "n"},
@@ -819,6 +849,28 @@ void init() {
         R2K[x.first] = x.second;
         if (ustr(x.second).size() == 2 && !K2R2.count(x.second)) K2R2[x.second] = x.first;   // つぉ -> tso (tsuxo でなく)
     }
+    // PC 版と同じ綴り (c + 母音・cya・qa・tsa・wha・fya・記号) を Android の共有エンジンでも読めるように
+    const std::pair<const char*, const char32_t*> pc_extra[] = {
+        {"ca", U"か"}, {"ci", U"し"}, {"cu", U"く"}, {"ce", U"せ"}, {"co", U"こ"},
+        {"cya", U"ちゃ"}, {"cyi", U"ちぃ"}, {"cyu", U"ちゅ"}, {"cye", U"ちぇ"}, {"cyo", U"ちょ"},
+        {"qa", U"くぁ"}, {"qi", U"くぃ"}, {"qu", U"く"}, {"qe", U"くぇ"}, {"qo", U"くぉ"},
+        {"kwa", U"くぁ"}, {"gwa", U"ぐぁ"},
+        {"tsa", U"つぁ"}, {"tsi", U"つぃ"}, {"tse", U"つぇ"}, {"tso", U"つぉ"},
+        {"wha", U"うぁ"}, {"whi", U"うぃ"}, {"whu", U"う"}, {"whe", U"うぇ"}, {"who", U"うぉ"},
+        {"wu", U"う"}, {"wyi", U"ゐ"}, {"wye", U"ゑ"},
+        {"fya", U"ふゃ"}, {"fyu", U"ふゅ"}, {"fyo", U"ふょ"}, {"vyu", U"ゔゅ"},
+        {"xka", U"ヵ"}, {"xke", U"ヶ"}, {"lka", U"ヵ"}, {"lke", U"ヶ"},
+        {"zh", U"←"}, {"zj", U"↓"}, {"zk", U"↑"}, {"zl", U"→"},
+        {"z-", U"〜"}, {"z.", U"…"}, {"z,", U"‥"}, {"z/", U"・"}, {"z[", U"『"}, {"z]", U"』"}};
+    for (auto& x : pc_extra) {
+        R2K[x.first] = x.second;
+        if (ustr(x.second).size() == 2 && !K2R2.count(x.second)) K2R2[x.second] = x.first;
+    }
+    // かな -> ローマ字は PC 版と同じヘボン式 (し・ち・つ・ふ・じ と しゃ・ちゃ・じゃ 行)
+    K2R[U'し'] = "shi"; K2R[U'ち'] = "chi"; K2R[U'つ'] = "tsu"; K2R[U'ふ'] = "fu"; K2R[U'じ'] = "ji";
+    K2R2[U"しゃ"] = "sha"; K2R2[U"しゅ"] = "shu"; K2R2[U"しょ"] = "sho";
+    K2R2[U"ちゃ"] = "cha"; K2R2[U"ちゅ"] = "chu"; K2R2[U"ちょ"] = "cho";
+    K2R2[U"じゃ"] = "ja"; K2R2[U"じゅ"] = "ju"; K2R2[U"じょ"] = "jo";
 }
 
 bool is_vowel(char c) { return c == 'a' || c == 'i' || c == 'u' || c == 'e' || c == 'o'; }
@@ -1586,6 +1638,11 @@ std::vector<Edge> edges(const Lex& L, const ustr& r, const UserList* user = null
         ty.erase(std::unique(ty.begin(), ty.end(), [](const Edge& x, const Edge& y) { return x.s == y.s && x.e == y.e && x.surf == y.surf; }), ty.end());
         for (auto& ed : ty) out.push_back(std::move(ed));
     }
+    // 小さい数の読み (いち・に・ご・じゅう …) の数字だけの表記 (1・１) は、数・辞書・その他のどの入口から来ても重くする
+    // (1 位の経路や候補の上に来ないように。漢数字 (一・二) は普通の並びのまま)
+    for (auto& ed : out)
+        if (digit_surface(ed.surf) && small_number_reading(r.substr(size_t(ed.s), size_t(ed.e - ed.s))))
+            ed.cost += SMALL_NUMBER_DIGIT_PENALTY;
     return out;
 }
 
@@ -2729,6 +2786,7 @@ struct kkc_engine {
     // 表記の記録 (kkc_set_style: 語ごと・種類ごとの、漢字とかなで書いた回数)
     struct VarForm { ustr other; int lemma, cls; bool kanji; };
     std::unordered_map<ustr, VarForm> var;
+    std::unordered_map<ustr, int> var_groups;
     std::unordered_map<ustr, int> umarks;
     std::unordered_map<int64_t, int> fam;   // 語 × 2 + 漢字か → 回数
     int cls_n[8][2] = {};                   // 種類 → (かな, 漢字) の回数
@@ -3557,6 +3615,124 @@ bool is_emoji(const ustr& s) {
     return hit;
 }
 
+bool is_kanji_cp(char32_t c) { return (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF); }
+bool is_kana_cp(char32_t c) { return (c >= 0x3041 && c <= 0x3096) || (c >= 0x30A1 && c <= 0x30FA) || c == 0x30FC; }
+char32_t hira_cp(char32_t c) { return (c >= 0x30A1 && c <= 0x30FA) ? c - 0x60 : c; }
+bool is_jp_word_cp(char32_t c) {
+    return is_kana_cp(c) || is_kanji_cp(c) || c == 0x3005 || c == 0x3007;
+}
+
+bool is_extra_surface(const ustr& s) {
+    if (s.empty()) return false;
+    if (is_emoji(s)) return true;
+    bool word = false, latin = false, special = false;
+    for (char32_t c : s) {
+        if (is_jp_word_cp(c)) word = true;
+        else if ((c >= U'a' && c <= U'z') || (c >= U'A' && c <= U'Z') || (c >= 0xFF21 && c <= 0xFF5A) ||
+                 (c >= 0x0370 && c <= 0x052F) || (c >= 0x0250 && c <= 0x02AF))
+            latin = true;
+        if (c == U'(' || c == U')' || c == U'[' || c == U']' || c == U'{' || c == U'}') special = true;
+    }
+    return !word && (latin || special);
+}
+
+bool uniform_kana_eq(const ustr& s, const ustr& r) {
+    if (s.empty()) return false;
+    bool h = false, k = false;
+    ustr norm;
+    for (char32_t c : s) {
+        if (!is_kana_cp(c)) return false;
+        if (c >= 0x30A1 && c <= 0x30FA) k = true;
+        else if (c != 0x30FC) h = true;
+        norm.push_back(hira_cp(c));
+    }
+    if (h && k) return false;
+    ustr rn;
+    for (char32_t c : r) rn.push_back(hira_cp(c));
+    return norm == rn;
+}
+
+bool mixed_kana_script(const ustr& s) {
+    bool h = false, k = false;
+    for (char32_t c : s) {
+        if (c >= 0x3041 && c <= 0x3096) h = true;
+        else if (c >= 0x30A1 && c <= 0x30FA) k = true;
+    }
+    return h && k;
+}
+
+bool all_kanji_surface(const ustr& s) {
+    if (s.empty()) return false;
+    for (char32_t c : s) if (!is_kanji_cp(c)) return false;
+    return true;
+}
+
+int shared_kanji_count(const ustr& a, const ustr& b) {
+    int n = 0;
+    for (char32_t c : a)
+        if (is_kanji_cp(c) && std::find(b.begin(), b.end(), c) != b.end()) n++;
+    return n;
+}
+
+bool trailing_kana_suffix(const ustr& c, const ustr& r) {
+    bool has_kanji = false;
+    for (char32_t ch : c) has_kanji = has_kanji || is_kanji_cp(ch);
+    if (!has_kanji) return false;
+    ustr tail;
+    for (size_t i = c.size(); i-- > 0;) {
+        if (!is_kana_cp(c[i])) break;
+        tail.insert(tail.begin(), hira_cp(c[i]));
+    }
+    if (tail.size() < 2) return false;
+    ustr rn;
+    for (char32_t ch : r) rn.push_back(hira_cp(ch));
+    return rn.size() >= tail.size() && rn.compare(rn.size() - tail.size(), tail.size(), tail) == 0;
+}
+
+bool is_variant_of_top(const kkc_engine* e, const ustr& r, const ustr& top, const ustr& c) {
+    if (c == top) return true;
+    if (is_extra_surface(c)) return false;
+    if (!std::any_of(c.begin(), c.end(), is_jp_word_cp)) return false;
+    if (!mixed_kana_script(top) && uniform_kana_eq(c, r)) return true;
+    if (std::any_of(c.begin(), c.end(), is_kanji_cp)) {
+        const int shared = shared_kanji_count(top, c);
+        if (shared >= 2) return true;
+        if (shared >= 1 && all_kanji_surface(top) && all_kanji_surface(c)) return true;
+        if (trailing_kana_suffix(c, r)) return true;
+    }
+    if (e) {
+        auto it_top = e->var_groups.find(top), it_c = e->var_groups.find(c), it_r = e->var_groups.find(r);
+        if (it_c != e->var_groups.end()) {
+            if (it_top != e->var_groups.end() && it_top->second == it_c->second) return true;
+            if (it_r != e->var_groups.end() && it_r->second == it_c->second) return true;
+        }
+    }
+    return false;
+}
+
+void order_extras_after_variants(const kkc_engine* e, const ustr& r, std::vector<ustr>& res) {
+    if (!e || res.size() < 2 || r.empty() || !std::all_of(r.begin(), r.end(), is_kana)) return;
+    const size_t n = std::min<size_t>(res.size(), 20);
+    size_t last = 0;
+    for (size_t i = 1; i < n; i++) {
+        if (is_extra_surface(res[i])) continue;
+        if (is_variant_of_top(e, r, res[0], res[i])) last = i;
+    }
+    if (last == 0) return;
+    const ustr anchor = res[last];
+    std::vector<ustr> early, kept;
+    for (size_t i = 0; i < res.size(); i++) {
+        if (i > 0 && i < last && is_extra_surface(res[i])) early.push_back(res[i]);
+        else kept.push_back(res[i]);
+    }
+    if (early.empty()) return;
+    size_t at = 0;
+    for (; at < kept.size(); at++)
+        if (kept[at] == anchor) { at++; break; }
+    kept.insert(kept.begin() + long(at), early.begin(), early.end());
+    res.swap(kept);
+}
+
 // 日付・時刻の候補 (きょう -> 2026/10/07・2026年10月7日・10月7日(水)・令和8年10月7日、いま -> 14:40・14時40分)。
 // 端末の時計 (localtime) を使う。テスト用に環境変数 KKC_NOW (UNIX 時刻) で今を決められる。読みが当たらなければ空
 std::vector<ustr> date_candidates(const ustr& r) {
@@ -4062,6 +4238,7 @@ KKC_API int kkc_path_pos(kkc_engine* e, const uint16_t* reading, int nr, const u
 KKC_API int kkc_set_variants(kkc_engine* e, const uint16_t* tsv, int n) {
     if (!e) return -1;
     e->var.clear();
+    e->var_groups.clear();
     std::unordered_map<ustr, int> lem;
     ustr line;
     auto flush = [&]() {
@@ -4073,6 +4250,9 @@ KKC_API int kkc_set_variants(kkc_engine* e, const uint16_t* tsv, int n) {
             for (char32_t ch : col[3]) if (ch >= U'0' && ch <= U'9') cl = cl * 10 + int(ch - U'0');
             e->var.emplace(col[0], kkc_engine::VarForm{col[1], id, cl, false});
             e->var.emplace(col[1], kkc_engine::VarForm{col[0], id, cl, true});
+            e->var_groups.emplace(col[0], id);
+            e->var_groups.emplace(col[1], id);
+            if (!col[2].empty()) e->var_groups.emplace(col[2], id);
         }
         line.clear();
     };
@@ -4085,9 +4265,15 @@ KKC_API int kkc_set_variants(kkc_engine* e, const uint16_t* tsv, int n) {
 
 KKC_API int kkc_variant_info(kkc_engine* e, const uint16_t* s, int n, int32_t* out3) {
     if (!e || !out3) return 0;
-    auto v = e->var.find(from16(s, size_t(n)));
-    if (v == e->var.end()) return 0;
-    out3[0] = v->second.lemma; out3[1] = v->second.cls; out3[2] = v->second.kanji ? 1 : 0;
+    const ustr key = from16(s, size_t(n));
+    auto v = e->var.find(key);
+    if (v != e->var.end()) {
+        out3[0] = v->second.lemma; out3[1] = v->second.cls; out3[2] = v->second.kanji ? 1 : 0;
+        return 1;
+    }
+    auto g = e->var_groups.find(key);
+    if (g == e->var_groups.end()) return 0;
+    out3[0] = g->second; out3[1] = 0; out3[2] = 0;
     return 1;
 }
 
@@ -4682,6 +4868,15 @@ KKC_API int kkc_convert(kkc_engine* e, const uint16_t* ctx, int nctx, const uint
         auto pri = [](int k) { static const int P[] = {9, 0, 1, 2, 5, 9, 3, 4, 0, 9}; return k >= 0 && k < 10 ? P[k] : 9; };
         std::stable_sort(e->suggest.begin(), e->suggest.end(), [&](const auto& x, const auto& y) { return pri(x.first) < pri(y.first); });
     }
+    // 読みが小さい数 (いち・に・ご・じゅう …) なら、数字だけの候補は 6 位から後ろに (候補に足す処理の後でまとめて)
+    if (small_number_reading(r)) {
+        std::vector<ustr> keep, digits;
+        for (auto& c : res) (digit_surface(c) ? digits : keep).push_back(c);
+        if (keep.size() >= 5) for (auto& c : digits) keep.push_back(c);
+        res.swap(keep);
+        if (int(res.size()) > maxout) res.resize(size_t(maxout));
+    }
+    order_extras_after_variants(e, r, res);
     std::vector<uint16_t> buf;
     for (auto& s : res) { to16(s, buf); buf.push_back(0); }
     if (int(buf.size()) > cap) return -1;

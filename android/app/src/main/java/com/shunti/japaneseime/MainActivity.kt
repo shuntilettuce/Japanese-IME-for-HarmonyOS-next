@@ -270,12 +270,27 @@ class MainActivity : Activity() {
         col.addView(text("選んだ候補を覚えて、次から前に出します。覚えた中身はこの端末の中だけに保存します。", 14f, secondary = true))
         col.addView(switch("AI学習 (確定した文から、この端末の中で変換を育てます)", settings.aiLearn) { settings.aiLearn = it }, lp(top = 4))
         col.addView(text("最初はオフです。次にキーボードを開いたときから変わります。", 12f, secondary = true))
+        val inferSwitch = switch("読みを推し量って覚える", settings.inferReadings) { settings.inferReadings = it }
+        fun syncInferEnabled() {
+            val on = settings.learnUnknownWords
+            inferSwitch.isEnabled = on
+            inferSwitch.alpha = if (on) 1f else 0.4f
+        }
+        col.addView(switch("未知語を覚える", settings.learnUnknownWords) {
+            settings.learnUnknownWords = it
+            syncInferEnabled()
+        }, lp(top = 8))
+        col.addView(text("組み立てた未知語を覚えます (読みを推し量る動き・新語追加もまとめて止めます)", 12f, secondary = true))
+        col.addView(inferSwitch, lp(top = 8))
+        col.addView(text("消した読みや文の途中で消した続きから読みを推し量って覚えます", 12f, secondary = true))
+        syncInferEnabled()
         col.addView(button("学習をリセット") {
             AlertDialog.Builder(this)
                 .setTitle("学習をリセット")
                 .setMessage("覚えた変換をすべて消します。元に戻せません。")
                 .setPositiveButton("消す") { _, _ ->
                     Learning.get(this).apply { clear(); save() }
+                    UnknownWordsStore.get(this).clear()
                     // AI学習の中身も、どのモデルの分も (ai_learn.bin と ai_learn_<モデルの印>.bin。キーボードは次に開いたときに初めの値に戻る)
                     filesDir.listFiles()?.filter { it.name.startsWith("ai_learn") && it.name.endsWith(".bin") }?.forEach { it.delete() }
                     SentenceFlow.init(this); SentenceFlow.clear()

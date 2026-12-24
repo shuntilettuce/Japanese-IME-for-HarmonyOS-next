@@ -9,6 +9,7 @@ namespace shunti {
 struct ReleaseInfo {
     std::string version;    // 0.7.3 (見つからなければ空)
     std::string asset_url;  // 添付 (zip・deb) の URL
+    std::string asset_sha256;   // 添付の SHA-256 (GitHub が付ける digest。16 進の小文字 64 字。無ければ空)
     std::string page_url;   // Release のページ
     // 確認の画面に出す主な変更点。本文に <!-- 更新の確認 ... --> (ページには出ない) があればその中の行、
     // 無ければ本文の箇条書き (「- **見出し**: 説明」は見出しだけ) を最大 8 行

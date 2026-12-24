@@ -22,9 +22,11 @@
 #include "../core/romaji.h"
 #include "../core/settings.h"
 #include "../core/text.h"
+#include "../core/unknown_words.h"
 
 #ifdef _WIN32
 #include <windows.h>
+#include "../windows/host_proto.h"
 #endif
 
 using namespace shunti;
@@ -105,7 +107,9 @@ int main(int argc, char** argv) {
         v.typed_fixed = true;
         v.typed_mark = {true, false, true};
         v.caret = 5; v.anchor = 2; v.cand_open = true;
-        v.cands = {u"今日は", u"京は"}; v.cand_notes = {u"", u"地名"}; v.cand_sel = 1;
+        v.cands = {u"今日は", u"京は"}; v.cand_notes = {u"", u"地名"}; v.cand_inferred = {true, false}; v.cand_sel = 1;
+        v.notice = u"「俊値」を「しゅんち」で覚えますか"; v.notice_id = 7;
+        v.notice_reading = u"しゅんち"; v.notice_surface = u"俊値";
         v.sugg = {u"今日はいい天気"}; v.sugg_text = {u"いい天気"}; v.sugg_kinds = {3}; v.sugg_sel = -1;
         v.post = {u"です"};
         TreeWord tw;
@@ -113,8 +117,9 @@ int main(int argc, char** argv) {
         v.tree.resize(1);
         v.tree[0].main = {tw}; v.tree[0].p = 0.75f;
         v.tree_rs = 1; v.tree_re = 4; v.cand_short = 2; v.cand_scores = {0.9f, 0.1f}; v.cand_fork = 1;
+        v.typed_heat = {0.5f, 1.5f};
         ComposerOptions o;
-        o.live_wait = true; o.half_symbols = u"!?"; o.ctx_max = 40; o.rctx_max = 7; o.punct = 2; o.private_mode = true;
+        o.live_wait = true; o.half_symbols = u"!?"; o.ctx_max = 40; o.rctx_max = 7; o.punct = 2; o.private_mode = true; o.infer_readings = false; o.learn_unknown_words = false;
         KeyEvent k;
         k.key = Key::Char; k.ch = u'R'; k.shift = true;
         wire::Writer w;
@@ -127,19 +132,70 @@ int main(int argc, char** argv) {
         const KeyEvent k2 = wire::get_key(r);
         const bool same = r.ok() && r.done() && v2.text == v.text && v2.spans.size() == 2 && v2.spans[1].len == 10 && v2.typed == v.typed &&
                           v2.typed_fixed && v2.typed_mark == v.typed_mark && v2.caret == 5 && v2.anchor == 2 && v2.cand_open && v2.cands == v.cands &&
-                          v2.cand_notes == v.cand_notes && v2.cand_sel == 1 && v2.sugg == v.sugg && v2.sugg_text == v.sugg_text &&
+                          v2.cand_notes == v.cand_notes && v2.cand_inferred == v.cand_inferred && v2.cand_sel == 1 &&
+                          v2.notice == v.notice && v2.notice_id == v.notice_id && v2.notice_reading == v.notice_reading &&
+                          v2.notice_surface == v.notice_surface && v2.sugg == v.sugg && v2.sugg_text == v.sugg_text &&
                           v2.sugg_kinds == v.sugg_kinds && v2.sugg_sel == -1 && v2.post == v.post && v2.tree.size() == 1 &&
                           v2.tree[0].main.size() == 1 && v2.tree[0].main[0].surface == u"今日" && v2.tree[0].main[0].alts.size() == 1 &&
                           v2.tree[0].main[0].alts[0].second == 0.5f && v2.tree[0].p == 0.75f && v2.tree_re == 4 && v2.cand_short == 2 &&
-                          v2.cand_scores == v.cand_scores && v2.cand_fork == 1 && o2.live_wait && o2.half_symbols == u"!?" && o2.ctx_max == 40 &&
-                          o2.rctx_max == 7 && o2.punct == 2 && o2.private_mode && k2.key == Key::Char && k2.ch == u'R' && k2.shift;
+                          v2.cand_scores == v.cand_scores && v2.cand_fork == 1 && v2.typed_heat == v.typed_heat && o2.live_wait &&
+                          o2.half_symbols == u"!?" && o2.ctx_max == 40 &&
+                          o2.rctx_max == 7 && o2.punct == 2 && o2.private_mode && !o2.infer_readings && !o2.learn_unknown_words &&
+                          k2.key == Key::Char && k2.ch == u'R' && k2.shift;
         printf("%s wire roundtrip\n", same ? "ok  " : "FAIL");
         if (!same) failures++;
+        // 前の版 (proto 1): infer_readings と cand_inferred・notice を送らない。読むと既定のまま。すでに入っている古い DLL 用
+        wire::Writer w1;
+        wire::put(w1, v, 1);
+        wire::put(w1, o, 1);
+        wire::put(w1, k);
+        wire::Reader r1(w1.buf.data(), w1.buf.size());
+        const View v1 = wire::get_view(r1, 1);
+        const ComposerOptions o1 = wire::get_options(r1, 1);
+        const KeyEvent k1 = wire::get_key(r1);
+        const bool same1 = r1.ok() && r1.done() && w1.buf.size() < w.buf.size() && v1.text == v.text && v1.cands == v.cands &&
+                           v1.cand_notes == v.cand_notes && v1.cand_sel == 1 && v1.cand_inferred.empty() && v1.notice.empty() &&
+                           v1.notice_id == 0 && v1.notice_reading.empty() && v1.notice_surface.empty() &&
+                           v1.sugg == v.sugg && v1.sugg_text == v.sugg_text && v1.post == v.post &&
+                           v1.tree.size() == 1 && v1.cand_scores == v.cand_scores && v1.cand_fork == 1 && v1.typed_heat == v.typed_heat &&
+                           o1.live_wait && o1.half_symbols == u"!?" && o1.ctx_max == 40 && o1.rctx_max == 7 && o1.punct == 2 &&
+                           o1.private_mode && o1.infer_readings && o1.learn_unknown_words && k1.key == Key::Char && k1.ch == u'R' && k1.shift;
+        printf("%s wire roundtrip proto 1 (old DLL)\n", same1 ? "ok  " : "FAIL");
+        if (!same1) failures++;
+        // 前の版 (proto 3): infer_readings までは送るが learn_unknown_words は送らない。読むと既定 (オン) のまま
+        wire::Writer w3;
+        wire::put(w3, v, 3);
+        wire::put(w3, o, 3);
+        wire::put(w3, k);
+        wire::Reader r3(w3.buf.data(), w3.buf.size());
+        const View v3 = wire::get_view(r3, 3);
+        const ComposerOptions o3 = wire::get_options(r3, 3);
+        const KeyEvent k3 = wire::get_key(r3);
+        const bool same3 = r3.ok() && r3.done() && v3.text == v.text && v3.notice_reading == v.notice_reading &&
+                           v3.notice_surface == v.notice_surface && o3.live_wait && o3.half_symbols == u"!?" &&
+                           o3.ctx_max == 40 && o3.rctx_max == 7 && o3.punct == 2 && o3.private_mode && !o3.infer_readings &&
+                           o3.learn_unknown_words && k3.key == Key::Char && k3.ch == u'R' && k3.shift;
+        printf("%s wire roundtrip proto 3 (previous version)\n", same3 ? "ok  " : "FAIL");
+        if (!same3) failures++;
         bool all_cut_bad = true;   // 途中で切れたものは ok() が false (読みすぎない)
         for (size_t n = 0; n + 1 < w.buf.size(); n += 7) {
             wire::Reader rc(w.buf.data(), n);
             wire::get_view(rc);
             wire::get_options(rc);
+            wire::get_key(rc);
+            if (rc.ok()) { all_cut_bad = false; break; }
+        }
+        for (size_t n = 0; n + 1 < w1.buf.size(); n += 7) {
+            wire::Reader rc(w1.buf.data(), n);
+            wire::get_view(rc, 1);
+            wire::get_options(rc, 1);
+            wire::get_key(rc);
+            if (rc.ok()) { all_cut_bad = false; break; }
+        }
+        for (size_t n = 0; n + 1 < w3.buf.size(); n += 7) {
+            wire::Reader rc(w3.buf.data(), n);
+            wire::get_view(rc, 3);
+            wire::get_options(rc, 3);
             wire::get_key(rc);
             if (rc.ok()) { all_cut_bad = false; break; }
         }
@@ -153,6 +209,16 @@ int main(int argc, char** argv) {
         wire::get_view(rb);
         printf("%s wire huge count is rejected\n", !rb.ok() ? "ok  " : "FAIL");
         if (rb.ok()) failures++;
+#ifdef _WIN32
+        // 常駐と DLL の版の決め方・パイプの名前 (版を含めない・古い版つきも残す)
+        using namespace shunti::win;
+        const bool neg = host::agree_version(1, 2, 1, 2) == 2 && host::agree_version(1, 2, 2, 3) == 2 &&
+                         host::agree_version(2, 3, 1, 2) == 2 && host::agree_version(3, 4, 1, 2) == 0 &&
+                         host::agree_version(1, 2, 3, 4) == 0 && host::pipe_name().find(L"-v") == std::wstring::npos &&
+                         host::legacy_pipe_name(1).find(L"-v1-") != std::wstring::npos;
+        printf("%s host proto agreement and pipe names\n", neg ? "ok  " : "FAIL");
+        if (!neg) failures++;
+#endif
     }
 
     // ---- 打ち間違いの直しの強さ・文脈を読む字数 (詳細設定) が保存して読み直せる 2026-11-06
@@ -625,6 +691,49 @@ int main(int argc, char** argv) {
         if (!has(number_forms(u"50"), u"㊿") || !has(number_forms(u"21"), u"㉑") || !has(number_forms(u"36"), u"㊱") || !has(number_forms(u"0"), u"⓪")) { printf("FAIL number circled\n"); failures++; }
         if (!has(number_forms(u"12345678"), u"1234万5678") || !has(number_forms(u"1000000"), u"100万") || !has(number_forms(u"1000000"), u"百万")) { printf("FAIL number big\n"); failures++; }
         if (!number_forms(u"01").empty() || !number_forms(u"3a").empty() || !number_forms(u"123456789012345678901").empty()) { printf("FAIL number reject\n"); failures++; }
+    }
+    {   // 小さい数の読みの数字 (いち -> 1・に -> 2・ご -> 5・じゅう -> 10) が普通の語を押しのけない (2026-12-24)
+        auto cands = [&](const char16_t* r) { Conversion cv = conv.convert(u"", r, 10); return cv.cands; };
+        auto is_digits = [](const u16& s) {
+            if (s.empty()) return false;
+            for (char16_t c : s) if (!((c >= u'0' && c <= u'9') || (c >= 0xFF10 && c <= 0xFF19))) return false;
+            return true;
+        };
+        auto has_ascii_digit = [](const u16& s) {
+            for (char16_t c : s) if (c >= u'0' && c <= u'9') return true;
+            return false;
+        };
+        auto top = [&](const char16_t* r) { auto v = cands(r); return v.empty() ? u16() : v[0]; };
+        auto first_digit_in = [&](const std::vector<u16>& v) {
+            for (size_t i = 0; i < v.size(); i++) if (is_digits(v[i])) return int(i);
+            return -1;
+        };
+        const u16 i_top = top(u"いち");
+        if (i_top != u"1" && i_top != u"１" && (i_top == u"位置" || i_top == u"一")) printf("ok   small number いち top: %s\n", u8(i_top).c_str());
+        else { printf("FAIL small number いち top: %s\n", u8(i_top).c_str()); failures++; }
+        const u16 n_top = top(u"に");
+        if (n_top != u"2" && n_top != u"２") printf("ok   small number に top: %s\n", u8(n_top).c_str());
+        else { printf("FAIL small number に top: %s\n", u8(n_top).c_str()); failures++; }
+        const u16 g_top = top(u"ご");
+        if (g_top != u"5" && g_top != u"５") printf("ok   small number ご top: %s\n", u8(g_top).c_str());
+        else { printf("FAIL small number ご top: %s\n", u8(g_top).c_str()); failures++; }
+        const u16 sent_top = top(u"いちになる");
+        if (!has_ascii_digit(sent_top)) printf("ok   small number いちになる top: %s\n", u8(sent_top).c_str());
+        else { printf("FAIL small number いちになる top: %s\n", u8(sent_top).c_str()); failures++; }
+        for (const char16_t* r : {u"いち", u"に", u"さん", u"よん", u"し", u"ご", u"ろく", u"なな", u"しち", u"はち", u"きゅう", u"く", u"ぜろ", u"れい", u"じゅう"}) {
+            auto v = cands(r);
+            const int at = first_digit_in(v);
+            if (at < 0 || at >= 5) printf("ok   small number digit not in top 5: %s (%d)\n", u8(u16(r)).c_str(), at);
+            else { printf("FAIL small number digit in top 5: %s at %d [%s]\n", u8(u16(r)).c_str(), at, u8(v[size_t(at)]).c_str()); failures++; }
+        }
+        auto big = cands(u"にせんえん");
+        bool has_big = false;
+        for (size_t i = 0; i < big.size() && i < 3; i++) has_big = has_big || big[i] == u"2000円" || big[i] == u"2,000円";
+        if (has_big) printf("ok   number にせんえん top 3\n");
+        else { printf("FAIL number にせんえん top 3\n"); failures++; }
+        auto typed = cands(u"2000");
+        if (!typed.empty() && typed[0] == u"2000") printf("ok   digits typed stay: %s\n", u8(typed[0]).c_str());
+        else { printf("FAIL digits typed stay\n"); failures++; }
     }
     {   // 時間を指定して学習を戻す: 控えの時刻より新しい分だけ、元の値へ (2026-10-30)
         const std::filesystem::path d = work / "forget";
@@ -1339,6 +1448,33 @@ int main(int argc, char** argv) {
             if (n != 5 || v.evicted.empty()) { printf("FAIL evict undo %d\n", n); failures++; }
             (void)u;
         }
+        {   // 押し出しで、消した候補 (回数 -1) と、読みに関係なく隠す表記の行 (読みが空) は残す・位置の詰めも正しい
+            const std::filesystem::path f = work / "learned_evict_hidden.json";
+            std::filesystem::remove(f);
+            {
+                std::ofstream out(f, std::ios::binary);
+                out << "{\"@w\":{\"@w\":2}";
+                out << ",\"kaku\":{\"sho\":-1}";
+                out << ",\"\":{\"kakushi\":-1}";
+                for (int i = 0; i < int(Learning::MAX_READINGS) - 2; i++) {
+                    out << ",\"yomi" << i << "\":{\"s" << i << "\":2}";
+                }
+                out << "}";
+            }
+            Learning h(f);
+            h.record(u"atara", u"snew", 2);
+            const bool hidden_kept = h.hidden(u"kaku", u"sho") && h.hidden(u"nanika", u"kakushi");
+            const bool old_gone = h.counts(u"yomi0").empty();
+            const auto moved = h.counts(u"yomi19997");
+            const auto added = h.counts(u"atara");
+            h.record(u"yomi19997", u"s19997", 2);   // 末尾から移した行を引ける (索引が直っている)
+            const auto moved2 = h.counts(u"yomi19997");
+            const bool moved_kept = moved.size() == 1 && moved[0].first == u"s19997" && moved[0].second == 2 &&
+                moved2.size() == 1 && moved2[0].second == 4;
+            const bool added_kept = added.size() == 1 && added[0].first == u"snew" && added[0].second == 2;
+            if (hidden_kept && old_gone && moved_kept && added_kept) printf("ok   learning: hidden survives eviction\n");
+            else { printf("FAIL learning: hidden eviction hidden %d gone %d moved %d added %d\n", int(hidden_kept), int(old_gone), int(moved_kept), int(added_kept)); failures++; }
+        }
     }
 
     // ---- ユーザー辞書
@@ -1456,6 +1592,34 @@ int main(int argc, char** argv) {
         if (UserDict::pos_from_label(u"感動詞").first != "interjection") { printf("FAIL pos label 感動詞\n"); failures++; }
     }
 
+    {   // 単語の前後の空白: 既定は取り除く。チェックを外したときは表記の前後を残す (読みは取り除く)
+        UserDict td(work / "userdict_trim.json");
+        std::error_code ec;
+        fs::remove(work / "userdict_trim.json", ec);
+        auto r = td.import_text(u"  よみ  \t  ことば  \t名詞\r\n", "", false);
+        if (r.first != 1 || td.entries().size() != 1) { printf("FAIL import trim off count\n"); failures++; }
+        else {
+            expect("import trim off reading", td.entries()[0].reading, u"よみ");
+            expect("import trim off surface", td.entries()[0].word, u"  ことば  ");
+        }
+        auto r2 = td.import_text(u"  よみ2  \t  ことば2  \t名詞\r\n");
+        if (r2.first == 1 && td.entries().size() == 2) {
+            expect("import trim on reading", td.entries()[1].reading, u"よみ2");
+            expect("import trim on surface", td.entries()[1].word, u"ことば2");
+        } else { printf("FAIL import trim on count\n"); failures++; }
+        if (!td.add(u" よみ3 ", u" ことば3 ", "noun", "", "", false).empty()) { printf("FAIL add trim off\n"); failures++; }
+        else if (td.entries().size() == 3) {
+            expect("add trim off reading", td.entries()[2].reading, u"よみ3");
+            expect("add trim off surface", td.entries()[2].word, u" ことば3 ");
+        }
+        if (!td.add(u" よみ4 ", u" ことば4 ", "noun", "", "", true).empty()) { printf("FAIL add trim on\n"); failures++; }
+        else if (td.entries().size() == 4) {
+            expect("add trim on reading", td.entries()[3].reading, u"よみ4");
+            expect("add trim on surface", td.entries()[3].word, u"ことば4");
+        }
+        fs::remove(work / "userdict_trim.json", ec);
+    }
+
     // ---- 詳細設定: 記号ごとの半角、テンキー、プライベート、再変換、ローマ字の表、辞書の書き出し
     c.options.half_symbols = u"!?@";
     keys(c, "hai!{enter}");
@@ -1476,6 +1640,37 @@ int main(int argc, char** argv) {
         c.press(np);
         keys(c, "{enter}");
         expect("numpad half", c.take_commit(), u"5");
+    }
+    {   // テンキー直接入力: 打っていないときは半角で即確定、入力中は読みに足し、変換中は確定してから数字
+        KeyEvent np;
+        np.key = Key::Char;
+        np.raw = true;
+        c.options.numpad = 3;
+        c.reset_history();
+        np.ch = u'7';
+        c.press(np);
+        expect("numpad direct idle digit", c.take_commit(), u"7");
+        if (c.composing()) { printf("FAIL numpad direct idle not idle\n"); failures++; }
+        np.ch = u'+';
+        c.press(np);
+        expect("numpad direct idle symbol", c.take_commit(), u"+");
+        keys(c, "ka");
+        np.ch = u'8';
+        c.press(np);
+        expect("numpad direct during kana", c.view().text, u"か8");
+        keys(c, "{enter}");
+        expect("numpad direct during kana commit", c.take_commit(), u"か8");
+        keys(c, "ka{sp}");
+        if (!c.converting()) { printf("FAIL numpad direct setup convert\n"); failures++; }
+        np.ch = u'*';
+        c.press(np);
+        u16 got = c.take_commit();
+        if (got.size() < 2 || got.back() != u'*') { printf("FAIL numpad direct during convert [%s]\n", u8(got).c_str()); failures++; }
+        else printf("ok   numpad direct during convert: %s\n", u8(got).c_str());
+        c.options.numpad = 0;
+        c.reset_history();
+        c.take_commit();
+        keys(c, "{esc}{esc}");
     }
     c.reset_history();   // 前の試験の確定 (数字など) を文脈にしない (モデルによって 1 位が揺れる)
     keys(c, "kaigiwotyuusisuru{sp}{enter}");
@@ -1566,6 +1761,11 @@ int main(int argc, char** argv) {
         const bool dup = !d.update(u"ぐぐる", u"ググる", u"に", u"二語", "noun", "", "").empty();
         const bool bad = !d.update(u"ぐぐる", u"ググる", u"漢字", u"ググる", "noun", "", "").empty();
         const bool gone = !d.update(u"いち", u"一語", u"さん", u"三語", "noun", "", "").empty();
+        d.add(u"くう", u" 空 ", "noun", "", "", false);
+        const bool keep = d.update(u"くう", u" 空 ", u"から", u" 空 ", "noun", "", "", false).empty() && d.entries().back().word == u" 空 ";   // 前後の空白を残す
+        const bool trimmed = d.update(u"から", u" 空 ", u"から", u" 空 ", "noun", "", "").empty() && d.entries().back().word == u"空";
+        if (!keep || !trimmed) { printf("FAIL userdict update trim\n"); failures++; }
+        d.remove(u"から", u"空");
         UserDict again(work / "userdict_edit.json");   // ファイルから読み直しても残る
         again.refresh();
         const auto& es = again.entries();
@@ -1930,9 +2130,679 @@ int main(int argc, char** argv) {
         ReleaseInfo w = latest_release(json, "windows-v", "shunti-IME-windows-", ".zip");
         expect("release: windows version", from_utf8(w.version), u"0.7.3");
         expect("release: bullets (headings only, until next section)", join(w.changes), u"[書き方][修正]");
+        std::string sha;
+        for (int i = 0; i < 32; i++) sha += "ab";
+        expect("release: sha256 of the matching asset", from_utf8(w.asset_sha256), from_utf8(sha));
         ReleaseInfo l = latest_release(json, "linux-v", "fcitx5-shunti_", ".deb");
         expect("release: hidden list wins", join(l.changes), u"[小数]");
+        expect("release: no digest", from_utf8(l.asset_sha256), u"");
         expect("release: older", version_older("0.7.2", "0.7.3") && !version_older("0.7.10", "0.7.9") ? u"ok" : u"ng", u"ok");
+    }
+
+    // ---- 未知語学習 (UnknownWordLearner): 断片の組み立てを覚えて候補に出す。削除したら二度と出さない
+    {
+        auto has = [](const std::vector<u16>& v, const u16& x) { return std::find(v.begin(), v.end(), x) != v.end(); };
+        auto unknown = [](const u16&, const u16&) { return false; };
+
+        {
+            UnknownWordLearner l;
+            l.observe(u"あ", u"足", unknown);
+            l.observe(u"だち", u"立", unknown);
+            l.end_run(unknown);
+            expect("unknown: first assembly counted", l.count(u"あだち", u"足立") == 1 ? u"1" : u"?", u"1");
+            expect("unknown: not offered after one assembly", has(l.candidates(u"あだち"), u"足立") ? u"yes" : u"no", u"no");
+            expect("unknown: quasi offered after one assembly", has(l.quasi_candidates(u"あだち"), u"足立") ? u"yes" : u"no", u"yes");
+            l.observe(u"あ", u"足", unknown);
+            l.observe(u"だち", u"立", unknown);
+            l.end_run(unknown);
+            expect("unknown: offered after two assemblies", has(l.candidates(u"あだち"), u"足立") ? u"yes" : u"no", u"yes");
+            expect("unknown: count reaches threshold", l.count(u"あだち", u"足立") == 2 ? u"2" : u"?", u"2");
+        }
+
+        {
+            UnknownWordLearner l;
+            l.observe(u"あ", u"足", unknown);
+            l.observe(u"だち", u"立", unknown);
+            l.end_run(unknown);
+            l.confirm_quasi(u"あだち", u"足立");
+            expect("unknown: quasi pick promotes", l.count(u"あだち", u"足立") == 2 && has(l.candidates(u"あだち"), u"足立") ? u"yes" : u"no", u"yes");
+        }
+
+        {
+            UnknownWordLearner l;
+            l.observe(u"かける", u"翔ける", unknown);
+            expect("unknown: truncate removes one char", l.truncate() ? u"yes" : u"no", u"yes");
+            expect("unknown: truncate removes second char", l.truncate() ? u"yes" : u"no", u"yes");
+            l.end_run(unknown);
+            expect("unknown: truncated assembly counted", l.count(u"かける", u"翔") == 1 ? u"1" : u"?", u"1");
+            l.observe(u"かける", u"翔ける", unknown);
+            l.truncate();
+            l.truncate();
+            l.end_run(unknown);
+            expect("unknown: truncated word offered", has(l.candidates(u"かける"), u"翔") ? u"yes" : u"no", u"yes");
+        }
+
+        {
+            UnknownWordLearner l;
+            l.observe(u"あ", u"足", unknown);
+            l.observe(u"だ", u"立", unknown);
+            l.observe(u"ち", u"翔", unknown);
+            expect("unknown: truncate single char returns false", l.truncate() ? u"yes" : u"no", u"no");
+            l.end_run(unknown);
+            expect("unknown: truncate single char clears whole run", l.count(u"あだ", u"足立") == 0 ? u"0" : u"?", u"0");
+        }
+
+        {
+            UnknownWordLearner l;
+            int known_calls = 0;
+            int assembly_calls = 0;
+            auto known = [&](const u16& r, const u16& s) {
+                known_calls++;
+                return r == u"あだち" && s == u"足立";
+            };
+            l.on_known_assembly = [&](const u16& r, const u16& s) {
+                if (r == u"あだち" && s == u"足立") assembly_calls++;
+            };
+            l.observe(u"あ", u"足", known);
+            l.observe(u"だち", u"立", known);
+            l.end_run(known);
+            expect("unknown: known word not learned", l.count(u"あだち", u"足立") == 0 ? u"0" : u"?", u"0");
+            expect("unknown: known assembly notified", assembly_calls == 1 ? u"1" : u"?", u"1");
+            expect("unknown: known check called", known_calls == 1 ? u"1" : u"?", u"1");
+        }
+
+        {
+            UnknownWordLearner l;
+            l.observe(u"あ", u"足", unknown);
+            l.observe(u"だち", u"立", unknown);
+            l.end_run(unknown);
+            l.observe(u"あ", u"足", unknown);
+            l.observe(u"だち", u"立", unknown);
+            l.end_run(unknown);
+            expect("unknown: learned before delete", has(l.candidates(u"あだち"), u"足立") ? u"yes" : u"no", u"yes");
+            expect("unknown: forget removes candidate", l.forget(u"あだち", u"足立") ? u"yes" : u"no", u"yes");
+            expect("unknown: deleted candidate not offered", has(l.candidates(u"あだち"), u"足立") ? u"yes" : u"no", u"no");
+            expect("unknown: forget missing returns false", l.forget(u"あだち", u"足立") ? u"yes" : u"no", u"no");
+        }
+
+        {
+            const fs::path f = work / "unknown_words_test.json";
+            fs::remove(f);
+            UnknownWordLearner a(f);
+            a.observe(u"あ", u"足", unknown);
+            a.observe(u"だち", u"立", unknown);
+            a.end_run(unknown);
+            a.observe(u"あ", u"足", unknown);
+            a.observe(u"だち", u"立", unknown);
+            a.end_run(unknown);
+            expect("unknown: save writes file", a.save() ? u"yes" : u"no", u"yes");
+            UnknownWordLearner b(f);
+            b.refresh();
+            expect("unknown: persisted candidate", has(b.candidates(u"あだち"), u"足立") ? u"yes" : u"no", u"yes");
+            expect("unknown: persisted count", b.count(u"あだち", u"足立") == 2 ? u"2" : u"?", u"2");
+            fs::remove(f);
+        }
+
+        {
+            UnknownWordLearner l;
+            std::vector<bool> confirms;
+            l.on_learn = [&](const u16&, const u16&, bool c) { confirms.push_back(c); };
+            l.note_abandoned_reading(u"あだち");
+            l.observe(u"かける", u"翔ける", unknown);
+            l.truncate();
+            l.truncate();
+            l.end_run(unknown);
+            expect("unknown: abandoned cleared after other flush", l.abandoned_reading().empty() ? u"yes" : u"no", u"yes");
+            l.observe(u"あ", u"足", unknown);
+            l.observe(u"だち", u"立", unknown);
+            l.end_run(unknown);
+            expect("unknown: abandoned is one-shot after other flush", confirms.size() == 2 && !confirms[0] && !confirms[1] ? u"yes" : u"no", u"yes");
+            l.note_abandoned_reading(u"あだち");
+            l.observe(u"あ", u"足", unknown);
+            l.observe(u"だち", u"立", unknown);
+            l.end_run(unknown);
+            expect("unknown: abandoned match confirmed", confirms.size() == 3 && confirms[2] ? u"yes" : u"no", u"yes");
+            expect("unknown: abandoned cleared after match", l.abandoned_reading().empty() ? u"yes" : u"no", u"yes");
+        }
+
+        {
+            // 読みを推し量って覚える (A): 消した読みと組み立てた読みが同じ
+            UnknownWordLearner l;
+            std::vector<u16> inferred;
+            l.on_inferred = [&](const u16& r, const u16& s) { inferred.push_back(r + u"|" + s); };
+            l.note_abandoned_reading(u"おとまちうな");
+            l.observe(u"おと", u"音", unknown);
+            l.observe(u"まち", u"街", unknown);
+            l.observe(u"うな", u"ウナ", unknown);
+            l.end_run(unknown);
+            expect("inferred: A exact pending",
+                   l.has_pending_inferred() && l.pending_inferred().reading == u"おとまちうな" &&
+                       l.pending_inferred().surface == u"音街ウナ" && l.pending_inferred().level == Confidence::High ? u"yes" : u"no",
+                   u"yes");
+            expect("inferred: A exact not learned before confirm",
+                   l.count(u"おとまちうな", u"音街ウナ") == 1 && !l.is_inferred(u"おとまちうな", u"音街ウナ") &&
+                       l.level(u"おとまちうな", u"音街ウナ") == Confidence::None ? u"yes" : u"no",
+                   u"yes");
+            expect("inferred: A exact notified", inferred.size() == 1 && inferred[0] == u"おとまちうな|音街ウナ" ? u"yes" : u"no", u"yes");
+            expect("inferred: notice text", inferred_notice(u"音街ウナ", u"おとまちうな"), u"「音街ウナ」を「おとまちうな」で覚えますか");
+            expect("inferred: A exact confirm", l.confirm_inferred() && !l.has_pending_inferred() ? u"yes" : u"no", u"yes");
+            expect("inferred: A exact learned after confirm",
+                   l.count(u"おとまちうな", u"音街ウナ") == 2 && l.is_inferred(u"おとまちうな", u"音街ウナ") &&
+                       l.level(u"おとまちうな", u"音街ウナ") == Confidence::High && inferred.size() == 1 ? u"yes" : u"no",
+                   u"yes");
+        }
+
+        {
+            // A: 組み立てた断片の読みが違う (打ち直し・切り詰め) でも、表記の辞書の読みで区切れるなら MID
+            UnknownWordLearner l;
+            l.has_word = [&](const u16& r, const u16& s) { return conv.has_word(r, s); };
+            std::vector<u16> inferred;
+            l.on_inferred = [&](const u16& r, const u16& s) { inferred.push_back(r + u"|" + s); };
+            l.note_abandoned_reading(u"おとまちうな");
+            l.observe(u"ね", u"音", unknown);
+            l.observe(u"まち", u"街", unknown);
+            l.observe(u"うな", u"ウナ", unknown);
+            l.end_run(unknown);
+            expect("inferred: A different joined count", l.count(u"ねまちうな", u"音街ウナ") == 1 ? u"1" : u"?", u"1");
+            expect("inferred: A different pending",
+                   l.has_pending_inferred() && l.pending_inferred().reading == u"おとまちうな" &&
+                       l.pending_inferred().surface == u"音街ウナ" && l.pending_inferred().level == Confidence::Mid ? u"yes" : u"no",
+                   u"yes");
+            expect("inferred: A different not learned before confirm",
+                   l.count(u"おとまちうな", u"音街ウナ") == 0 && !l.is_inferred(u"おとまちうな", u"音街ウナ") ? u"yes" : u"no", u"yes");
+            expect("inferred: A different notified", inferred.size() == 1 && inferred[0] == u"おとまちうな|音街ウナ" ? u"yes" : u"no", u"yes");
+            expect("inferred: A different confirm", l.confirm_inferred() ? u"yes" : u"no", u"yes");
+            expect("inferred: A different abandoned learned",
+                   l.count(u"おとまちうな", u"音街ウナ") == 1 && l.is_inferred(u"おとまちうな", u"音街ウナ") &&
+                       !l.is_inferred(u"ねまちうな", u"音街ウナ") && l.level(u"おとまちうな", u"音街ウナ") == Confidence::Mid ? u"yes" : u"no",
+                   u"yes");
+        }
+
+        {
+            // MID: 合わない字が全体で 1 字までなら推し量って覚える (2 字なら LOW)
+            UnknownWordLearner l;
+            l.has_word = [&](const u16& r, const u16& s) { return conv.has_word(r, s); };
+            std::vector<u16> inferred;
+            l.on_inferred = [&](const u16& r, const u16& s) { inferred.push_back(r + u"|" + s); };
+            l.note_abandoned_reading(u"おとまちうなあ");
+            l.observe(u"おと", u"音", unknown);
+            l.observe(u"まち", u"街", unknown);
+            l.observe(u"うな", u"ウナ", unknown);
+            l.end_run(unknown);
+            expect("inferred: MID one unmatched pending",
+                   l.has_pending_inferred() && l.pending_inferred().reading == u"おとまちうなあ" &&
+                       l.pending_inferred().level == Confidence::Mid && l.count(u"おとまちうなあ", u"音街ウナ") == 0 &&
+                       !l.is_inferred(u"おとまちうなあ", u"音街ウナ") ? u"yes" : u"no",
+                   u"yes");
+            expect("inferred: MID one unmatched notified", inferred.size() == 1 && inferred[0] == u"おとまちうなあ|音街ウナ" ? u"yes" : u"no", u"yes");
+            expect("inferred: MID one unmatched confirm", l.confirm_inferred() ? u"yes" : u"no", u"yes");
+            expect("inferred: MID one unmatched learned",
+                   l.level(u"おとまちうなあ", u"音街ウナ") == Confidence::Mid && l.is_inferred(u"おとまちうなあ", u"音街ウナ") &&
+                       l.count(u"おとまちうなあ", u"音街ウナ") == 1 ? u"yes" : u"no",
+                   u"yes");
+
+            UnknownWordLearner m;
+            m.has_word = [&](const u16& r, const u16& s) { return conv.has_word(r, s); };
+            std::vector<u16> m_inferred;
+            m.on_inferred = [&](const u16& r, const u16& s) { m_inferred.push_back(r + u"|" + s); };
+            m.note_abandoned_reading(u"おとまちうなあい");
+            m.observe(u"おと", u"音", unknown);
+            m.observe(u"まち", u"街", unknown);
+            m.observe(u"うな", u"ウナ", unknown);
+            m.end_run(unknown);
+            expect("inferred: MID two unmatched becomes LOW quasi only", m.level(u"おとまちうなあい", u"音街ウナ") == Confidence::Low &&
+                       !has(m.candidates(u"おとまちうなあい"), u"音街ウナ") && has(m.quasi_candidates(u"おとまちうなあい"), u"音街ウナ") ? u"yes" : u"no", u"yes");
+            expect("inferred: MID two unmatched not learned", m.count(u"おとまちうなあい", u"音街ウナ") == 1 && !m.is_inferred(u"おとまちうなあい", u"音街ウナ") && m_inferred.empty() ? u"yes" : u"no", u"yes");
+        }
+
+        {
+            // LOW: 長さと時間の手がかりだけなら学習せず準候補にだけ出し、選んだら学習して知らせる
+            UnknownWordLearner l;
+            l.has_word = [&](const u16& r, const u16& s) { return conv.has_word(r, s); };
+            std::vector<u16> inferred;
+            l.on_inferred = [&](const u16& r, const u16& s) { inferred.push_back(r + u"|" + s); };
+            l.note_abandoned_reading(u"おとまちうな");
+            l.observe(u"か", u"火", unknown);
+            l.observe(u"みず", u"水", unknown);
+            l.observe(u"うな", u"ウナ", unknown);
+            l.end_run(unknown);
+            expect("inferred: LOW quasi only", l.level(u"おとまちうな", u"火水ウナ") == Confidence::Low &&
+                       !has(l.candidates(u"おとまちうな"), u"火水ウナ") && has(l.quasi_candidates(u"おとまちうな"), u"火水ウナ") ? u"yes" : u"no", u"yes");
+            expect("inferred: LOW not learned", l.count(u"おとまちうな", u"火水ウナ") == 1 && !l.is_inferred(u"おとまちうな", u"火水ウナ") && inferred.empty() ? u"yes" : u"no", u"yes");
+            expect("inferred: LOW joined still counted", l.count(u"かみずうな", u"火水ウナ") == 1 ? u"1" : u"?", u"1");
+            // もう一度 LOW に当てても準候補のまま (選ばない限り学習しない)
+            l.note_abandoned_reading(u"おとまちうな");
+            l.observe(u"か", u"火", unknown);
+            l.observe(u"みず", u"水", unknown);
+            l.observe(u"うな", u"ウナ", unknown);
+            l.end_run(unknown);
+            expect("inferred: LOW repeat stays quasi", l.count(u"おとまちうな", u"火水ウナ") == 1 &&
+                       !has(l.candidates(u"おとまちうな"), u"火水ウナ") && has(l.quasi_candidates(u"おとまちうな"), u"火水ウナ") && inferred.empty() ? u"yes" : u"no", u"yes");
+            // 準候補を選んだら学習して知らせる
+            l.confirm_quasi(u"おとまちうな", u"火水ウナ");
+            expect("inferred: LOW picked learned", l.count(u"おとまちうな", u"火水ウナ") == 2 && has(l.candidates(u"おとまちうな"), u"火水ウナ") ? u"yes" : u"no", u"yes");
+            expect("inferred: LOW picked flagged", l.is_inferred(u"おとまちうな", u"火水ウナ") && l.level(u"おとまちうな", u"火水ウナ") == Confidence::Low ? u"yes" : u"no", u"yes");
+            expect("inferred: LOW picked notified", inferred.size() == 1 && inferred[0] == u"おとまちうな|火水ウナ" ? u"yes" : u"no", u"yes");
+        }
+
+        {
+            // A: 60 秒を過ぎたら推し量らない
+            UnknownWordLearner l;
+            std::chrono::steady_clock::time_point t{};
+            l.now = [&] { return t; };
+            std::vector<u16> inferred;
+            l.on_inferred = [&](const u16& r, const u16& s) { inferred.push_back(r + u"|" + s); };
+            l.note_abandoned_reading(u"おとまちうな");
+            t += std::chrono::seconds(61);
+            l.observe(u"ね", u"音", unknown);
+            l.observe(u"まち", u"街", unknown);
+            l.observe(u"うな", u"ウナ", unknown);
+            l.end_run(unknown);
+            expect("inferred: A old abandoned not learned", l.count(u"おとまちうな", u"音街ウナ") == 0 ? u"0" : u"?", u"0");
+            expect("inferred: A old abandoned not flagged", l.is_inferred(u"おとまちうな", u"音街ウナ") || !inferred.empty() ? u"yes" : u"no", u"no");
+        }
+
+        {
+            // A: 間に別の確定があったら推し量らない
+            UnknownWordLearner l;
+            std::vector<u16> inferred;
+            l.on_inferred = [&](const u16& r, const u16& s) { inferred.push_back(r + u"|" + s); };
+            l.note_abandoned_reading(u"おとまちうな");
+            l.note_commit();
+            l.observe(u"ね", u"音", unknown);
+            l.observe(u"まち", u"街", unknown);
+            l.observe(u"うな", u"ウナ", unknown);
+            l.end_run(unknown);
+            expect("inferred: A after other commit not learned", l.count(u"おとまちうな", u"音街ウナ") == 0 ? u"0" : u"?", u"0");
+            expect("inferred: A after other commit not flagged", l.is_inferred(u"おとまちうな", u"音街ウナ") || !inferred.empty() ? u"yes" : u"no", u"no");
+        }
+
+        {
+            // B: 文の途中で消した残りの読み。厳密に先頭が合うときだけ推し量る
+            UnknownWordLearner l;
+            std::vector<u16> inferred;
+            l.on_inferred = [&](const u16& r, const u16& s) { inferred.push_back(r + u"|" + s); };
+            l.note_deleted_tail(u"おとまちうなのこり");
+            l.observe(u"おと", u"音", unknown);
+            l.observe(u"まち", u"街", unknown);
+            l.observe(u"うな", u"ウナ", unknown);
+            l.end_run(unknown);
+            expect("inferred: B strict prefix pending",
+                   l.has_pending_inferred() && l.pending_inferred().reading == u"おとまちうな" &&
+                       l.pending_inferred().surface == u"音街ウナ" && l.pending_inferred().level == Confidence::High ? u"yes" : u"no",
+                   u"yes");
+            expect("inferred: B strict prefix not learned before confirm",
+                   l.count(u"おとまちうな", u"音街ウナ") == 1 && !l.is_inferred(u"おとまちうな", u"音街ウナ") ? u"yes" : u"no", u"yes");
+            expect("inferred: B strict prefix notified", inferred.size() == 1 && inferred[0] == u"おとまちうな|音街ウナ" ? u"yes" : u"no", u"yes");
+            expect("inferred: B strict prefix confirm", l.confirm_inferred() ? u"yes" : u"no", u"yes");
+            expect("inferred: B strict prefix learned",
+                   l.count(u"おとまちうな", u"音街ウナ") == 2 && l.is_inferred(u"おとまちうな", u"音街ウナ") &&
+                       l.level(u"おとまちうな", u"音街ウナ") == Confidence::High ? u"yes" : u"no",
+                   u"yes");
+            UnknownWordLearner n;
+            n.note_deleted_tail(u"おとまちうなのこり");
+            n.observe(u"ね", u"音", unknown);
+            n.observe(u"まち", u"街", unknown);
+            n.observe(u"うな", u"ウナ", unknown);
+            n.end_run(unknown);
+            expect("inferred: B not matching tail not learned", n.count(u"ねまちうな", u"音街ウナ") == 1 && !n.is_inferred(u"ねまちうな", u"音街ウナ") ? u"yes" : u"no", u"yes");
+
+            UnknownWordLearner d;
+            d.has_word = [&](const u16& r, const u16& s) { return conv.has_word(r, s); };
+            std::vector<u16> d_inferred;
+            d.on_inferred = [&](const u16& r, const u16& s) { d_inferred.push_back(r + u"|" + s); };
+            d.note_deleted_tail(u"おとまちうなのこり");
+            d.observe(u"ね", u"音", unknown);
+            d.observe(u"まち", u"街", unknown);
+            d.observe(u"うな", u"ウナ", unknown);
+            d.end_run(unknown);
+            expect("inferred: B dictionary tail pending",
+                   d.has_pending_inferred() && d.pending_inferred().reading == u"おとまちうな" &&
+                       d.pending_inferred().surface == u"音街ウナ" && d.pending_inferred().level == Confidence::Mid &&
+                       d.count(u"おとまちうな", u"音街ウナ") == 0 && !d.is_inferred(u"おとまちうな", u"音街ウナ") ? u"yes" : u"no",
+                   u"yes");
+            expect("inferred: B dictionary tail notified", d_inferred.size() == 1 && d_inferred[0] == u"おとまちうな|音街ウナ" ? u"yes" : u"no", u"yes");
+            expect("inferred: B dictionary tail confirm", d.confirm_inferred() ? u"yes" : u"no", u"yes");
+            expect("inferred: B dictionary tail learned",
+                   d.count(u"おとまちうな", u"音街ウナ") == 1 && d.is_inferred(u"おとまちうな", u"音街ウナ") &&
+                       d.level(u"おとまちうな", u"音街ウナ") == Confidence::Mid ? u"yes" : u"no",
+                   u"yes");
+            // キャンセル: 推し量った読みでは覚えない (組み立てた方の回数は残る)
+            UnknownWordLearner e;
+            e.has_word = [&](const u16& r, const u16& s) { return conv.has_word(r, s); };
+            e.note_deleted_tail(u"おとまちうなのこり");
+            e.observe(u"ね", u"音", unknown);
+            e.observe(u"まち", u"街", unknown);
+            e.observe(u"うな", u"ウナ", unknown);
+            e.end_run(unknown);
+            expect("inferred: cancel pending exists", e.has_pending_inferred() ? u"yes" : u"no", u"yes");
+            e.cancel_inferred();
+            expect("inferred: cancel drops proposal", !e.has_pending_inferred() && e.count(u"おとまちうな", u"音街ウナ") == 0 &&
+                       !e.is_inferred(u"おとまちうな", u"音街ウナ") ? u"yes" : u"no",
+                   u"yes");
+            // 編集: 直した (読み, 表記) を覚える (元の提案は覚えない)
+            UnknownWordLearner f;
+            f.note_abandoned_reading(u"おとまちうな");
+            f.observe(u"おと", u"音", unknown);
+            f.observe(u"まち", u"街", unknown);
+            f.observe(u"うな", u"ウナ", unknown);
+            f.end_run(unknown);
+            expect("inferred: edit pending exists", f.has_pending_inferred() ? u"yes" : u"no", u"yes");
+            expect("inferred: edit confirm", f.confirm_inferred(u"おとまち", u"音街") ? u"yes" : u"no", u"yes");
+            expect("inferred: edit learned edited pair",
+                   f.count(u"おとまち", u"音街") == 1 && f.is_inferred(u"おとまち", u"音街") &&
+                       f.level(u"おとまち", u"音街") == Confidence::High && !f.is_inferred(u"おとまちうな", u"音街ウナ") &&
+                       !f.has_pending_inferred() ? u"yes" : u"no",
+                   u"yes");
+        }
+
+        {
+            // 未知語を覚える (設定) がオフなら、組み立ての観察・学習・提案・候補出しをしない。保存した語はオンに戻すと復活する
+            UnknownWordLearner l;
+            l.learn = false;
+            std::vector<u16> inferred;
+            int learned = 0;
+            l.on_inferred = [&](const u16& r, const u16& s) { inferred.push_back(r + u"|" + s); };
+            l.on_learn = [&](const u16&, const u16&, bool) { learned++; };
+            l.note_abandoned_reading(u"おとまちうな");
+            l.note_deleted_tail(u"おとまちうなのこり");
+            l.observe(u"おと", u"音", unknown);
+            l.observe(u"まち", u"街", unknown);
+            l.observe(u"うな", u"ウナ", unknown);
+            l.end_run(unknown);
+            expect("unknown: setting off no proposal or learn callback",
+                   inferred.empty() && learned == 0 && !l.has_pending_inferred() ? u"yes" : u"no", u"yes");
+            l.learn = true;
+            l.refresh();
+            expect("unknown: setting off does not learn run",
+                   l.count(u"おとまちうな", u"音街ウナ") == 0 && l.quasi_candidates(u"おとまちうな").empty() &&
+                       l.candidates(u"おとまちうな").empty() && !l.has_pending_inferred() ? u"yes" : u"no",
+                   u"yes");
+            l.observe(u"おと", u"音", unknown);
+            l.observe(u"まち", u"街", unknown);
+            l.observe(u"うな", u"ウナ", unknown);
+            l.end_run(unknown);
+            l.observe(u"おと", u"音", unknown);
+            l.observe(u"まち", u"街", unknown);
+            l.observe(u"うな", u"ウナ", unknown);
+            l.end_run(unknown);
+            expect("unknown: setting on learns as before", has(l.candidates(u"おとまちうな"), u"音街ウナ") ? u"yes" : u"no", u"yes");
+            l.learn = false;
+            expect("unknown: setting off hides learned candidates",
+                   l.candidates(u"おとまちうな").empty() && l.quasi_candidates(u"おとまちうな").empty() &&
+                       l.count(u"おとまちうな", u"音街ウナ") == 0 && l.level(u"おとまちうな", u"音街ウナ") == Confidence::None ? u"yes" : u"no",
+                   u"yes");
+            l.learn = true;
+            l.refresh();
+            expect("unknown: setting back on restores learned candidates",
+                   has(l.candidates(u"おとまちうな"), u"音街ウナ") ? u"yes" : u"no", u"yes");
+        }
+
+        {
+            // 設定がオフなら A・B の推し量りをしない
+            UnknownWordLearner l;
+            l.infer = false;
+            std::vector<u16> inferred;
+            l.on_inferred = [&](const u16& r, const u16& s) { inferred.push_back(r + u"|" + s); };
+            l.note_abandoned_reading(u"おとまちうな");
+            l.note_deleted_tail(u"おとまちうなのこり");
+            l.observe(u"おと", u"音", unknown);
+            l.observe(u"まち", u"街", unknown);
+            l.observe(u"うな", u"ウナ", unknown);
+            l.end_run(unknown);
+            expect("inferred: setting off counts only joined", l.count(u"おとまちうな", u"音街ウナ") == 1 ? u"1" : u"?", u"1");
+            expect("inferred: setting off no flag or notice", l.is_inferred(u"おとまちうな", u"音街ウナ") || !inferred.empty() ? u"yes" : u"no", u"no");
+            Settings s;
+            expect("inferred: setting default on", s.infer_readings ? u"yes" : u"no", u"yes");
+            s.infer_readings = false;
+            save_settings(work / "infer_settings.json", s);
+            Settings r;
+            load_settings(work / "infer_settings.json", r);
+            expect("inferred: setting saved off", !r.infer_readings ? u"yes" : u"no", u"yes");
+            Settings u;
+            expect("unknown: learn setting default on", u.learn_unknown_words ? u"yes" : u"no", u"yes");
+            u.learn_unknown_words = false;
+            save_settings(work / "learn_unknown_settings.json", u);
+            Settings ur;
+            load_settings(work / "learn_unknown_settings.json", ur);
+            expect("unknown: learn setting saved off", !ur.learn_unknown_words ? u"yes" : u"no", u"yes");
+        }
+
+        {
+            // 推し量った印を保存して読み直す
+            const fs::path f = work / "unknown_words_inferred_test.json";
+            fs::remove(f);
+            UnknownWordLearner a(f);
+            a.note_abandoned_reading(u"おとまちうな");
+            a.observe(u"おと", u"音", unknown);
+            a.observe(u"まち", u"街", unknown);
+            a.observe(u"うな", u"ウナ", unknown);
+            a.end_run(unknown);
+            expect("inferred: pending before save", a.has_pending_inferred() && !a.is_inferred(u"おとまちうな", u"音街ウナ") ? u"yes" : u"no", u"yes");
+            a.confirm_inferred();
+            expect("inferred: saved inferred flag", a.save() ? u"yes" : u"no", u"yes");
+            UnknownWordLearner b(f);
+            b.refresh();
+            expect("inferred: persisted flag", b.is_inferred(u"おとまちうな", u"音街ウナ") && b.count(u"おとまちうな", u"音街ウナ") == 2 ? u"yes" : u"no", u"yes");
+            expect("inferred: persisted level", b.level(u"おとまちうな", u"音街ウナ") == Confidence::High ? u"high" : u"?", u"high");
+            fs::remove(f);
+        }
+
+        {
+            // 実際の打鍵: しゅんち を Esc で捨ててから しゅん→俊・ち→値 と組み立て、次の ね を始めると知らせが出る。
+            // 検証をモデルの候補順に左右されないよう、ユーザー辞書で 俊・値 を先頭にし、しゅんち の結合候補 (俊値) を
+            // 上位 30 個の外に置く (標準モデルでは 俊値 がちょうど 30 位に入り、既知の語と見なされるため)。
+            const fs::path udf = work / "unknown_notice_dict.json";
+            const fs::path lf = work / "unknown_notice_learned.json";
+            const fs::path uf = work / "unknown_notice_words.json";
+            std::error_code ec;
+            fs::remove(udf, ec);
+            fs::remove(lf, ec);
+            fs::remove(uf, ec);
+            u16 tsv;
+            auto line = [&](const u16& r, const u16& w) { tsv += r; tsv += u'\t'; tsv += w; tsv += u'\n'; };
+            line(u"しゅん", u"俊");
+            line(u"ち", u"値");
+            for (int i = 0; i < 40; i++) {
+                u16 w = u"亜";
+                w.push_back(char16_t(0x4E00 + i));
+                line(u"しゅんち", w);
+            }
+            UserDict udict(udf);
+            const auto imported = udict.import_text(tsv);
+            expect("unknown notice: user dict seeded", imported.first == 42 ? u"42" : u"?", u"42");
+            Converter uconv;
+            if (!uconv.open(lex.data(), lex.size(), model.data(), model.size(), 1)) { printf("FAIL unknown notice open\n"); failures++; }
+            else {
+                Learning ulearn(lf);
+                auto play = [&](Composer& c) {
+                    keys(c, "shunchi{esc}");
+                    keys(c, "shun{sp}{enter}");
+                    expect("unknown notice: first piece committed", c.take_commit(), u"俊");
+                    keys(c, "chi{sp}{enter}");
+                    expect("unknown notice: second piece committed", c.take_commit(), u"値");
+                };
+                {
+                    Composer uc(&uconv, &ulearn, &udict, uf);
+                    play(uc);
+                    expect("unknown notice: body right after the last piece", uc.view().notice,
+                           u"「俊値」を「しゅんち」で覚えますか");
+                    expect("unknown notice: pending reading and surface",
+                           uc.view().notice_reading == u"しゅんち" && uc.view().notice_surface == u"俊値" ? u"yes" : u"no", u"yes");
+                    UnknownWordLearner chk(uf);
+                    chk.refresh();
+                    expect("unknown notice: pending not learned yet",
+                           chk.count(u"しゅんち", u"俊値") == 1 && !chk.is_inferred(u"しゅんち", u"俊値") &&
+                               !chk.has_pending_inferred() ? u"yes" : u"no",
+                           u"yes");
+                    expect("unknown notice: confirm", uc.confirm_inferred() ? u"yes" : u"no", u"yes");
+                    expect("unknown notice: notice cleared after confirm",
+                           uc.view().notice.empty() && uc.view().notice_reading.empty() && uc.view().notice_surface.empty() ? u"yes" : u"no",
+                           u"yes");
+                    UnknownWordLearner learned(uf);
+                    learned.refresh();
+                    expect("unknown notice: learned after confirm",
+                           learned.count(u"しゅんち", u"俊値") == 2 && learned.is_inferred(u"しゅんち", u"俊値") &&
+                               learned.level(u"しゅんち", u"俊値") == Confidence::High ? u"yes" : u"no",
+                           u"yes");
+                }
+                {
+                    fs::remove(uf, ec);
+                    Composer uc(&uconv, &ulearn, &udict, uf);
+                    play(uc);
+                    expect("unknown notice: cancel pending exists", !uc.view().notice.empty() ? u"yes" : u"no", u"yes");
+                    uc.cancel_inferred();
+                    expect("unknown notice: cancel clears view", uc.view().notice.empty() ? u"yes" : u"no", u"yes");
+                    UnknownWordLearner chk(uf);
+                    chk.refresh();
+                    expect("unknown notice: cancel not learned",
+                           chk.count(u"しゅんち", u"俊値") == 1 && !chk.is_inferred(u"しゅんち", u"俊値") &&
+                               !chk.has_pending_inferred() ? u"yes" : u"no",
+                           u"yes");
+                }
+                {
+                    fs::remove(uf, ec);
+                    Composer uc(&uconv, &ulearn, &udict, uf);
+                    play(uc);
+                    expect("unknown notice: edit pending exists", !uc.view().notice.empty() ? u"yes" : u"no", u"yes");
+                    expect("unknown notice: edit confirm", uc.edit_inferred(u"しゅん", u"俊値") ? u"yes" : u"no", u"yes");
+                    UnknownWordLearner chk(uf);
+                    chk.refresh();
+                    expect("unknown notice: edit learned edited pair",
+                           chk.count(u"しゅん", u"俊値") == 1 && chk.is_inferred(u"しゅん", u"俊値") &&
+                               chk.level(u"しゅん", u"俊値") == Confidence::High &&
+                               chk.count(u"しゅんち", u"俊値") == 1 && !chk.is_inferred(u"しゅんち", u"俊値") ? u"yes" : u"no",
+                           u"yes");
+                }
+                {
+                    fs::remove(uf, ec);
+                    Composer uc(&uconv, &ulearn, &udict, uf);
+                    uc.options.learn_unknown_words = false;
+                    play(uc);
+                    expect("unknown notice: off shows no notice",
+                           uc.view().notice.empty() && uc.view().notice_reading.empty() &&
+                               uc.view().notice_surface.empty() ? u"yes" : u"no",
+                           u"yes");
+                    UnknownWordLearner chk(uf);
+                    chk.refresh();
+                    expect("unknown notice: off does not learn assembled run",
+                           chk.count(u"しゅんち", u"俊値") == 0 && !chk.has_pending_inferred() ? u"yes" : u"no", u"yes");
+                }
+                fs::remove(udf, ec);
+                fs::remove(lf, ec);
+                fs::remove(uf, ec);
+            }
+        }
+    }
+
+    {
+        Converter pv;
+        if (!pv.open(lex.data(), lex.size(), model.data(), model.size(), 1)) { printf("FAIL cand order open\n"); failures++; }
+        else {
+            std::error_code ec;
+            const fs::path vp = fs::path(argv[1]).parent_path() / "kkc_variants.tsv";
+            if (fs::exists(vp, ec)) {
+                const auto vb = slurp(vp.string().c_str());
+                pv.set_variants(std::string(vb.begin(), vb.end()));
+            }
+            auto is_extra = [](const u16& s) {
+                bool word = false, extra = false;
+                for (char16_t c : s) {
+                    const uint32_t x = uint32_t(c);
+                    if ((c >= 0x3041 && c <= 0x3096) || (c >= 0x30A1 && c <= 0x30FA) || c == 0x30FC ||
+                        (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) || c == 0x3005)
+                        word = true;
+                    if ((x >= 0xD800 && x <= 0xDFFF) || (x >= 0x2600 && x <= 0x27BF) || (x >= 0x2B00 && x <= 0x2BFF) ||
+                        (c >= u'A' && c <= u'Z') || (c >= u'a' && c <= u'z') || (x >= 0xFF21 && x <= 0xFF5A) ||
+                        c == u'(' || c == u')')
+                        extra = true;
+                }
+                return !word && extra;
+            };
+            auto check_order = [&](const std::string& name, const std::vector<u16>& cands, const std::vector<u16>& vars) {
+                if (cands.empty()) { printf("FAIL %s: no candidates\n", name.c_str()); failures++; return; }
+                int first_extra = -1;
+                for (size_t i = 0; i < cands.size(); i++)
+                    if (is_extra(cands[i])) { first_extra = int(i); break; }
+                if (first_extra < 0) { printf("FAIL %s: no emoji/Latin candidate\n", name.c_str()); failures++; return; }
+                bool ok = true;
+                for (auto& v : vars) {
+                    auto it = std::find(cands.begin(), cands.end(), v);
+                    if (it == cands.end()) { printf("FAIL %s: variant missing [%s]\n", name.c_str(), u8(v).c_str()); failures++; ok = false; continue; }
+                    const int at = int(it - cands.begin());
+                    if (at >= first_extra) {
+                        printf("FAIL %s: [%s] at %d after extra at %d\n", name.c_str(), u8(v).c_str(), at, first_extra);
+                        failures++;
+                        ok = false;
+                    }
+                }
+                if (ok) printf("ok   %s: variants before extra at %d\n", name.c_str(), first_extra);
+            };
+            struct OrderCase {
+                const char* name;
+                const char16_t* reading;
+                const char16_t* top;
+                const char* keys;
+                std::vector<const char16_t*> variants;
+            };
+            const std::vector<OrderCase> cases = {
+                {"ありがとう", u"ありがとう", u"ありがとう", "arigatou", {u"ありがとう", u"有難う", u"有り難う", u"アリガトウ", u"有りがとう"}},
+                {"きれい", u"きれい", u"綺麗", "kirei", {u"綺麗", u"きれい", u"キレイ", u"奇麗"}},
+                {"ねこ", u"ねこ", u"猫", "neko", {u"猫", u"ネコ", u"ねこ"}},
+            };
+            pv.set_suggest(false);
+            for (auto& c : cases) {
+                const auto cands = pv.convert(u"", c.reading, 30).cands;
+                if (cands.empty() || cands[0] != u16(c.top)) {
+                    printf("FAIL cand order %s engine top: [%s]\n", c.name, cands.empty() ? "" : u8(cands[0]).c_str());
+                    failures++;
+                }
+                std::vector<u16> vars;
+                for (auto* v : c.variants) vars.push_back(v);
+                check_order(std::string("cand order ") + c.name + " engine", cands, vars);
+            }
+            pv.set_suggest(true);
+            const fs::path learn_file = work / "cand_order_learned.json";
+            const fs::path dict_file = work / "cand_order_userdict.json";
+            fs::remove(learn_file, ec);
+            fs::remove(dict_file, ec);
+            Learning ol(learn_file);
+            UserDict od(dict_file);
+            Composer pc(&pv, &ol, &od);
+            pc.options.live_commit = false;
+            pc.options.private_mode = true;
+            for (auto& c : cases) {
+                keys(pc, c.keys);
+                const auto cands = pc.view().cands;
+                if (cands.empty() || cands[0] != u16(c.top)) {
+                    printf("FAIL cand order %s live top: [%s]\n", c.name, cands.empty() ? "" : u8(cands[0]).c_str());
+                    failures++;
+                }
+                std::vector<u16> vars;
+                for (auto* v : c.variants) vars.push_back(v);
+                check_order(std::string("cand order ") + c.name + " live", cands, vars);
+                keys(pc, "{esc}{esc}");
+                pc.take_commit();
+            }
+            keys(pc, "Revolution");
+            {
+                const auto cands = pc.view().cands;
+                if (!cands.empty() && cands[0] == u"Revolution") printf("ok   cand order latin typed stays first\n");
+                else { printf("FAIL cand order latin typed: [%s]\n", cands.empty() ? "" : u8(cands[0]).c_str()); failures++; }
+            }
+            keys(pc, "{esc}{esc}");
+            pc.take_commit();
+            keys(pc, "openai");
+            {
+                const auto cands = pc.view().cands;
+                if (cands.size() >= 2 && (cands[0] == u"OpenAI" || cands[1] == u"OpenAI")) printf("ok   cand order latin word stays top 2\n");
+                else { printf("FAIL cand order latin word: [%s]\n", cands.empty() ? "" : u8(cands[0]).c_str()); failures++; }
+            }
+            keys(pc, "{esc}{esc}");
+            pc.take_commit();
+            fs::remove(learn_file, ec);
+            fs::remove(dict_file, ec);
+        }
     }
 
     printf(failures ? "\n%d FAILED\n" : "\nall ok\n", failures);

@@ -3,6 +3,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <chrono>
 
 #include "../core/composer_wire.h"
@@ -64,10 +65,14 @@ bool process_restricted() {   // 管理者として動くアプリ・サンド�
 class LocalComposer : public ComposerApi {
 public:
     explicit LocalComposer(const std::string& app)
-        : c_(core().conv.ok() ? &core().conv : nullptr, &core().learning, &core().dict), pkg_(in_package()) {
+        : c_(core().conv.ok() ? &core().conv : nullptr, &core().learning, &core().dict, user_dir() / L"unknown_words.json"), pkg_(in_package()) {
         Core& k = core();
         if (const size_t kp = k.cached_keep()) { c_.set_keep(kp); keep_saved_ = true; }   // 前に測った打つ速さ
         if (INPUT_LOG_ENABLED) c_.perf_hook = [](const char* op, double ms) { perf_log(op, ms); };
+        if (INPUT_LOG_ENABLED)
+            c_.set_unk_trace([this](const char* what, const u16& r, const u16& s, const std::string& extra) {
+                if (!c_.options.secure_field && !c_.options.private_mode) input_log_unk(what, r, s, extra);
+            });
         c_.set_style_log(&k.style);
         c_.set_rephrase(&k.synonyms, &k.proof);
         c_.set_app(app);
@@ -107,6 +112,9 @@ public:
     void select_post(int i) override { sync(); c_.select_post(i); }
     void finish() override { sync(); c_.finish(); }
     void cancel() override { sync(); c_.cancel(); }
+    bool confirm_inferred() override { sync(); return c_.confirm_inferred(); }
+    void cancel_inferred() override { sync(); c_.cancel_inferred(); }
+    bool edit_inferred(const u16& r, const u16& s) override { sync(); return c_.edit_inferred(r, s); }
     bool flush_live() override { sync(); return c_.flush_live(); }
     bool undo_commit() override { sync(); return c_.undo_commit(); }
     bool start_reconvert(const u16& r, const u16& o) override { sync(); return c_.start_reconvert(r, o); }
@@ -139,32 +147,65 @@ private:
 
 void launch_host();
 
+enum class ConnectResult { Ok, Unavailable, Incompatible };
+
+// 版が合わない常駐とつながったら、このプロセスではもうつながない (入力欄に移るたびに待たない)
+std::atomic<bool> g_remote_incompatible{false};
+bool remote_incompatible() { return g_remote_incompatible.load(std::memory_order_relaxed); }
+void mark_remote_incompatible() { g_remote_incompatible.store(true, std::memory_order_relaxed); }
+
 class RemoteComposer : public ComposerApi {
 public:
     ~RemoteComposer() override {
         if (pipe_ != INVALID_HANDLE_VALUE) CloseHandle(pipe_);
         if (ev_) CloseHandle(ev_);
     }
-    // つないで組み立てを 1 つ作る。つながらなければ false
-    bool connect(const std::string& app, DWORD wait_ms) {
+    // つないで版を決め、組み立てを 1 つ作る
+    ConnectResult connect(const std::string& app, DWORD wait_ms) {
+        if (remote_incompatible()) return ConnectResult::Incompatible;
         const std::wstring name = host::pipe_name();
         const auto until = GetTickCount64() + wait_ms;
         for (;;) {
             pipe_ = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
             if (pipe_ != INVALID_HANDLE_VALUE) break;
             const DWORD e = GetLastError();
-            if (GetTickCount64() >= until) return false;
+            if (GetTickCount64() >= until) return ConnectResult::Unavailable;
             if (e == ERROR_PIPE_BUSY) WaitNamedPipeW(name.c_str(), 200);
             else if (e == ERROR_FILE_NOT_FOUND) Sleep(50);
-            else return false;   // 入れない (サンドボックスの中など)
+            else return ConnectResult::Unavailable;   // 入れない (サンドボックスの中など)
         }
         if (!ev_) ev_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         app_ = app;
         wire::Writer w;
         w.u8(host::Hello);
-        w.u32(host::PROTO);
+        w.u32(uint32_t(host::PROTO));
+        w.u32(uint32_t(host::PROTO));   // 新しい DLL は今の版だけ話す (古い常駐とはつながらず予備に替える)
         w.bytes(app);
-        return roundtrip(w, 8000);   // 常駐のプロセスが辞書とモデルを開くのを待つことがある
+        std::string in;
+        if (!exchange(w, in, 8000)) {   // 常駐のプロセスが辞書とモデルを開くのを待つことがある
+            close_pipe();
+            return ConnectResult::Unavailable;
+        }
+        wire::Reader r(in.data(), in.size());
+        const uint8_t status = r.u8();
+        const uint32_t host_proto = r.u32(), host_min = r.u32(), host_max = r.u32(), agreed = r.u32();
+        if (!r.ok()) {   // 手順が違う (版が合わない)
+            close_pipe();
+            mark_remote_incompatible();
+            return ConnectResult::Incompatible;
+        }
+        if (status != 0 || int(agreed) < host::MIN_PROTO || int(agreed) > host::PROTO || agreed < host_min ||
+            agreed > host_max || host_min > host_max || host_proto < host_min || host_proto > host_max) {
+            close_pipe();
+            mark_remote_incompatible();
+            return ConnectResult::Incompatible;
+        }
+        proto_ = int(agreed);
+        if (!read_state(r)) {
+            close_pipe();
+            return ConnectResult::Unavailable;
+        }
+        return ConnectResult::Ok;
     }
 
     bool remote() const override { return !fb_; }
@@ -202,6 +243,23 @@ public:
     void select_post(int i) override { if (fb()) return fb_->select_post(i); index_op(host::SelectPost, i); }
     void finish() override { if (fb()) return fb_->finish(); wire::Writer w = begin(host::Finish); call(w); }
     void cancel() override { if (fb()) return fb_->cancel(); wire::Writer w = begin(host::Cancel); call(w); }
+    bool confirm_inferred() override {
+        if (fb()) return fb_->confirm_inferred();
+        wire::Writer w = begin(host::ConfirmInferred);
+        return call(w) && ret_;
+    }
+    void cancel_inferred() override {
+        if (fb()) return fb_->cancel_inferred();
+        wire::Writer w = begin(host::CancelInferred);
+        call(w);
+    }
+    bool edit_inferred(const u16& r, const u16& s) override {
+        if (fb()) return fb_->edit_inferred(r, s);
+        wire::Writer w = begin(host::EditInferred);
+        w.str(r);
+        w.str(s);
+        return call(w) && ret_;
+    }
     bool flush_live() override { if (fb()) return fb_->flush_live(); wire::Writer w = begin(host::FlushLive); return call(w) && ret_; }
     bool undo_commit() override { if (fb()) return fb_->undo_commit(); wire::Writer w = begin(host::UndoCommit); return call(w) && ret_; }
     bool start_reconvert(const u16& r, const u16& o) override {
@@ -267,7 +325,7 @@ private:
         w.u32(n);
         for (uint32_t i = 0; i < n; i++) w.bytes((*layout_units)[i]);
         wire::Writer o;
-        wire::put(o, options);
+        wire::put(o, options, proto_);
         const bool changed = o.buf != sent_opts_;
         w.b(changed);
         if (changed) { w.raw(o.buf.data(), o.buf.size()); sent_opts_ = o.buf; }
@@ -300,11 +358,13 @@ private:
         raw_valid_ = false;
         commit_.clear();
         sent_opts_.clear();   // 新しい組み立てには設定を送り直す
-        if (!connect(app_, 300)) {
+        ConnectResult res = connect(app_, 300);
+        if (res == ConnectResult::Unavailable) {
             if (in_package() || process_restricted()) return false;
             launch_host();
-            if (!connect(app_, 5000)) return false;
+            res = connect(app_, 5000);
         }
+        if (res != ConnectResult::Ok) return false;   // 版が合わなければ起動し直さずに予備へ
         if (romaji_.set) {   // ローマ字の表も送り直す (call を使うと、失敗したときにまた reconnect に来る)
             wire::Writer w = begin(host::SetRomaji);
             w.b(romaji_.extended);
@@ -331,8 +391,8 @@ private:
         view_ = View();
     }
 
-    // 送って、応答を読んで状態を写す
-    bool roundtrip(const wire::Writer& w, DWORD timeout_ms) {
+    // 送って、応答を受け取る (ヘッダの u8 無しの [u32 長さ][中身])
+    bool exchange(const wire::Writer& w, std::string& in, DWORD timeout_ms) {
         if (pipe_ == INVALID_HANDLE_VALUE) return false;
         const uint32_t len = uint32_t(w.buf.size());
         std::string out(reinterpret_cast<const char*>(&len), 4);
@@ -340,10 +400,15 @@ private:
         if (!io(true, out.data(), out.size(), timeout_ms)) return false;
         uint32_t rlen = 0;
         if (!io(false, reinterpret_cast<char*>(&rlen), 4, timeout_ms) || rlen > (64u << 20)) return false;
-        std::string in(rlen, '\0');
+        in.assign(rlen, '\0');
         if (rlen && !io(false, in.data(), rlen, timeout_ms)) return false;
-        wire::Reader r(in.data(), in.size());
-        if (r.u8() != 0) return false;
+        return true;
+    }
+    void close_pipe() {
+        if (pipe_ != INVALID_HANDLE_VALUE) { CloseHandle(pipe_); pipe_ = INVALID_HANDLE_VALUE; }
+    }
+    // 応答の中身 (先頭の u8 のあと): 戻り値と状態の写し (版 proto_ の見せ方)
+    bool read_state(wire::Reader& r) {
         ret_ = r.b();
         ret_str_ = r.str();
         state_ = r.i32();
@@ -353,8 +418,16 @@ private:
         raw_ = r.str();
         raw_valid_ = r.b();
         commit_ += r.str();
-        view_ = wire::get_view(r);
+        view_ = wire::get_view(r, proto_);
         return r.ok();
+    }
+    // 送って、応答を読んで状態を写す
+    bool roundtrip(const wire::Writer& w, DWORD timeout_ms) {
+        std::string in;
+        if (!exchange(w, in, timeout_ms)) return false;
+        wire::Reader r(in.data(), in.size());
+        if (r.u8() != 0) return false;
+        return read_state(r);
     }
     bool io(bool write, char* p, size_t n, DWORD timeout_ms) {
         while (n > 0) {
@@ -382,6 +455,7 @@ private:
     HANDLE pipe_ = INVALID_HANDLE_VALUE;
     HANDLE ev_ = nullptr;
     std::string app_;
+    int proto_ = host::PROTO;
     std::string sent_opts_;
     Romaji romaji_;
     std::unique_ptr<ComposerApi> fb_;
@@ -417,19 +491,23 @@ void launch_host() {
 
 bool save_user_file(const std::wstring& name, const std::string& data) {
     if (!in_package()) return write_file_atomic(user_dir() / name, data);
+    if (remote_incompatible()) return false;
     RemoteComposer r;
-    return r.connect("", 1000) && r.write_file_only(name, data);
+    return r.connect("", 1000) == ConnectResult::Ok && r.write_file_only(name, data);
 }
 
 std::unique_ptr<ComposerApi> make_composer(const std::string& app) {
-    if (!_wgetenv(L"SHUNTI_IME_DATA_DIR")) {   // ベンチの素の置き場で測るときは、このプロセスの中で組み立てる
+    if (!_wgetenv(L"SHUNTI_IME_DATA_DIR") && !remote_incompatible()) {   // ベンチの素の置き場で測るときは、このプロセスの中で組み立てる
         auto r = std::make_unique<RemoteComposer>();
-        if (r->connect(app, 300)) return r;
+        ConnectResult res = r->connect(app, 300);
+        if (res == ConnectResult::Ok) return r;
         // 常駐のプロセスが無い: ストア形式のアプリ・管理者・サンドボックスの中から起動すると、起動したプロセスも同じ制限を受けるので起動しない
-        if (!in_package() && !process_restricted()) {
+        // 版が合わないときは起動し直さず、そのまま予備に替える (覚えたことはプロセス全体で残す)
+        if (res == ConnectResult::Unavailable && !in_package() && !process_restricted()) {
             launch_host();
             auto r2 = std::make_unique<RemoteComposer>();
-            if (r2->connect(app, 5000)) return r2;
+            res = r2->connect(app, 5000);
+            if (res == ConnectResult::Ok) return r2;
         }
     }
     return std::make_unique<LocalComposer>(app);
