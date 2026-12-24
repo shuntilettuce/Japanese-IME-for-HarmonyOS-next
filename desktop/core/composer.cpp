@@ -1676,6 +1676,9 @@ void Composer::convert_all() {
             tree_.clear();   // 木は AI の 1 位の形なので合わない
         }
         if (!live.empty()) whole_ = std::move(live);
+        // 文節が 1 つなら予測も候補に (スマート → スマートフォン)。1 位と近い候補の邪魔をしないよう 4 番目から (ユーザー 2026-12-24)
+        if (segs_.empty() && rest.size() == 1)
+            whole_.insert(whole_.begin() + long(std::min<size_t>(3, whole_.size())), live_pred_.begin(), live_pred_.end());
     }
     // 固定した前の方を、後で打った文を後ろの文脈にして変換し直す (S8 から。後ろの文脈を学んだモデルだけ)。
     // 打っている間は後ろがまだ無かったので、後ろを見れば直る語 (きしゃ → 記者/汽車) がある。選び直した文節があれば触らない
