@@ -283,15 +283,18 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
                     leftMargin = if (side == "left") w else 0
                 })
             }
-            // 画面下のナビゲーションバー (キーボードを隠す・切り替えるボタン) にキーが重ならないよう、下を空ける。
-            // 端末によっては知らせてくる高さより大きいボタンを出す (Galaxy で確定キーと隠すボタンが重なった) ので、
-            // 少なくとも 48dp (標準のナビゲーションバーの高さ) は空け、設定の「キーボードの下の余白」を足す。
-            // 作り直した画面には余白の知らせが来ないことがあるので、最後に分かった値を先に当てておく
+            // 画面下のナビゲーションバー (キーボードを隠す・切り替えるボタン) にキーが重ならないよう、窓がバーに重なる分だけ下を空ける。
+            // 窓に届く insets は「バーが窓に重なっている量」なので、窓がもとからバーの上に置かれる端末 (Android 14 以前の多く) では 0 になり、
+            // 何も空けない。決め打ちの最低値は置かない (Xperia 1 II でバーの上に 2 重の空白ができた)。
+            // ボタンの当たる範囲 (tappableElement) がバーの高さより大きく知らされる端末もあるので、大きい方を使う。
+            // 設定の「キーボードの下の余白」はその上に足す。作り直した画面には知らせが来ないことがあるので、最後に分かった値を先に当てておく
             val extra = (settings.bottomExtraDp * dp).toInt()
-            fun pad(nav: Int) = maxOf(nav, (48 * dp).toInt()) + extra
+            fun pad(nav: Int) = nav + extra
             r.setPadding(0, 0, 0, pad(navInset))
             r.setOnApplyWindowInsetsListener { v, insets ->
-                val bottom = if (android.os.Build.VERSION.SDK_INT >= 30) insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom
+                val bottom = if (android.os.Build.VERSION.SDK_INT >= 30) maxOf(
+                    insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom,
+                    insets.getInsets(android.view.WindowInsets.Type.tappableElement()).bottom)
                 else @Suppress("DEPRECATION") insets.systemWindowInsetBottom
                 navInset = bottom
                 v.setPadding(0, 0, 0, pad(bottom))
