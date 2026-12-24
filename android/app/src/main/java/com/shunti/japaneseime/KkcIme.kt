@@ -457,6 +457,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         if (settings.glideEnabled) ai?.glidePrepare(0)
         Suppressed.load(this)   // 設定の画面で戻した候補を読み直す
         UnknownWordLearner.infer = settings.inferReadings
+        if (!settings.inferReadings && (input.pendingInferred != null || input.pendingEditActive)) input.cancelPendingInferred()
         if (settings.voiceEnabled && hasMic()) voice?.prepare()   // 声の部品を前もって開く (初回は音素の辞書を作る)
         syncUserWords()
     }
@@ -838,6 +839,118 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         box.animate().translationX(0f).alpha(1f).setDuration(220).start()
     }
 
+    private fun pendingButton(label: String, primary: Boolean, onClick: () -> Unit): TextView {
+        val dp = resources.displayMetrics.density
+        return TextView(this).apply {
+            text = label
+            typeface = JpFont.get(context)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(theme.getValue(if (primary) "onAccent" else "textPrimary"))
+            gravity = Gravity.CENTER
+            setPadding((12 * dp).toInt(), 0, (12 * dp).toInt(), 0)
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = 16 * dp
+                setColor(theme.getValue(if (primary) "accent" else "candidateBg"))
+                if (!primary) setStroke((1 * dp).toInt().coerceAtLeast(1), theme.getValue("textSecondary"))
+            }
+            setOnClickListener {
+                tick()
+                onClick()
+            }
+        }
+    }
+
+    private fun renderPendingConfirm(b: LinearLayout, p: UnknownWordLearner.PendingProposal) {
+        val dp = resources.displayMetrics.density
+        b.removeAllViews()
+        b.addView(TextView(this).apply {
+            text = "新語追加"
+            typeface = JpFont.get(context)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(theme.getValue("accent"))
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((8 * dp).toInt(), 0, (4 * dp).toInt(), 0)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (44 * dp).toInt()))
+        b.addView(TextView(this).apply {
+            text = inferredNotice(p.surface, p.reading)
+            typeface = JpFont.get(context)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextColor(theme.getValue("textPrimary"))
+            maxLines = 1
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((8 * dp).toInt(), 0, (8 * dp).toInt(), 0)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (44 * dp).toInt()))
+        fun addButton(label: String, primary: Boolean, onClick: () -> Unit) {
+            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (32 * dp).toInt()).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                marginEnd = (6 * dp).toInt()
+            }
+            b.addView(pendingButton(label, primary, onClick), lp)
+        }
+        addButton("キャンセル", false) { input.cancelPendingInferred() }
+        addButton("追加", true) { input.confirmPendingInferred() }
+        addButton("編集", false) { input.beginPendingInferredEdit() }
+        suggBox?.visibility = View.GONE
+        scroll?.scrollTo(0, 0)
+    }
+
+    private fun pendingField(label: String, value: String, target: String): TextView {
+        val dp = resources.displayMetrics.density
+        val selected = input.pendingEditTarget == target
+        return TextView(this).apply {
+            text = if (value.isEmpty()) label else value
+            typeface = JpFont.get(context)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextColor(theme.getValue(if (selected) "accent" else "textPrimary"))
+            maxLines = 1
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((10 * dp).toInt(), 0, (10 * dp).toInt(), 0)
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = 10 * dp
+                setColor(theme.getValue("candidateBg"))
+                val stroke = ((if (selected) 2 else 1) * dp).toInt().coerceAtLeast(1)
+                setStroke(stroke, theme.getValue(if (selected) "accent" else "textSecondary"))
+            }
+            setOnClickListener {
+                tick()
+                input.selectPendingEditTarget(target)
+            }
+        }
+    }
+
+    private fun renderPendingEdit(b: LinearLayout) {
+        val dp = resources.displayMetrics.density
+        b.removeAllViews()
+        b.addView(TextView(this).apply {
+            text = "新語追加"
+            typeface = JpFont.get(context)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(theme.getValue("accent"))
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((8 * dp).toInt(), 0, (4 * dp).toInt(), 0)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (44 * dp).toInt()))
+        fun addField(label: String, value: String, target: String, widthDp: Int) {
+            val lp = LinearLayout.LayoutParams((widthDp * dp).toInt(), (34 * dp).toInt()).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                marginEnd = (6 * dp).toInt()
+            }
+            b.addView(pendingField(label, value, target), lp)
+        }
+        addField("読み", input.pendingEditReading, "reading", 96)
+        addField("単語", input.pendingEditSurface, "surface", 120)
+        fun addButton(label: String, primary: Boolean, onClick: () -> Unit) {
+            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (32 * dp).toInt()).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                marginEnd = (6 * dp).toInt()
+            }
+            b.addView(pendingButton(label, primary, onClick), lp)
+        }
+        addButton("キャンセル", false) { input.cancelPendingInferred() }
+        addButton("追加", true) { input.confirmPendingInferredEdit() }
+        suggBox?.visibility = View.GONE
+        scroll?.scrollTo(0, 0)
+    }
+
     override fun render() {
         val b = bar ?: return
         val sub = input.subMode
@@ -861,6 +974,16 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         for (v in listOf(flick, qwerty, godan, palette, menu)) {
             v?.visibility = if (v === shownV) View.VISIBLE else if (v === flick) View.INVISIBLE else View.GONE
             if (v === shownV) v?.invalidate()
+        }
+
+        val pending = input.pendingInferred
+        if (pending != null && !input.pendingEditActive && input.inputState == InputHandler.InputState.IDLE) {
+            renderPendingConfirm(b, pending)
+            return
+        }
+        if (input.pendingEditActive && input.inputState == InputHandler.InputState.IDLE) {
+            renderPendingEdit(b)
+            return
         }
 
         // 候補の帯: 入力中は変換の候補。そうでなければ貼り付け (新しいコピー) と、確定の後の絵文字

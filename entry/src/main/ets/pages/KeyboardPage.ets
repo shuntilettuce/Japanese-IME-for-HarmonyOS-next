@@ -3,6 +3,7 @@ import { promptAction } from '@kit.ArkUI';
 import { InputHandler, InputState, InputMode, applyKeyboardWidthsForVp } from '../ime/KeyboardController';
 import { CandidateBar } from '../components/CandidateBar';
 import { PredictionBar } from '../components/PredictionBar';
+import { NewWordConfirmBar } from '../components/NewWordConfirmBar';
 import { KeyboardView } from '../components/KeyboardView';
 import { GodanKeyboardView } from '../components/GodanKeyboardView';
 import { FlickKeyboardView } from '../components/FlickKeyboardView';
@@ -67,6 +68,7 @@ struct KeyboardPage {
   @StorageLink('liveTopText') liveTopText: string = '';
   @StorageLink('showComposingPanel') showComposingPanel: boolean = true;
   @StorageLink('candidates') candidates: string[] = [];
+  @StorageLink('pendingInferredActive') pendingInferredActive: boolean = false;
   @StorageLink('predictions') predictions: string[] = [];
   @StorageLink('selectedCandidateIndex') selectedIndex: number = 0;
   @StorageLink('isLandscape') isLandscape: boolean = false;
@@ -700,7 +702,9 @@ struct KeyboardPage {
                     .margin({ left: 4 })
                 }
                 Row() {
-                  if (this.candidates.length > 0) {
+                  if (this.pendingInferredActive && !this.dictEditMode) {
+                    NewWordConfirmBar({ barHeightVp: this.candidateBarHeightVp() })
+                  } else if (this.candidates.length > 0) {
                     CandidateBar({
                       candidates: this.candidates,
                       selectedIndex: this.selectedIndex,

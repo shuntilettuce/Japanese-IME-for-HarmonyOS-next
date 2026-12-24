@@ -15,6 +15,8 @@ object UnknownWordLearner {
 
     enum class Confidence { None, Low, Mid, High }
 
+    class PendingProposal(val reading: String, val surface: String, val level: Confidence)
+
     private class SurfaceState(var count: Int, var inferred: Boolean, var level: Confidence)
 
     private class InferredCandidate(
@@ -31,6 +33,8 @@ object UnknownWordLearner {
     var hasWord: ((String, String) -> Boolean)? = null
     var infer: Boolean = true
     var now: () -> Long = { System.currentTimeMillis() }
+
+    private var pending: PendingProposal? = null
 
     private val counts = LinkedHashMap<String, LinkedHashMap<String, SurfaceState>>()
     private val runReadings = ArrayList<String>()
@@ -285,7 +289,7 @@ object UnknownWordLearner {
             if (best.level == Confidence.Low) {
                 offerQuasi(best.reading, surface, Confidence.Low)
             } else {
-                bump(best.reading, surface, 1, true, best.level)
+                pending = PendingProposal(best.reading, surface, best.level)
                 onInferred?.invoke(best.reading, surface)
             }
         }
@@ -330,6 +334,7 @@ object UnknownWordLearner {
         }
         counts.clear()
         counts.putAll(next)
+        pending = null
     }
 
     @Synchronized
@@ -449,7 +454,35 @@ object UnknownWordLearner {
     }
 
     @Synchronized
+    fun pendingProposal(): PendingProposal? = pending
+
+    @Synchronized
+    fun confirmPending(): Boolean {
+        val p = pending ?: return false
+        pending = null
+        bump(p.reading, p.surface, 1, true, p.level)
+        return true
+    }
+
+    @Synchronized
+    fun confirmPending(reading: String, surface: String): Boolean {
+        if (reading.isEmpty() || surface.isEmpty()) return false
+        val p = pending ?: return false
+        pending = null
+        bump(reading, surface, 1, true, p.level)
+        return true
+    }
+
+    @Synchronized
+    fun cancelPending(): Boolean {
+        if (pending == null) return false
+        pending = null
+        return true
+    }
+
+    @Synchronized
     fun forget(reading: String, surface: String): Boolean {
+        if (pending?.reading == reading && pending?.surface == surface) pending = null
         val entry = counts[reading] ?: return false
         if (!entry.containsKey(surface)) return false
         entry.remove(surface)
@@ -507,4 +540,4 @@ object UnknownWordLearner {
 }
 
 fun inferredNotice(surface: String, reading: String): String =
-    "「${surface}」を「${reading}」で覚えました (候補から消すと忘れます)"
+    "「${surface}」を「${reading}」で覚えますか"

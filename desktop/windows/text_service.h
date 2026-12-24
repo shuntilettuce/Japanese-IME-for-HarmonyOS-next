@@ -81,6 +81,8 @@ public:
     // 候補の窓をマウスで選んだ
     void on_candidate_clicked(int index);
     void on_suggestion_clicked(int index);
+    // 新語追加の確認 (0 = キャンセル, 1 = 追加, 2 = 編集)
+    void notice_action(int kind);
 
 private:
     enum class Action { None, Compose, Open, Close, Toggle, Private, Reconvert, RomajiReconvert, Undo, Layout, OpenSettings, ClearAll,
@@ -164,9 +166,7 @@ private:
     CandWindow cand_;
     KeyStrip strip_;   // 打った綴りの帯
     Microsoft::WRL::ComPtr<ITfContext> post_ctx_;   // 文の流れの続きを出した入力欄 (クリックで入れるとき)
-    u16 notice_text_;                 // 読みを推し量って覚えたときの知らせ (4 秒ほど出す)
-    uint32_t last_notice_id_ = 0;
-    ULONGLONG notice_until_ = 0;
+    Microsoft::WRL::ComPtr<ITfContext> notice_ctx_;   // 新語追加の確認を出した入力欄 (クリックで覚えるとき)
     LangBarButton* langbar_ = nullptr;
 };
 

@@ -108,7 +108,8 @@ int main(int argc, char** argv) {
         v.typed_mark = {true, false, true};
         v.caret = 5; v.anchor = 2; v.cand_open = true;
         v.cands = {u"今日は", u"京は"}; v.cand_notes = {u"", u"地名"}; v.cand_inferred = {true, false}; v.cand_sel = 1;
-        v.notice = u"覚えた"; v.notice_id = 7;
+        v.notice = u"「俊値」を「しゅんち」で覚えますか"; v.notice_id = 7;
+        v.notice_reading = u"しゅんち"; v.notice_surface = u"俊値";
         v.sugg = {u"今日はいい天気"}; v.sugg_text = {u"いい天気"}; v.sugg_kinds = {3}; v.sugg_sel = -1;
         v.post = {u"です"};
         TreeWord tw;
@@ -132,7 +133,8 @@ int main(int argc, char** argv) {
         const bool same = r.ok() && r.done() && v2.text == v.text && v2.spans.size() == 2 && v2.spans[1].len == 10 && v2.typed == v.typed &&
                           v2.typed_fixed && v2.typed_mark == v.typed_mark && v2.caret == 5 && v2.anchor == 2 && v2.cand_open && v2.cands == v.cands &&
                           v2.cand_notes == v.cand_notes && v2.cand_inferred == v.cand_inferred && v2.cand_sel == 1 &&
-                          v2.notice == v.notice && v2.notice_id == v.notice_id && v2.sugg == v.sugg && v2.sugg_text == v.sugg_text &&
+                          v2.notice == v.notice && v2.notice_id == v.notice_id && v2.notice_reading == v.notice_reading &&
+                          v2.notice_surface == v.notice_surface && v2.sugg == v.sugg && v2.sugg_text == v.sugg_text &&
                           v2.sugg_kinds == v.sugg_kinds && v2.sugg_sel == -1 && v2.post == v.post && v2.tree.size() == 1 &&
                           v2.tree[0].main.size() == 1 && v2.tree[0].main[0].surface == u"今日" && v2.tree[0].main[0].alts.size() == 1 &&
                           v2.tree[0].main[0].alts[0].second == 0.5f && v2.tree[0].p == 0.75f && v2.tree_re == 4 && v2.cand_short == 2 &&
@@ -152,7 +154,8 @@ int main(int argc, char** argv) {
         const KeyEvent k1 = wire::get_key(r1);
         const bool same1 = r1.ok() && r1.done() && w1.buf.size() < w.buf.size() && v1.text == v.text && v1.cands == v.cands &&
                            v1.cand_notes == v.cand_notes && v1.cand_sel == 1 && v1.cand_inferred.empty() && v1.notice.empty() &&
-                           v1.notice_id == 0 && v1.sugg == v.sugg && v1.sugg_text == v.sugg_text && v1.post == v.post &&
+                           v1.notice_id == 0 && v1.notice_reading.empty() && v1.notice_surface.empty() &&
+                           v1.sugg == v.sugg && v1.sugg_text == v.sugg_text && v1.post == v.post &&
                            v1.tree.size() == 1 && v1.cand_scores == v.cand_scores && v1.cand_fork == 1 && v1.typed_heat == v.typed_heat &&
                            o1.live_wait && o1.half_symbols == u"!?" && o1.ctx_max == 40 && o1.rctx_max == 7 && o1.punct == 2 &&
                            o1.private_mode && o1.infer_readings && k1.key == Key::Char && k1.ch == u'R' && k1.shift;
@@ -2226,12 +2229,21 @@ int main(int argc, char** argv) {
             l.observe(u"まち", u"街", unknown);
             l.observe(u"うな", u"ウナ", unknown);
             l.end_run(unknown);
-            expect("inferred: A exact count", l.count(u"おとまちうな", u"音街ウナ") == 2 ? u"2" : u"?", u"2");
-            expect("inferred: A exact flag", l.is_inferred(u"おとまちうな", u"音街ウナ") ? u"yes" : u"no", u"yes");
-            expect("inferred: A exact HIGH", l.level(u"おとまちうな", u"音街ウナ") == Confidence::High ? u"high" : u"?", u"high");
+            expect("inferred: A exact pending",
+                   l.has_pending_inferred() && l.pending_inferred().reading == u"おとまちうな" &&
+                       l.pending_inferred().surface == u"音街ウナ" && l.pending_inferred().level == Confidence::High ? u"yes" : u"no",
+                   u"yes");
+            expect("inferred: A exact not learned before confirm",
+                   l.count(u"おとまちうな", u"音街ウナ") == 1 && !l.is_inferred(u"おとまちうな", u"音街ウナ") &&
+                       l.level(u"おとまちうな", u"音街ウナ") == Confidence::None ? u"yes" : u"no",
+                   u"yes");
             expect("inferred: A exact notified", inferred.size() == 1 && inferred[0] == u"おとまちうな|音街ウナ" ? u"yes" : u"no", u"yes");
-            expect("inferred: notice text", inferred_notice(u"音街ウナ", u"おとまちうな"),
-                   u"「音街ウナ」を「おとまちうな」で覚えました (候補から消すと忘れます)");
+            expect("inferred: notice text", inferred_notice(u"音街ウナ", u"おとまちうな"), u"「音街ウナ」を「おとまちうな」で覚えますか");
+            expect("inferred: A exact confirm", l.confirm_inferred() && !l.has_pending_inferred() ? u"yes" : u"no", u"yes");
+            expect("inferred: A exact learned after confirm",
+                   l.count(u"おとまちうな", u"音街ウナ") == 2 && l.is_inferred(u"おとまちうな", u"音街ウナ") &&
+                       l.level(u"おとまちうな", u"音街ウナ") == Confidence::High && inferred.size() == 1 ? u"yes" : u"no",
+                   u"yes");
         }
 
         {
@@ -2246,10 +2258,18 @@ int main(int argc, char** argv) {
             l.observe(u"うな", u"ウナ", unknown);
             l.end_run(unknown);
             expect("inferred: A different joined count", l.count(u"ねまちうな", u"音街ウナ") == 1 ? u"1" : u"?", u"1");
-            expect("inferred: A different abandoned learned", l.count(u"おとまちうな", u"音街ウナ") == 1 ? u"1" : u"?", u"1");
-            expect("inferred: A different abandoned flagged", l.is_inferred(u"おとまちうな", u"音街ウナ") && !l.is_inferred(u"ねまちうな", u"音街ウナ") ? u"yes" : u"no", u"yes");
-            expect("inferred: A different MID", l.level(u"おとまちうな", u"音街ウナ") == Confidence::Mid ? u"mid" : u"?", u"mid");
+            expect("inferred: A different pending",
+                   l.has_pending_inferred() && l.pending_inferred().reading == u"おとまちうな" &&
+                       l.pending_inferred().surface == u"音街ウナ" && l.pending_inferred().level == Confidence::Mid ? u"yes" : u"no",
+                   u"yes");
+            expect("inferred: A different not learned before confirm",
+                   l.count(u"おとまちうな", u"音街ウナ") == 0 && !l.is_inferred(u"おとまちうな", u"音街ウナ") ? u"yes" : u"no", u"yes");
             expect("inferred: A different notified", inferred.size() == 1 && inferred[0] == u"おとまちうな|音街ウナ" ? u"yes" : u"no", u"yes");
+            expect("inferred: A different confirm", l.confirm_inferred() ? u"yes" : u"no", u"yes");
+            expect("inferred: A different abandoned learned",
+                   l.count(u"おとまちうな", u"音街ウナ") == 1 && l.is_inferred(u"おとまちうな", u"音街ウナ") &&
+                       !l.is_inferred(u"ねまちうな", u"音街ウナ") && l.level(u"おとまちうな", u"音街ウナ") == Confidence::Mid ? u"yes" : u"no",
+                   u"yes");
         }
 
         {
@@ -2263,9 +2283,17 @@ int main(int argc, char** argv) {
             l.observe(u"まち", u"街", unknown);
             l.observe(u"うな", u"ウナ", unknown);
             l.end_run(unknown);
-            expect("inferred: MID one unmatched kana", l.level(u"おとまちうなあ", u"音街ウナ") == Confidence::Mid ? u"mid" : u"?", u"mid");
-            expect("inferred: MID one unmatched learned", l.is_inferred(u"おとまちうなあ", u"音街ウナ") && l.count(u"おとまちうなあ", u"音街ウナ") == 1 ? u"yes" : u"no", u"yes");
+            expect("inferred: MID one unmatched pending",
+                   l.has_pending_inferred() && l.pending_inferred().reading == u"おとまちうなあ" &&
+                       l.pending_inferred().level == Confidence::Mid && l.count(u"おとまちうなあ", u"音街ウナ") == 0 &&
+                       !l.is_inferred(u"おとまちうなあ", u"音街ウナ") ? u"yes" : u"no",
+                   u"yes");
             expect("inferred: MID one unmatched notified", inferred.size() == 1 && inferred[0] == u"おとまちうなあ|音街ウナ" ? u"yes" : u"no", u"yes");
+            expect("inferred: MID one unmatched confirm", l.confirm_inferred() ? u"yes" : u"no", u"yes");
+            expect("inferred: MID one unmatched learned",
+                   l.level(u"おとまちうなあ", u"音街ウナ") == Confidence::Mid && l.is_inferred(u"おとまちうなあ", u"音街ウナ") &&
+                       l.count(u"おとまちうなあ", u"音街ウナ") == 1 ? u"yes" : u"no",
+                   u"yes");
 
             UnknownWordLearner m;
             m.has_word = [&](const u16& r, const u16& s) { return conv.has_word(r, s); };
@@ -2353,10 +2381,18 @@ int main(int argc, char** argv) {
             l.observe(u"まち", u"街", unknown);
             l.observe(u"うな", u"ウナ", unknown);
             l.end_run(unknown);
-            expect("inferred: B strict prefix count", l.count(u"おとまちうな", u"音街ウナ") == 2 ? u"2" : u"?", u"2");
-            expect("inferred: B strict prefix flag", l.is_inferred(u"おとまちうな", u"音街ウナ") ? u"yes" : u"no", u"yes");
-            expect("inferred: B strict prefix HIGH", l.level(u"おとまちうな", u"音街ウナ") == Confidence::High ? u"high" : u"?", u"high");
+            expect("inferred: B strict prefix pending",
+                   l.has_pending_inferred() && l.pending_inferred().reading == u"おとまちうな" &&
+                       l.pending_inferred().surface == u"音街ウナ" && l.pending_inferred().level == Confidence::High ? u"yes" : u"no",
+                   u"yes");
+            expect("inferred: B strict prefix not learned before confirm",
+                   l.count(u"おとまちうな", u"音街ウナ") == 1 && !l.is_inferred(u"おとまちうな", u"音街ウナ") ? u"yes" : u"no", u"yes");
             expect("inferred: B strict prefix notified", inferred.size() == 1 && inferred[0] == u"おとまちうな|音街ウナ" ? u"yes" : u"no", u"yes");
+            expect("inferred: B strict prefix confirm", l.confirm_inferred() ? u"yes" : u"no", u"yes");
+            expect("inferred: B strict prefix learned",
+                   l.count(u"おとまちうな", u"音街ウナ") == 2 && l.is_inferred(u"おとまちうな", u"音街ウナ") &&
+                       l.level(u"おとまちうな", u"音街ウナ") == Confidence::High ? u"yes" : u"no",
+                   u"yes");
             UnknownWordLearner n;
             n.note_deleted_tail(u"おとまちうなのこり");
             n.observe(u"ね", u"音", unknown);
@@ -2374,9 +2410,44 @@ int main(int argc, char** argv) {
             d.observe(u"まち", u"街", unknown);
             d.observe(u"うな", u"ウナ", unknown);
             d.end_run(unknown);
-            expect("inferred: B dictionary tail MID", d.count(u"おとまちうな", u"音街ウナ") == 1 &&
-                       d.is_inferred(u"おとまちうな", u"音街ウナ") && d.level(u"おとまちうな", u"音街ウナ") == Confidence::Mid ? u"yes" : u"no", u"yes");
+            expect("inferred: B dictionary tail pending",
+                   d.has_pending_inferred() && d.pending_inferred().reading == u"おとまちうな" &&
+                       d.pending_inferred().surface == u"音街ウナ" && d.pending_inferred().level == Confidence::Mid &&
+                       d.count(u"おとまちうな", u"音街ウナ") == 0 && !d.is_inferred(u"おとまちうな", u"音街ウナ") ? u"yes" : u"no",
+                   u"yes");
             expect("inferred: B dictionary tail notified", d_inferred.size() == 1 && d_inferred[0] == u"おとまちうな|音街ウナ" ? u"yes" : u"no", u"yes");
+            expect("inferred: B dictionary tail confirm", d.confirm_inferred() ? u"yes" : u"no", u"yes");
+            expect("inferred: B dictionary tail learned",
+                   d.count(u"おとまちうな", u"音街ウナ") == 1 && d.is_inferred(u"おとまちうな", u"音街ウナ") &&
+                       d.level(u"おとまちうな", u"音街ウナ") == Confidence::Mid ? u"yes" : u"no",
+                   u"yes");
+            // キャンセル: 推し量った読みでは覚えない (組み立てた方の回数は残る)
+            UnknownWordLearner e;
+            e.has_word = [&](const u16& r, const u16& s) { return conv.has_word(r, s); };
+            e.note_deleted_tail(u"おとまちうなのこり");
+            e.observe(u"ね", u"音", unknown);
+            e.observe(u"まち", u"街", unknown);
+            e.observe(u"うな", u"ウナ", unknown);
+            e.end_run(unknown);
+            expect("inferred: cancel pending exists", e.has_pending_inferred() ? u"yes" : u"no", u"yes");
+            e.cancel_inferred();
+            expect("inferred: cancel drops proposal", !e.has_pending_inferred() && e.count(u"おとまちうな", u"音街ウナ") == 0 &&
+                       !e.is_inferred(u"おとまちうな", u"音街ウナ") ? u"yes" : u"no",
+                   u"yes");
+            // 編集: 直した (読み, 表記) を覚える (元の提案は覚えない)
+            UnknownWordLearner f;
+            f.note_abandoned_reading(u"おとまちうな");
+            f.observe(u"おと", u"音", unknown);
+            f.observe(u"まち", u"街", unknown);
+            f.observe(u"うな", u"ウナ", unknown);
+            f.end_run(unknown);
+            expect("inferred: edit pending exists", f.has_pending_inferred() ? u"yes" : u"no", u"yes");
+            expect("inferred: edit confirm", f.confirm_inferred(u"おとまち", u"音街") ? u"yes" : u"no", u"yes");
+            expect("inferred: edit learned edited pair",
+                   f.count(u"おとまち", u"音街") == 1 && f.is_inferred(u"おとまち", u"音街") &&
+                       f.level(u"おとまち", u"音街") == Confidence::High && !f.is_inferred(u"おとまちうな", u"音街ウナ") &&
+                       !f.has_pending_inferred() ? u"yes" : u"no",
+                   u"yes");
         }
 
         {
@@ -2412,6 +2483,8 @@ int main(int argc, char** argv) {
             a.observe(u"まち", u"街", unknown);
             a.observe(u"うな", u"ウナ", unknown);
             a.end_run(unknown);
+            expect("inferred: pending before save", a.has_pending_inferred() && !a.is_inferred(u"おとまちうな", u"音街ウナ") ? u"yes" : u"no", u"yes");
+            a.confirm_inferred();
             expect("inferred: saved inferred flag", a.save() ? u"yes" : u"no", u"yes");
             UnknownWordLearner b(f);
             b.refresh();
@@ -2447,14 +2520,65 @@ int main(int argc, char** argv) {
             if (!uconv.open(lex.data(), lex.size(), model.data(), model.size(), 1)) { printf("FAIL unknown notice open\n"); failures++; }
             else {
                 Learning ulearn(lf);
-                Composer uc(&uconv, &ulearn, &udict, uf);
-                keys(uc, "shunchi{esc}");
-                keys(uc, "shun{sp}{enter}");
-                expect("unknown notice: first piece committed", uc.take_commit(), u"俊");
-                keys(uc, "chi{sp}{enter}");
-                expect("unknown notice: second piece committed", uc.take_commit(), u"値");
-                expect("unknown notice: inferred notice right after the last piece", uc.view().notice,
-                       u"「俊値」を「しゅんち」で覚えました (候補から消すと忘れます)");
+                auto play = [&](Composer& c) {
+                    keys(c, "shunchi{esc}");
+                    keys(c, "shun{sp}{enter}");
+                    expect("unknown notice: first piece committed", c.take_commit(), u"俊");
+                    keys(c, "chi{sp}{enter}");
+                    expect("unknown notice: second piece committed", c.take_commit(), u"値");
+                };
+                {
+                    Composer uc(&uconv, &ulearn, &udict, uf);
+                    play(uc);
+                    expect("unknown notice: body right after the last piece", uc.view().notice,
+                           u"「俊値」を「しゅんち」で覚えますか");
+                    expect("unknown notice: pending reading and surface",
+                           uc.view().notice_reading == u"しゅんち" && uc.view().notice_surface == u"俊値" ? u"yes" : u"no", u"yes");
+                    UnknownWordLearner chk(uf);
+                    chk.refresh();
+                    expect("unknown notice: pending not learned yet",
+                           chk.count(u"しゅんち", u"俊値") == 1 && !chk.is_inferred(u"しゅんち", u"俊値") &&
+                               !chk.has_pending_inferred() ? u"yes" : u"no",
+                           u"yes");
+                    expect("unknown notice: confirm", uc.confirm_inferred() ? u"yes" : u"no", u"yes");
+                    expect("unknown notice: notice cleared after confirm",
+                           uc.view().notice.empty() && uc.view().notice_reading.empty() && uc.view().notice_surface.empty() ? u"yes" : u"no",
+                           u"yes");
+                    UnknownWordLearner learned(uf);
+                    learned.refresh();
+                    expect("unknown notice: learned after confirm",
+                           learned.count(u"しゅんち", u"俊値") == 2 && learned.is_inferred(u"しゅんち", u"俊値") &&
+                               learned.level(u"しゅんち", u"俊値") == Confidence::High ? u"yes" : u"no",
+                           u"yes");
+                }
+                {
+                    fs::remove(uf, ec);
+                    Composer uc(&uconv, &ulearn, &udict, uf);
+                    play(uc);
+                    expect("unknown notice: cancel pending exists", !uc.view().notice.empty() ? u"yes" : u"no", u"yes");
+                    uc.cancel_inferred();
+                    expect("unknown notice: cancel clears view", uc.view().notice.empty() ? u"yes" : u"no", u"yes");
+                    UnknownWordLearner chk(uf);
+                    chk.refresh();
+                    expect("unknown notice: cancel not learned",
+                           chk.count(u"しゅんち", u"俊値") == 1 && !chk.is_inferred(u"しゅんち", u"俊値") &&
+                               !chk.has_pending_inferred() ? u"yes" : u"no",
+                           u"yes");
+                }
+                {
+                    fs::remove(uf, ec);
+                    Composer uc(&uconv, &ulearn, &udict, uf);
+                    play(uc);
+                    expect("unknown notice: edit pending exists", !uc.view().notice.empty() ? u"yes" : u"no", u"yes");
+                    expect("unknown notice: edit confirm", uc.edit_inferred(u"しゅん", u"俊値") ? u"yes" : u"no", u"yes");
+                    UnknownWordLearner chk(uf);
+                    chk.refresh();
+                    expect("unknown notice: edit learned edited pair",
+                           chk.count(u"しゅん", u"俊値") == 1 && chk.is_inferred(u"しゅん", u"俊値") &&
+                               chk.level(u"しゅん", u"俊値") == Confidence::High &&
+                               chk.count(u"しゅんち", u"俊値") == 1 && !chk.is_inferred(u"しゅんち", u"俊値") ? u"yes" : u"no",
+                           u"yes");
+                }
                 fs::remove(udf, ec);
                 fs::remove(lf, ec);
                 fs::remove(uf, ec);

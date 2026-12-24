@@ -71,13 +71,13 @@ public:
     void finish();                  // 入力中のものを見えているまま確定する (入力欄を離れたとき・切り替えたとき)
     void cancel();                  // 入力中のものを捨てる (アプリが入力欄を作り直したとき)
     void selectCandidate(int index);
+    void noticeAction(bool add);   // 新語追加の確認: 追加 (true) / キャンセル (false)
     void focusIn() { composer_.reset_history(); }
 
 private:
     ShuntiEngine* engine_;
     fcitx::InputContext* ic_;
     Composer composer_;
-    uint32_t last_notice_id_ = 0;
 };
 
 class ShuntiEngine : public fcitx::InputMethodEngineV2 {

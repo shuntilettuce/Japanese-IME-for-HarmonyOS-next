@@ -25,6 +25,9 @@ constexpr int kCandidates = 30;
 
 namespace {
 
+std::atomic<uint32_t> g_notice_seq{0};
+uint32_t next_notice_id() { return ++g_notice_seq; }
+
 bool is_digit(char16_t c) { return c >= u'0' && c <= u'9'; }
 bool is_upper(char16_t c) { return c >= u'A' && c <= u'Z'; }
 bool is_lower(char16_t c) { return c >= u'a' && c <= u'z'; }
@@ -311,10 +314,9 @@ Composer::Composer(Converter* conv, Learning* learning, UserDict* dict, std::fil
         if (learning_ && !quiet()) learning_->record(r, s, 2, u16(), -1);
     };
     unknown_.on_inferred = [this](const u16& r, const u16& s) {
-        if (quiet()) return;
-        static std::atomic<uint32_t> next_id{0};
+        if (quiet() || !unknown_.has_pending_inferred()) return;
         notice_ = inferred_notice(s, r);
-        notice_id_ = ++next_id;
+        notice_id_ = next_notice_id();
     };
     unknown_.has_word = [this](const u16& r, const u16& s) { return conv_ && conv_->has_word(r, s); };
 }
@@ -332,7 +334,42 @@ bool Composer::unknown_eligible(const u16& reading, const u16& surface) const {
 }
 
 void Composer::unknown_sync() {
-    if (unknown_.enabled()) unknown_.infer = options.infer_readings;
+    if (!unknown_.enabled()) return;
+    unknown_.infer = options.infer_readings;
+    if (!unknown_.infer && unknown_.has_pending_inferred()) dismiss_inferred();
+}
+
+void Composer::clear_notice() {
+    notice_.clear();
+    notice_id_ = next_notice_id();
+}
+
+void Composer::dismiss_inferred() {
+    if (!unknown_.has_pending_inferred()) return;
+    unknown_.cancel_inferred();
+    clear_notice();
+}
+
+bool Composer::confirm_inferred() {
+    if (!unknown_.confirm_inferred()) return false;
+    unknown_save();
+    clear_notice();
+    rebuild_view();
+    return true;
+}
+
+bool Composer::edit_inferred(const u16& reading, const u16& surface) {
+    if (!unknown_.confirm_inferred(reading, surface)) return false;
+    unknown_save();
+    clear_notice();
+    rebuild_view();
+    return true;
+}
+
+void Composer::cancel_inferred() {
+    unknown_.cancel_inferred();
+    clear_notice();
+    rebuild_view();
 }
 
 void Composer::unknown_observe_segment(const u16& reading, const u16& surface) {
@@ -428,6 +465,7 @@ static bool numpad_direct_char(char16_t c) { return is_digit(c) || c == u'+' || 
 
 bool Composer::press(const KeyEvent& ev) {
     if (!will_handle(ev)) return false;
+    if (unknown_.enabled() && unknown_.has_pending_inferred()) dismiss_inferred();
     last_commit_ = {};   // 取り消せるのは確定の直後だけ (このキーで確定したらまた覚える)
     bool handled = false;
     switch (state_) {
@@ -2542,6 +2580,7 @@ void Composer::passthrough(const KeyEvent& ev) {
 }
 
 void Composer::reset_history() {
+    dismiss_inferred();
     history_.clear();
     post_.clear();
     last_commit_ = {};
@@ -2623,6 +2662,7 @@ void Composer::to_idle() {
 }
 
 void Composer::finish() {
+    dismiss_inferred();
     if (state_ == State::Input) {
         flush_romaji();
         // ライブ変換で変換した文が見えているなら、それで確定する (Enter と同じ)。英語入力に切り替えたときに、
@@ -2650,6 +2690,7 @@ void Composer::finish() {
 }
 
 void Composer::cancel() {
+    dismiss_inferred();
     to_idle();
     unknown_end_run();
     rebuild_view();
@@ -2674,6 +2715,11 @@ void Composer::rebuild_view() {
     View v;
     v.notice = notice_;
     v.notice_id = notice_id_;
+    if (unknown_.has_pending_inferred()) {
+        const auto& p = unknown_.pending_inferred();
+        if (p.reading != u16()) v.notice_reading = p.reading;
+        if (p.surface != u16()) v.notice_surface = p.surface;
+    }
     if (state_ == State::Idle) v.post = post_;
     if (state_ == State::Input) {
         const u16& p = romaji_.pending();

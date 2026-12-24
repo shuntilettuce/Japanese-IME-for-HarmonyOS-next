@@ -48,6 +48,129 @@ constexpr LONG CTX_CHARS = CTX_LIMIT;   // 変換の文脈に読むカーソル�
 
 const wchar_t* W(const u16& s) { return reinterpret_cast<const wchar_t*>(s.c_str()); }
 
+std::wstring format_notice(const View& v) {
+    if (v.notice.empty()) return {};
+    if (v.notice_surface.empty() || v.notice_reading.empty()) return std::wstring(v.notice.begin(), v.notice.end());
+    std::wstring f = T(316);
+    if (f.empty() || f[0] == L'#') return std::wstring(v.notice.begin(), v.notice.end());
+    const std::wstring surface(v.notice_surface.begin(), v.notice_surface.end());
+    const std::wstring reading(v.notice_reading.begin(), v.notice_reading.end());
+    size_t p = f.find(L"%s");
+    if (p == std::wstring::npos) return f;
+    f.replace(p, 2, surface);
+    p = f.find(L"%s", p + surface.size());
+    if (p != std::wstring::npos) f.replace(p, 2, reading);
+    return f;
+}
+
+struct WordEditState {
+    HWND hwnd = nullptr, reading = nullptr, word = nullptr;
+    bool accepted = false;
+    std::wstring reading_text, word_text;
+};
+
+std::wstring window_text(HWND h) {
+    const int n = GetWindowTextLengthW(h);
+    std::wstring s(size_t(n) + 1, L'\0');
+    s.resize(size_t(GetWindowTextW(h, s.data(), n + 1)));
+    return s;
+}
+
+LRESULT CALLBACK word_edit_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    auto* st = reinterpret_cast<WordEditState*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    switch (m) {
+        case WM_CREATE: {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(l);
+            SetWindowLongPtrW(h, GWLP_USERDATA, LONG_PTR(cs->lpCreateParams));
+            return 0;
+        }
+        case WM_COMMAND:
+            if (st && LOWORD(w) == IDOK) {
+                st->reading_text = window_text(st->reading);
+                st->word_text = window_text(st->word);
+                if (st->reading_text.empty() || st->word_text.empty()) {
+                    MessageBeep(MB_ICONWARNING);
+                    return 0;
+                }
+                st->accepted = true;
+                DestroyWindow(h);
+                return 0;
+            }
+            if (st && LOWORD(w) == IDCANCEL) {
+                st->accepted = false;
+                DestroyWindow(h);
+                return 0;
+            }
+            break;
+        case WM_CLOSE:
+            DestroyWindow(h);
+            return 0;
+        default:
+            break;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+bool show_word_edit_dialog(const u16& reading, const u16& surface, u16& out_reading, u16& out_surface) {
+    static bool reg = false;
+    if (!reg) {
+        WNDCLASSEXW wc = {sizeof wc};
+        wc.lpfnWndProc = word_edit_proc;
+        wc.hInstance = g_inst;
+        wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+        wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
+        wc.lpszClassName = L"ShuntiImeNewWordEdit";
+        RegisterClassExW(&wc);
+        reg = true;
+    }
+    HWND owner = GetForegroundWindow();
+    UINT dpi = owner ? GetDpiForWindow(owner) : GetDpiForSystem();
+    if (!dpi) dpi = 96;
+    auto S = [dpi](int v) { return MulDiv(v, int(dpi), 96); };
+    RECT r = {0, 0, S(380), S(160)};
+    AdjustWindowRectExForDpi(&r, WS_POPUP | WS_CAPTION | WS_SYSMENU, FALSE, WS_EX_TOPMOST | WS_EX_DLGMODALFRAME, dpi);
+    WordEditState st;
+    st.hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_DLGMODALFRAME, L"ShuntiImeNewWordEdit", T(315),
+                              WS_POPUP | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top,
+                              owner, nullptr, g_inst, &st);
+    if (!st.hwnd) return false;
+    auto make = [&](const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id) {
+        HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, S(x), S(y), S(w), S(h), st.hwnd,
+                                 reinterpret_cast<HMENU>(INT_PTR(id)), g_inst, nullptr);
+        SendMessageW(c, WM_SETFONT, WPARAM(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+        return c;
+    };
+    make(L"STATIC", T(118), 0, 16, 18, 60, 22, 0);
+    st.reading = make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 80, 16, 280, 24, 101);
+    make(L"STATIC", T(119), 0, 16, 54, 60, 22, 0);
+    st.word = make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 80, 52, 280, 24, 102);
+    make(L"BUTTON", T(273), BS_DEFPUSHBUTTON | WS_TABSTOP, 190, 100, 80, 28, IDOK);
+    make(L"BUTTON", T(317), BS_PUSHBUTTON | WS_TABSTOP, 280, 100, 80, 28, IDCANCEL);
+    const std::wstring rd(reading.begin(), reading.end()), sf(surface.begin(), surface.end());
+    SetWindowTextW(st.reading, rd.c_str());
+    SetWindowTextW(st.word, sf.c_str());
+    if (owner) EnableWindow(owner, FALSE);
+    ShowWindow(st.hwnd, SW_SHOW);
+    SetForegroundWindow(st.hwnd);
+    SetFocus(st.reading);
+    SendMessageW(st.reading, EM_SETSEL, 0, -1);
+    MSG msg;
+    while (IsWindow(st.hwnd) && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (!IsDialogMessageW(st.hwnd, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    if (owner) {
+        EnableWindow(owner, TRUE);
+        SetForegroundWindow(owner);
+    }
+    if (!st.accepted) return false;
+    out_reading = u16(st.reading_text.begin(), st.reading_text.end());
+    out_surface = u16(st.word_text.begin(), st.word_text.end());
+    return true;
+}
+
 // 関数を 1 つ持つだけの編集の枠 (TSF では入力欄の文字を触るのはこの中だけ)
 class EditSession : public ITfEditSession {
 public:
@@ -169,6 +292,10 @@ STDMETHODIMP TextService::ActivateEx(ITfThreadMgr* tm, TfClientId cid, DWORD) {
     // IME はアプリが起動して入力の仕組みに加わるたびに読み込まれるので、ここで作ると入力しないアプリまで起動が遅くなった (ブログの報告 2026-10-18)
     cand_.on_click = [this](int i) { on_candidate_clicked(i); };
     cand_.on_sugg_click = [this](int i) { on_suggestion_clicked(i); };
+    cand_.on_notice_cancel = [this] { notice_action(0); };
+    cand_.on_notice_add = [this] { notice_action(1); };
+    cand_.on_notice_edit = [this] { notice_action(2); };
+    cand_.on_notice_timeout = [this] { notice_action(0); };
 
     ComPtr<ITfSource> src;
     if (SUCCEEDED(tm_->QueryInterface(IID_PPV_ARGS(&src))))
@@ -1633,16 +1760,9 @@ void TextService::update_strip(TfEditCookie ec, ITfContext* ctx, const View& v) 
 }
 
 void TextService::update_candidates(TfEditCookie ec, ITfContext* ctx, const View& v) {
-    if (v.notice_id != 0 && v.notice_id != last_notice_id_) {
-        last_notice_id_ = v.notice_id;
-        notice_text_ = v.notice;
-        notice_until_ = GetTickCount64() + 4000;
-    }
-    if (!notice_text_.empty() && GetTickCount64() >= notice_until_) {
-        notice_text_.clear();
-        notice_until_ = 0;
-    }
-    const u16 notice = notice_text_;
+    if (!v.notice.empty()) notice_ctx_ = ctx;
+    else notice_ctx_.Reset();
+    const std::wstring notice = format_notice(v);
     // 確定した後の文の流れの続き (お疲れ様です -> 。 -> 本日の進捗報告です。): カーソルの所に小さく。Tab かクリックで入れる
     if (!comp_) strip_.hide();
     if (!comp_ && !v.post.empty()) {
@@ -1800,6 +1920,41 @@ void TextService::on_candidate_clicked(int index) {
         composer_->select_candidate(index);
         apply(ec, keep.Get());
     });
+}
+
+void TextService::notice_action(int kind) {
+    if (!composer_) return;
+    if (kind == 2) {
+        const View v = composer_->view();
+        if (v.notice_reading.empty() && v.notice_surface.empty()) return;
+        u16 rd, sf;
+        if (!show_word_edit_dialog(v.notice_reading, v.notice_surface, rd, sf)) return;
+        ComPtr<ITfContext> keep = notice_ctx_ ? notice_ctx_ : comp_ctx_;
+        if (keep) {
+            edit(keep.Get(), TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, [this, keep, rd, sf](TfEditCookie ec) {
+                if (!composer_) return;
+                composer_->edit_inferred(rd, sf);
+                apply(ec, keep.Get());
+            });
+        } else {
+            composer_->edit_inferred(rd, sf);
+            cand_.hide();
+        }
+        return;
+    }
+    ComPtr<ITfContext> keep = notice_ctx_ ? notice_ctx_ : comp_ctx_;
+    if (keep) {
+        edit(keep.Get(), TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, [this, keep, kind](TfEditCookie ec) {
+            if (!composer_) return;
+            if (kind == 1) composer_->confirm_inferred();
+            else composer_->cancel_inferred();
+            apply(ec, keep.Get());
+        });
+    } else {
+        if (kind == 1) composer_->confirm_inferred();
+        else composer_->cancel_inferred();
+        cand_.hide();
+    }
 }
 
 STDMETHODIMP TextService::OnCompositionTerminated(TfEditCookie, ITfComposition* comp) {

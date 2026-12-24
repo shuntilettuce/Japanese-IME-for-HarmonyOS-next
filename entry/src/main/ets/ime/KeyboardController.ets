@@ -858,6 +858,10 @@ export class InputHandler {
   // 辞書の自由入力中に、確定文字の送り先を切り替えるための印。
   // '' = ホストアプリ / 'yomi' | 'word' = パネル内のその欄。
   private captureTarget: string = '';
+  // 新語追加の確認 (推し量った読みの提案)。確認待ちの間は学習しない
+  private pendingInferTimer: number = -1;
+  private pendingInferToken: number = 0;
+  private pendingEditActive: boolean = false;
   // パスワードの欄か (onInputStart で判定)。打った字は組み立てずそのまま入れ、学習・文の流れ・括弧の自動閉じを通さない。
   private secureField: boolean = false;
   private suppressedDirty: boolean = false;
@@ -1023,7 +1027,18 @@ export class InputHandler {
     UnknownWordLearner.hasWord = (r: string, s: string): boolean => AiConverter.hasWord(r, s);
     UnknownWordLearner.onInferred = (r: string, s: string) => {
       this.saveUnknownWords();
-      promptAction.showToast({ message: inferredNotice(s, r) });
+      const p = UnknownWordLearner.getPending();
+      if (p === undefined || this.pendingEditActive) { return; }
+      this.pendingInferToken++;
+      const token = this.pendingInferToken;
+      if (this.pendingInferTimer >= 0) { clearTimeout(this.pendingInferTimer); }
+      this.pendingInferTimer = setTimeout(() => {
+        if (token === this.pendingInferToken && !this.pendingEditActive &&
+            UnknownWordLearner.getPending() !== undefined) {
+          this.cancelPendingInferred();
+        }
+      }, 10000);
+      this.publishPendingInferred();
     };
     // 必ず最後。収集の初期化で例外が出ても、上の本来の初期化を巻き込まない。
     this.setupInputLog(ctx);
@@ -1695,6 +1710,11 @@ export class InputHandler {
   applyInferReadings(enabled: boolean): void {
     AppStorage.setOrCreate('inferReadings', enabled);
     UnknownWordLearner.infer = enabled;
+    if (!enabled && (UnknownWordLearner.getPending() !== undefined || this.pendingEditActive)) {
+      this.pendingEditActive = false;
+      UnknownWordLearner.cancelInferred();
+      this.clearPendingInferred();
+    }
   }
 
   setInferReadings(enabled: boolean): void {
@@ -2311,7 +2331,59 @@ export class InputHandler {
   // 打つキーが無い。登録欄はキーボードを残したまま候補バーの位置に出す
   // (DictEditBar)。ここではそのモードに入り、設定パネルを畳んで、最初の欄を
   // 掴むところまでを行う。
+  private publishPendingInferred(): void {
+    const p = UnknownWordLearner.getPending();
+    AppStorage.setOrCreate('pendingInferredActive', p !== undefined);
+    AppStorage.setOrCreate('pendingInferredReading', p !== undefined ? p.reading : '');
+    AppStorage.setOrCreate('pendingInferredSurface', p !== undefined ? p.surface : '');
+  }
+
+  private clearPendingInferred(): void {
+    this.pendingInferToken++;
+    if (this.pendingInferTimer >= 0) { clearTimeout(this.pendingInferTimer); this.pendingInferTimer = -1; }
+    this.pendingEditActive = false;
+    this.publishPendingInferred();
+  }
+
+  private dismissPendingInferred(): void {
+    if (this.pendingEditActive || UnknownWordLearner.getPending() === undefined) { return; }
+    UnknownWordLearner.cancelInferred();
+    this.clearPendingInferred();
+  }
+
+  private resetPendingInferred(): void {
+    UnknownWordLearner.cancelInferred();
+    this.clearPendingInferred();
+  }
+
+  confirmPendingInferred(): void {
+    if (!UnknownWordLearner.confirmInferred()) { return; }
+    this.clearPendingInferred();
+    this.saveUnknownWords();
+  }
+
+  cancelPendingInferred(): void {
+    UnknownWordLearner.cancelInferred();
+    this.clearPendingInferred();
+  }
+
+  beginPendingInferredEdit(): void {
+    const p = UnknownWordLearner.getPending();
+    if (p === undefined) { return; }
+    this.pendingInferToken++;
+    if (this.pendingInferTimer >= 0) { clearTimeout(this.pendingInferTimer); this.pendingInferTimer = -1; }
+    this.pendingEditActive = true;
+    AppStorage.setOrCreate('keyboardSubMode', 'kana');
+    AppStorage.setOrCreate('dictEditYomi', p.reading);
+    AppStorage.setOrCreate('dictEditWord', p.surface);
+    AppStorage.setOrCreate('dictEditPos', 'noun');
+    AppStorage.setOrCreate('dictEditVerbGroup', '');
+    AppStorage.setOrCreate('dictEditMode', true);
+    this.startCapture('yomi');
+  }
+
   beginDictEdit(): void {
+    this.pendingEditActive = false;
     this.clearDictEdit();
     AppStorage.setOrCreate('keyboardSubMode', 'kana');
     AppStorage.setOrCreate('dictEditMode', true);
@@ -2319,6 +2391,11 @@ export class InputHandler {
   }
 
   endDictEdit(): void {
+    if (this.pendingEditActive) {
+      this.pendingEditActive = false;
+      UnknownWordLearner.cancelInferred();
+      this.clearPendingInferred();
+    }
     this.stopCapture();
     AppStorage.setOrCreate('dictEditMode', false);
     this.clearDictEdit();
@@ -2379,6 +2456,16 @@ export class InputHandler {
       const hira = c >= 0x3041 && c <= 0x309f;
       const choon = c === 0x30fc;
       if (!hira && !choon) { return 'よみはひらがなで入れてください'; }
+    }
+    if (this.pendingEditActive) {
+      const ok = UnknownWordLearner.confirmInferred(yomi, word);
+      this.pendingEditActive = false;
+      this.clearPendingInferred();
+      this.stopCapture();
+      AppStorage.setOrCreate('dictEditMode', false);
+      this.clearDictEdit();
+      this.saveUnknownWords();
+      return ok ? '' : '新語を覚えられませんでした';
     }
     const pos = AppStorage.get<string>('dictEditPos') ?? 'noun';
     // 動詞で読みが「る」で終わる場合、五段と一段が字面で区別できない
@@ -2910,6 +2997,7 @@ export class InputHandler {
   // internal transition (reinforcing the habit further) and re-predicts from
   // its true last word, so predictions keep chaining naturally.
   commitPrediction(index: number): void {
+    this.dismissPendingInferred();
     const preds = AppStorage.get<string[]>('predictions') ?? [];
     if (index < 0 || index >= preds.length) { return; }
     const text = preds[index];
@@ -2934,6 +3022,12 @@ export class InputHandler {
   ): void {
     this.kbController = kbCtrl;
     this.inputClient = client;
+    if (this.pendingEditActive) {
+      AppStorage.setOrCreate('dictEditMode', false);
+      this.captureTarget = '';
+      AppStorage.setOrCreate('dictCaptureTarget', '');
+    }
+    this.resetPendingInferred();
     SentenceFlow.reset();   // 別の欄に移った: 途中の節はつながらない
     // 入力中のかなを、キーボード内ではなくホストアプリの入力欄に直接
     // 下線付きで出せるか (setPreviewTextSync)。対応は入力欄ごとに違い、
@@ -3032,6 +3126,12 @@ export class InputHandler {
     // the next app/text box doesn't inherit this one's context.
     KanaKanjiConverter.clearContext();
     this.endUnknownWordRun();
+    if (this.pendingEditActive) {
+      AppStorage.setOrCreate('dictEditMode', false);
+      this.captureTarget = '';
+      AppStorage.setOrCreate('dictCaptureTarget', '');
+    }
+    this.resetPendingInferred();
     // 入力欄を離れた = この拡張プロセスがこの先落とされうる。デバウンス待ちの
     // 保存をここで確定させないと、タイマーごと消えて一度も書かれない
     // (flushPendingSaves のコメント参照)。
@@ -3089,6 +3189,7 @@ export class InputHandler {
   }
 
   handleKeyPress(key: string): void {
+    this.dismissPendingInferred();
     const mode = AppStorage.get<string>('inputMode') ?? InputMode.HIRAGANA;
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
 
@@ -3146,6 +3247,7 @@ export class InputHandler {
   }
 
   handleSpaceKey(): void {
+    this.dismissPendingInferred();
     this.flushLiveNow();
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
     let composing = AppStorage.get<string>('composingText') ?? '';
@@ -3215,6 +3317,7 @@ export class InputHandler {
   }
 
   handleBackspace(): void {
+    this.dismissPendingInferred();
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
 
     if (state === InputState.IDLE) {
@@ -3340,6 +3443,7 @@ export class InputHandler {
   }
 
   handleEnterKey(): void {
+    this.dismissPendingInferred();
     this.flushLiveNow();
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
     InputLog.recordEnter(state, AppStorage.get<string>('composingText') ?? '');
@@ -3370,6 +3474,7 @@ export class InputHandler {
   // (複数行の欄なのに送信に指定して、受け取っても何もしないアプリへの逃げ道)。
   // 入力中の文字があれば、先にふつうの Enter と同じく確定してから改行する。
   handleEnterLongPress(): void {
+    this.dismissPendingInferred();
     this.flushLiveNow();
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
     if (state === InputState.BUNSETSU) {
@@ -3423,6 +3528,7 @@ export class InputHandler {
   }
 
   commitRaw(): void {
+    this.dismissPendingInferred();
     const composing = AppStorage.get<string>('composingText') ?? '';
     const pending = this.flushPendingKana();
     const all = composing + pending;
@@ -3455,6 +3561,7 @@ export class InputHandler {
 
   // 提案 (ひらがなの帯の「提案: …」) をタップした: 変換する所をその表記で確定する。学習はしない (打ったとおりの変換ではないので)
   commitSuggestion(index: number = 0): void {
+    this.dismissPendingInferred();
     if (this.livePending) { return; }   // 待っている間の提案は今の読みと合わない (Android 版と同じ)
     const list = AppStorage.get<string[]>('suggestList') ?? [];
     let text = index < list.length ? list[index] : '';
@@ -3481,6 +3588,7 @@ export class InputHandler {
   }
 
   commitCandidate(index: number): void {
+    this.dismissPendingInferred();
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
     if (this.livePending && state === InputState.COMPOSING) {   // 待っている間の候補は前の読みの変換: 今の読みで変換し直して、その 1 位で
       this.flushLiveNow();
@@ -3611,6 +3719,7 @@ export class InputHandler {
   }
 
   commitTopCandidate(): void {
+    this.dismissPendingInferred();
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
     if (state === InputState.BUNSETSU) {
       this.commitBunsetsu();
@@ -4326,6 +4435,7 @@ export class InputHandler {
   // 戻ってから取り消す -- 挿入も削除も貼り付けも区別せず、本当のctrl+zと
   // 同じ順序で遡る。
   undoLastDeletion(): void {
+    this.dismissPendingInferred();
     this.retype = undefined;
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
     if (state === InputState.IDLE) {
@@ -5174,6 +5284,7 @@ export class InputHandler {
   }
 
   handleDirectKana(kana: string): void {
+    this.dismissPendingInferred();
     const mode = AppStorage.get<string>('inputMode') ?? InputMode.HIRAGANA;
     const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
     InputLog.recordKana(kana, mode);

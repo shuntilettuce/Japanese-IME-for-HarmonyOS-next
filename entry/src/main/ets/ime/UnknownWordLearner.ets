@@ -136,8 +136,15 @@ export type KnownAssemblyFn = (reading: string, surface: string) => void;
 // 保つため、ログへの書き込み自体はここでは行わずコールバックで外に出す。
 export type LearnedWordFn = (reading: string, surface: string, confirmed: boolean) => void;
 
-// 推し量った読み (消した読み・消した文の続き) で覚えたときの通知 (読み, 表記)。
+// 推し量った読み (消した読み・消した文の続き) の提案ができたときの通知 (読み, 表記)。
+// HIGH/MID はここでは覚えず pending に残す。confirmInferred で初めて覚える。
 export type InferredFn = (reading: string, surface: string) => void;
+
+export interface PendingProposal {
+  reading: string;
+  surface: string;
+  level: Confidence;
+}
 
 export class UnknownWordLearner {
   static onKnownAssembly: KnownAssemblyFn | undefined = undefined;
@@ -152,6 +159,8 @@ export class UnknownWordLearner {
 
   // reading -> (surface -> 組み立て回数・推し量った印・確度)
   private static counts: Record<string, Record<string, SurfaceState>> = {};
+  // 確認待ちの新語 (推し量った読みの HIGH/MID)。確定するまで学習しない
+  private static pending: PendingProposal | undefined = undefined;
 
   // The run being accumulated: parallel readings/surfaces of the consecutive
   // commits seen so far, newest last.
@@ -207,6 +216,7 @@ export class UnknownWordLearner {
       }
     }
     UnknownWordLearner.counts = next;
+    UnknownWordLearner.pending = undefined;
   }
 
   static getLearned(): LearnedStore {
@@ -435,7 +445,7 @@ export class UnknownWordLearner {
       if (best.level === Confidence.Low) {
         UnknownWordLearner.offerQuasi(best.reading, surface, Confidence.Low);
       } else {
-        UnknownWordLearner.bump(best.reading, surface, 1, true, best.level);
+        UnknownWordLearner.pending = { reading: best.reading, surface: surface, level: best.level };
         if (UnknownWordLearner.onInferred !== undefined) {
           UnknownWordLearner.onInferred(best.reading, surface);
         }
@@ -478,6 +488,30 @@ export class UnknownWordLearner {
         }
       }
     }
+  }
+
+  // 確認待ちの新語 (無ければ undefined)。
+  static getPending(): PendingProposal | undefined {
+    const p = UnknownWordLearner.pending;
+    return p === undefined ? undefined : { reading: p.reading, surface: p.surface, level: p.level };
+  }
+
+  // 確認待ちの新語を覚える。reading・surface を渡したら編集後の値で覚える。
+  static confirmInferred(reading: string = '', surface: string = ''): boolean {
+    const p = UnknownWordLearner.pending;
+    if (p === undefined) { return false; }
+    const r = reading.length > 0 ? reading : p.reading;
+    const s = surface.length > 0 ? surface : p.surface;
+    UnknownWordLearner.pending = undefined;
+    UnknownWordLearner.bump(r, s, 1, true, p.level);
+    return true;
+  }
+
+  // 確認待ちの新語を捨てる (推し量った読みでは学習しない)。
+  static cancelInferred(): boolean {
+    if (UnknownWordLearner.pending === undefined) { return false; }
+    UnknownWordLearner.pending = undefined;
+    return true;
   }
 
   // ひらがなで打った読みを、変換せず全部消して諦めた。次にこの読みが手作業で
@@ -661,6 +695,10 @@ export class UnknownWordLearner {
   // this the assembly count would survive the deletion and re-offer the word
   // immediately. Rebuilds rather than using `delete`, matching the codebase.
   static forget(reading: string, surface: string): void {
+    if (UnknownWordLearner.pending !== undefined && UnknownWordLearner.pending.reading === reading &&
+        UnknownWordLearner.pending.surface === surface) {
+      UnknownWordLearner.pending = undefined;
+    }
     const entry = UnknownWordLearner.counts[reading];
     if (entry === undefined || entry[surface] === undefined) { return; }
     const next: Record<string, SurfaceState> = {};
@@ -747,7 +785,7 @@ export class UnknownWordLearner {
   }
 }
 
-// 推し量った読みで覚えたときの通知の文言 (候補から消すと忘れます)。
+// 推し量った読みの確認に出す文言 (「X」を「よみ」で覚えますか)。
 export function inferredNotice(surface: string, reading: string): string {
-  return `「${surface}」を「${reading}」で覚えました (候補から消すと忘れます)`;
+  return `「${surface}」を「${reading}」で覚えますか`;
 }

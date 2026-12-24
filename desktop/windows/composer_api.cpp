@@ -112,6 +112,9 @@ public:
     void select_post(int i) override { sync(); c_.select_post(i); }
     void finish() override { sync(); c_.finish(); }
     void cancel() override { sync(); c_.cancel(); }
+    bool confirm_inferred() override { sync(); return c_.confirm_inferred(); }
+    void cancel_inferred() override { sync(); c_.cancel_inferred(); }
+    bool edit_inferred(const u16& r, const u16& s) override { sync(); return c_.edit_inferred(r, s); }
     bool flush_live() override { sync(); return c_.flush_live(); }
     bool undo_commit() override { sync(); return c_.undo_commit(); }
     bool start_reconvert(const u16& r, const u16& o) override { sync(); return c_.start_reconvert(r, o); }
@@ -176,7 +179,7 @@ public:
         wire::Writer w;
         w.u8(host::Hello);
         w.u32(uint32_t(host::PROTO));
-        w.u32(uint32_t(host::MIN_PROTO));
+        w.u32(uint32_t(host::PROTO));   // 新しい DLL は今の版だけ話す (古い常駐とはつながらず予備に替える)
         w.bytes(app);
         std::string in;
         if (!exchange(w, in, 8000)) {   // 常駐のプロセスが辞書とモデルを開くのを待つことがある
@@ -240,6 +243,23 @@ public:
     void select_post(int i) override { if (fb()) return fb_->select_post(i); index_op(host::SelectPost, i); }
     void finish() override { if (fb()) return fb_->finish(); wire::Writer w = begin(host::Finish); call(w); }
     void cancel() override { if (fb()) return fb_->cancel(); wire::Writer w = begin(host::Cancel); call(w); }
+    bool confirm_inferred() override {
+        if (fb()) return fb_->confirm_inferred();
+        wire::Writer w = begin(host::ConfirmInferred);
+        return call(w) && ret_;
+    }
+    void cancel_inferred() override {
+        if (fb()) return fb_->cancel_inferred();
+        wire::Writer w = begin(host::CancelInferred);
+        call(w);
+    }
+    bool edit_inferred(const u16& r, const u16& s) override {
+        if (fb()) return fb_->edit_inferred(r, s);
+        wire::Writer w = begin(host::EditInferred);
+        w.str(r);
+        w.str(s);
+        return call(w) && ret_;
+    }
     bool flush_live() override { if (fb()) return fb_->flush_live(); wire::Writer w = begin(host::FlushLive); return call(w) && ret_; }
     bool undo_commit() override { if (fb()) return fb_->undo_commit(); wire::Writer w = begin(host::UndoCommit); return call(w) && ret_; }
     bool start_reconvert(const u16& r, const u16& o) override {

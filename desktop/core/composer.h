@@ -62,8 +62,10 @@ struct View {
     std::vector<u16> cand_notes;  // 候補ごとに右に薄く添える種類 (もしかして・絵文字・日付 …。空なら無し)
     std::vector<bool> cand_inferred;   // 候補ごとに、推し量った読みで覚えた表記か (小さな点で示す)
     int cand_sel = -1;            // 選んでいる候補 (-1 = まだ選んでいない。打っている間の候補)
-    u16 notice;                   // 推し量って覚えたときの短い知らせ (候補の窓の下か、カーソルの近くに出す)
+    u16 notice;                   // 新語追加の確認の本文 (候補の窓の下か、カーソルの近くに出す)
     uint32_t notice_id = 0;       // 知らせが新しくなったときだけ出すための番号
+    u16 notice_reading;           // 確認中の新語の読み (編集の初期値)
+    u16 notice_surface;           // 確認中の新語の表記 (編集の初期値)
     // 提案 (打っている間だけ。候補の窓の上の行に出す)。sugg = 見せる形、sugg_text = 確定する文 (固定した前の方込み)
     std::vector<u16> sugg, sugg_text;
     std::vector<int> sugg_kinds;
@@ -206,6 +208,10 @@ public:
 
     // 候補の窓の index 番目をマウスで選んだ
     void select_candidate(int index);
+    // 新語追加の確認: そのまま覚える / 編集した (読み, 表記) で覚える / 覚えずに捨てる
+    bool confirm_inferred();
+    bool edit_inferred(const u16& reading, const u16& surface);
+    void cancel_inferred();
     // 提案の index 番目を選んだ (マウス、または Shift+Enter で 0 番目)。打ったとおりの変換ではないので学習しない
     void select_suggestion(int index);
     // 文の流れの続き (view().post) の index 番目を入れた (マウス)
@@ -288,6 +294,8 @@ private:
     void unknown_note_commit();
     void unknown_note_abandoned();
     void unknown_note_deleted_tail();
+    void clear_notice();
+    void dismiss_inferred();
     bool unknown_known(const u16& reading, const u16& surface);
     size_t froze_r_ = 0, froze_s_ = 0;   // 直前の live_commit で固定した読みの長さ・1 位の表記の長さ
     bool tail_after_freeze(Conversion& c) const;   // 固定した後の残りを、固定前の変換の後ろから作る (変換し直さない)

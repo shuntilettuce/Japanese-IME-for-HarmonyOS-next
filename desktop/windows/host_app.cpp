@@ -209,6 +209,14 @@ bool handle(Session& s, const std::string& in, std::string& out) {
                 break;
             }
             case host::Sync: break;
+            case host::ConfirmInferred: ret = c.confirm_inferred(); break;
+            case host::CancelInferred: c.cancel_inferred(); break;
+            case host::EditInferred: {
+                const u16 rd = r.str(), sf = r.str();
+                if (!r.ok()) return false;
+                ret = c.edit_inferred(rd, sf);
+                break;
+            }
             default: return false;
         }
     }

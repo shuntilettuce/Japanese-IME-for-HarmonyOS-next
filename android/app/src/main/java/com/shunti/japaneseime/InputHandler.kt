@@ -58,6 +58,17 @@ class InputHandler(
         private set
     var quasiCandidates: List<String> = emptyList()
         private set
+    var pendingInferred: UnknownWordLearner.PendingProposal? = null
+        private set
+    var pendingEditActive: Boolean = false
+        private set
+    var pendingEditTarget: String = "reading"
+        private set
+    var pendingEditReading: String = ""
+        private set
+    var pendingEditSurface: String = ""
+        private set
+    private var pendingToken = 0L
     private var composingWatermark = ""
     var selectedCandidateIndex = 0
         private set
@@ -143,10 +154,103 @@ class InputHandler(
             learning.recordChoice(r, s, null, -1)
             saveLearningSoon()
         }
-        UnknownWordLearner.onInferred = { r, s ->
+        UnknownWordLearner.onInferred = { _, _ ->
             host.saveUnknownWords()
-            host.toast(inferredNotice(s, r))
+            val p = UnknownWordLearner.pendingProposal()
+            if (p != null) {
+                pendingInferred = p
+                pendingEditActive = false
+                val token = ++pendingToken
+                host.postDelayed(PENDING_INFER_MS) {
+                    if (token == pendingToken && !pendingEditActive && pendingInferred != null) {
+                        cancelPendingInferred()
+                    }
+                }
+                host.post { host.render() }
+            }
         }
+    }
+
+    private fun clearPendingInferredState() {
+        pendingInferred = null
+        pendingEditActive = false
+        pendingEditTarget = "reading"
+        pendingEditReading = ""
+        pendingEditSurface = ""
+        pendingToken++
+    }
+
+    private fun dismissPendingInferred() {
+        if (pendingEditActive || pendingInferred == null) return
+        UnknownWordLearner.cancelPending()
+        clearPendingInferredState()
+        host.post { host.render() }
+    }
+
+    fun cancelPendingInferred() {
+        UnknownWordLearner.cancelPending()
+        clearPendingInferredState()
+        host.render()
+    }
+
+    fun confirmPendingInferred() {
+        if (!UnknownWordLearner.confirmPending()) {
+            clearPendingInferredState()
+            host.render()
+            return
+        }
+        clearPendingInferredState()
+        host.saveUnknownWords()
+        host.render()
+    }
+
+    fun beginPendingInferredEdit() {
+        val p = pendingInferred ?: return
+        pendingEditReading = p.reading
+        pendingEditSurface = p.surface
+        pendingEditTarget = "reading"
+        pendingEditActive = true
+        pendingToken++
+        host.render()
+    }
+
+    fun selectPendingEditTarget(target: String) {
+        if (!pendingEditActive) return
+        pendingEditTarget = if (target == "surface") "surface" else "reading"
+        host.render()
+    }
+
+    fun confirmPendingInferredEdit() {
+        if (!pendingEditActive) return
+        val reading = pendingEditReading.trim()
+        val surface = pendingEditSurface.trim()
+        if (reading.isEmpty() || surface.isEmpty()) {
+            host.toast("読みと単語を入れてください")
+            return
+        }
+        if (!UnknownWordLearner.confirmPending(reading, surface)) {
+            clearPendingInferredState()
+            host.render()
+            return
+        }
+        clearPendingInferredState()
+        host.saveUnknownWords()
+        host.render()
+    }
+
+    fun backspacePendingEdit() {
+        if (!pendingEditActive) return
+        if (pendingEditTarget == "reading") {
+            if (pendingEditReading.isNotEmpty()) pendingEditReading = pendingEditReading.dropLast(1)
+        } else {
+            if (pendingEditSurface.isNotEmpty()) pendingEditSurface = pendingEditSurface.dropLast(1)
+        }
+        host.render()
+    }
+
+    private fun resetPendingInferred() {
+        UnknownWordLearner.cancelPending()
+        clearPendingInferredState()
     }
 
     // ---------------------------------------------------------------- 入力欄の出入り
@@ -172,6 +276,7 @@ class InputHandler(
             host.post { checkAfterRestart(retry = true) }
             return
         }
+        resetPendingInferred()
         SentenceFlow.reset()   // 別の欄に移った: 途中の節はつながらない
         if (restarting) host.ic?.finishComposingText()   // 種類だけ変わった欄でも、未確定の字は見えているまま残す
         resetComposition(touchField = !restarting)
@@ -199,6 +304,7 @@ class InputHandler(
     fun onInputStop() {
         resetComposition(touchField = false)   // 字は標準の処理が確定した。ここで消すと、範囲を付け直して消してしまう
         endUnknownWordRun()
+        resetPendingInferred()
         host.saveUnknownWordsNow()
         learning.save()
         SentenceFlow.save()
@@ -314,6 +420,7 @@ class InputHandler(
     /** かな・数字のキー (フリックのかなキー、数字パッド) */
     fun handleDirectKana(kana: String) {
         dropIfTaken()
+        dismissPendingInferred()
         // 英字 (と数字の入力欄の数字) は、入力中の文字があれば足して一緒に変換する (ぱちんこ + CR -> パチンコCR)。
         // 無ければそのまま入れる。数字パッドの数字は入力中の文字として組み立てる (2000 -> 2,000・二千)
         val direct = (inputMode == InputMode.ALPHANUMERIC && subMode != SubMode.NUMERIC) || numericField
@@ -349,6 +456,7 @@ class InputHandler(
      */
     fun handleKeyPress(key: String) {
         dropIfTaken()
+        dismissPendingInferred()
         if (inputMode == InputMode.ALPHANUMERIC) {
             // 入力中の文字があれば英字も足して一緒に変換する (ぱちんこ + CR -> パチンコCR)。無ければそのまま入れる (英文)
             if (composingText.isEmpty()) {
@@ -414,6 +522,7 @@ class InputHandler(
     /** 小゛゜ キー: 最後の 1 文字を順に切り替える */
     fun handleVariantCycle() {
         if (dropIfTaken()) return
+        dismissPendingInferred()
         keysValid = false
         if (inputState != InputState.COMPOSING || composingText.isEmpty()) return
         val next = tables.VARIANT_CYCLE[composingText.takeLast(1)] ?: return
@@ -427,6 +536,7 @@ class InputHandler(
      */
     fun handleVariantTo(kind: Variant) {
         if (dropIfTaken()) return
+        dismissPendingInferred()
         keysValid = false
         if (inputState != InputState.COMPOSING || composingText.isEmpty()) return
         val last = composingText.takeLast(1)
@@ -437,6 +547,7 @@ class InputHandler(
 
     fun handleSpaceKey() {
         if (dropIfTaken()) return
+        dismissPendingInferred()
         flushLiveNow()
         if (inputState == InputState.BUNSETSU) {   // 今の文節の候補を順に
             if (candidates.isEmpty()) return
@@ -471,6 +582,11 @@ class InputHandler(
 
     fun handleBackspace() {
         if (dropIfTaken()) return
+        if (pendingEditActive && inputState == InputState.IDLE && composingText.isEmpty()) {
+            backspacePendingEdit()
+            return
+        }
+        dismissPendingInferred()
         when (inputState) {
             InputState.IDLE -> {
                 deleteBeforeCursor()
@@ -516,11 +632,16 @@ class InputHandler(
 
     fun handleEnterKey() {
         if (dropIfTaken()) return   // 「確定」のキーが、そのまま送信にならないように
+        dismissPendingInferred()
         flushLiveNow()
         when (inputState) {
             InputState.SELECTING, InputState.BUNSETSU -> commitTopCandidate()
             InputState.COMPOSING -> if (liveTop() != null && romaji.pending().isEmpty()) commitTopCandidate() else commitRaw(confirm = true)   // ライブ変換は見えている変換で確定
             InputState.IDLE -> {
+                if (pendingEditActive) {
+                    confirmPendingInferredEdit()
+                    return
+                }
                 val ic = host.ic ?: return
                 val action = enterAction()
                 if (action != null) {
@@ -571,6 +692,11 @@ class InputHandler(
     fun commitRaw(confirm: Boolean = false) {
         if (dropIfTaken()) return
         flushRomaji()
+        if (pendingEditActive) {
+            if (composingText.isNotEmpty()) insertText(composingText)
+            resetComposition()
+            return
+        }
         if (composingText.isNotEmpty()) {
             insertLearned(if (confirm && !privateField) learning.confirmKana(composingText, ctx) else null, composingText, composingText)
         }
@@ -618,6 +744,7 @@ class InputHandler(
     /** 提案を選んだ: その文で確定する (打ったとおりの変換ではないので学習しない) */
     fun commitSuggestion(index: Int) {
         if (dropIfTaken()) return
+        dismissPendingInferred()
         if (livePending) return   // 待っている間の提案は今の読みと合わない (PC 版と同じ)
         val sg = suggestions.getOrNull(index) ?: return
         if (!privateField) settings.recordSuggestUse(sg.second)
@@ -667,6 +794,7 @@ class InputHandler(
 
     fun commitCandidate(index: Int) {
         if (dropIfTaken()) return
+        dismissPendingInferred()
         if (livePending && inputState == InputState.COMPOSING) {   // 待っている間の候補は前の読みの変換: 今の読みで変換し直して、その 1 位で
             flushLiveNow()
             if (index != 0) return
@@ -686,6 +814,7 @@ class InputHandler(
     /** いま選んでいる候補で確定 (候補が無ければかなのまま) */
     fun commitTopCandidate() {
         if (dropIfTaken()) return
+        dismissPendingInferred()
         if (inputState == InputState.BUNSETSU) {
             commitBunsetsu()
             return
@@ -740,6 +869,17 @@ class InputHandler(
     }
 
     private fun commitChosen(text: String) {
+        if (pendingEditActive) {
+            insertText(text)
+            val (_, tail) = splitAtConversionEnd(composingText)
+            if (tail.isNotEmpty()) {
+                continueWithTail(tail)
+                return
+            }
+            resetComposition()
+            host.render()
+            return
+        }
         val (reading, tail) = splitAtConversionEnd(composingText)
         val nonLearning = privateField || isNonLearningCandidate(reading, text)
         val undo = if (nonLearning) null else learnCommit(reading, text)
@@ -850,6 +990,7 @@ class InputHandler(
 
     /** 確定の後の帯の候補をタップ */
     fun commitPrediction(index: Int) {
+        dismissPendingInferred()
         val gr = glideRep
         if (gr != null && predictions == gr.shown) {
             replaceGlide(gr, index)
@@ -1122,6 +1263,7 @@ class InputHandler(
 
     /** 記号・絵文字の帯からの入力 */
     fun insertSymbol(sym: String) {
+        dismissPendingInferred()
         commitTopCandidate()
         insertText(sym)
     }
@@ -1133,6 +1275,7 @@ class InputHandler(
      */
     fun undoLastDeletion() {
         if (dropIfTaken()) return
+        dismissPendingInferred()
         if (inputState != InputState.IDLE) {
             val ch = composingUndoStack.removeLastOrNull() ?: return
             if (inputState == InputState.BUNSETSU) leaveBunsetsu()
@@ -1166,6 +1309,11 @@ class InputHandler(
     // ---------------------------------------------------------------- 入力欄への出力
     /** 入力欄に文字を確定する (出口はここ 1 箇所。取消のための記録もここ)。raw = 貼り付けなど: 括弧を組にしない */
     fun insertText(text: String, raw: Boolean = false) {
+        if (pendingEditActive) {
+            if (pendingEditTarget == "reading") pendingEditReading += text else pendingEditSurface += text
+            host.render()
+            return
+        }
         val ic = host.ic ?: return
         if (text.isNotEmpty()) UnknownWordLearner.noteCommit()
         retype = null           // 打ち直しの判定は insertLearned が付け直す
@@ -1644,6 +1792,7 @@ class InputHandler(
     }
 
     companion object {
+        private const val PENDING_INFER_MS = 10_000L
         private const val UNDO_MERGE_MS = 1500L
         private const val LIVE_WAIT_MS = 200L     // ライブ変換の遅延: 打つ手がこれだけ止まったら変換する (PC 版と同じ)
         private const val PASTE_WAIT_MS = 1500L   // アプリに頼んだ貼り付けの字が入るのを待つ長さ

@@ -15,7 +15,7 @@ namespace host {
 
 // ルール: やりとりの形を変えたら PROTO を上げ、常駐は前の版 (MIN_PROTO 以降) も話せるままにする。
 // (when you change the wire, bump PROTO and keep the previous version working in the host)
-constexpr int PROTO = 2;
+constexpr int PROTO = 3;
 constexpr int MIN_PROTO = 1;   // 常駐が話せる一番古い版
 
 enum Op : uint8_t {
@@ -39,6 +39,9 @@ enum Op : uint8_t {
     WriteUserFile,     // str 名前 (settings.json・app_open.tsv だけ), bytes 中身
     LogSimple,         // bytes 種類, bytes 補足 (デバッグ用のビルドの入力の記録)
     Sync,              // 手元の文脈と設定だけ送る
+    ConfirmInferred,   // 新語追加の確認: そのまま覚える
+    CancelInferred,    // 新語追加の確認: 覚えずに捨てる
+    EditInferred,      // 新語追加の確認: str 読み, str 表記 で覚える
 };
 
 // 版の合意: DLL が話せる [dll_min, dll_max] と常駐が話せる [host_min, host_max] の、

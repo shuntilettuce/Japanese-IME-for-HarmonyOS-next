@@ -486,8 +486,8 @@ void UnknownWordLearner::flush(const KnownFn& known) {
             offer_quasi(best.reading, surface, Confidence::Low);
             if (trace) trace("flush_inferred_saved", best.reading, surface, "level=low quasi=1");
         } else {
-            bump(best.reading, surface, 1, true, best.level);
-            if (trace) trace("flush_inferred_saved", best.reading, surface, std::string("level=") + best_level + " notice=1");
+            pending_ = {true, best.reading, surface, best.level};
+            if (trace) trace("flush_inferred_pending", best.reading, surface, std::string("level=") + best_level);
             if (on_inferred) on_inferred(best.reading, surface);
         }
     }
@@ -544,6 +544,26 @@ void UnknownWordLearner::confirm_quasi(const u16& reading, const u16& surface) {
                     break;
                 }
     }
+}
+
+bool UnknownWordLearner::confirm_inferred() {
+    if (!pending_.active) return false;
+    const Pending p = pending_;
+    pending_ = {};
+    bump(p.reading, p.surface, 1, true, p.level);
+    return true;
+}
+
+bool UnknownWordLearner::confirm_inferred(const u16& reading, const u16& surface) {
+    if (!pending_.active || reading.empty() || surface.empty()) return false;
+    const Pending p = pending_;
+    pending_ = {};
+    bump(reading, surface, 1, true, p.level);
+    return true;
+}
+
+void UnknownWordLearner::cancel_inferred() {
+    pending_ = {};
 }
 
 // 組み立て中の run が、消して諦めた読みとちょうど一致しているか (次の入力を始める前に判定する)。
@@ -610,6 +630,7 @@ void UnknownWordLearner::end_run(const KnownFn& known) {
 // 読みから表記を消す。読みに表記が残らなければ読みごと消す。
 bool UnknownWordLearner::forget(const u16& reading, const u16& surface) {
     refresh();
+    if (pending_.active && pending_.reading == reading && pending_.surface == surface) pending_ = {};
     Entry* e = find_entry(reading);
     if (!e) return false;
     auto it = std::find_if(e->surfaces.begin(), e->surfaces.end(), [&](const auto& s) { return s.word == surface; });
@@ -622,7 +643,7 @@ bool UnknownWordLearner::forget(const u16& reading, const u16& surface) {
 }
 
 u16 inferred_notice(const u16& surface, const u16& reading) {
-    return u"「" + surface + u"」を「" + reading + u"」で覚えました (候補から消すと忘れます)";
+    return u"「" + surface + u"」を「" + reading + u"」で覚えますか";
 }
 
 }  // namespace shunti
