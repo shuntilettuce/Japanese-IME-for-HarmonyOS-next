@@ -41,9 +41,9 @@ int theme_dw_width(HDC dc, HFONT font, const wchar_t* s, int n);
 // align: 0 = 左、1 = 中央、2 = 右。透明度つきの絵 (候補の木) に描く
 bool theme_dw_draw_alpha(HDC dc, const wchar_t* s, int n, RECT r, COLORREF c, HFONT font, int align, bool ellipsis);
 
-// 候補 1 行 (札の地・番号・推し量りの点・候補の字・種類の字)
+// 候補 1 行 (行の地・番号・推し量りの点・候補の字・種類の字)
 struct ThemeRowPaint {
-    RECT chip;   // 札の地 (選んだ候補は accent など)
+    RECT chip;   // 行の地 (選んだ行は横いっぱいの灰色と左端の accent の棒)
     RECT num;    // 番号の欄
     RECT text;   // 候補の字の欄 (推し量りの点の分はこの中で左をずらす)
     const wchar_t* text_ptr = nullptr;
@@ -55,6 +55,34 @@ struct ThemeRowPaint {
     bool inferred = false;
 };
 void paint_candidate_row(HDC dc, const ThemeRowPaint& p, const ThemeStyle& st, HFONT font, HFONT small_font);
+
+// 候補の一覧の寸法 (余白・番号の幅・行の高さ・下の行の高さ)。候補の窓と見本で同じ式を使う
+struct CandidateMetrics {
+    int pad = 0;
+    int num_w = 0;
+    int row_h = 0;
+    int footer_h = 0;
+};
+CandidateMetrics theme_candidate_metrics(HDC dc, const ThemeStyle& st, HFONT font, HFONT small_font);
+
+// 候補の一覧の行 (番号は first_number から。selected は rows の中の添字、-1 = 選んでいない)
+struct CandidateRowsPaint {
+    struct Row {
+        const wchar_t* text = nullptr;
+        int text_len = 0;
+        const wchar_t* note = nullptr;
+        int note_len = 0;
+        bool inferred = false;
+    };
+    const Row* rows = nullptr;
+    int count = 0;
+    int first_number = 1;
+    int selected = -1;
+};
+// 候補の行を rc の上から並べて描く (地は paint_rounded_panel で先に描く。実物の候補の窓と見本が同じ関数を使う)
+void paint_candidate_rows(HDC dc, const RECT& rc, const CandidateRowsPaint& p, const ThemeStyle& st, HFONT font, HFONT small_font);
+// 候補の窓の下の行の右の字 (「1 / 33」など)
+void paint_candidate_foot(HDC dc, const RECT& rc, const wchar_t* text, int len, const ThemeStyle& st, HFONT small_font);
 
 // 新語追加の知らせ (題・本文・キャンセル/追加/編集のカプセル)
 struct NoticePaint {
@@ -88,7 +116,7 @@ void paint_key_strip(HDC dc, const RECT& rc, const StripPaint& p, const ThemeSty
 // モードの表示 (あ/A)。地と枠も描く
 void paint_mode_tip_content(HDC dc, const RECT& rc, bool open, const ThemeStyle& st);
 
-// 設定の「見た目の編集」の見本: 候補 3 つ (1 つ選んだ)・読みの帯・新語追加・モードの表示
+// 設定の「見た目の編集」の見本: 候補 5 つ (1 つ選んだ)・読みの帯・新語追加・モードの表示
 void paint_theme_preview(HDC dc, const RECT& rc, const ThemeSet& set, bool dark, int dpi);
 
 }  // namespace win

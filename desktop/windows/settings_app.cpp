@@ -158,16 +158,21 @@ void scroll_to(HWND hwnd, ScrollWin& sw, int target) {
     if (delta != 0) {
         // 画面の外にある子コントロールも一緒に動かす (ScrollWindowEx の SW_SCROLLCHILDREN だけでは
         // クライアントの外にある子が動かないことがあるため、子は 1 つずつ動かして背景を ScrollWindowEx で描き直す)
+        // 動かす間は描かずに、全部動かしてから 1 回だけ描く (ホイールのたびに消して描き直すとちらつく)
+        SendMessageW(hwnd, WM_SETREDRAW, FALSE, 0);
+        int n = 0;
+        for (HWND c = GetWindow(hwnd, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) n++;
+        HDWP dwp = BeginDeferWindowPos(std::max(1, n));
         for (HWND c = GetWindow(hwnd, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
             RECT cr = {};
             GetWindowRect(c, &cr);
             MapWindowPoints(nullptr, hwnd, reinterpret_cast<POINT*>(&cr), 2);
-            SetWindowPos(c, nullptr, cr.left, cr.top - delta, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+            if (dwp) dwp = DeferWindowPos(dwp, c, nullptr, cr.left, cr.top - delta, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
-        ScrollWindowEx(hwnd, 0, -delta, nullptr, nullptr, nullptr, nullptr, SW_INVALIDATE | SW_ERASE);
+        if (dwp) EndDeferWindowPos(dwp);
         sw.offset = target;
-        RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
-        UpdateWindow(hwnd);
+        SendMessageW(hwnd, WM_SETREDRAW, TRUE, 0);
+        RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
     }
     SCROLLINFO si = {sizeof si};
     si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
@@ -2202,7 +2207,7 @@ void open_advanced() {
     g_adv_content_h = ADV_RIGHT_BOTTOM + 45;
     RECT r = {0, 0, S(960), S(g_adv_content_h)};
     AdjustWindowRectExForDpi(&r, ADV_STYLE, FALSE, 0, g_dpi);
-    g_adv = CreateWindowExW(0, L"ShuntiImeAdvanced", T(48), ADV_STYLE,
+    g_adv = CreateWindowExW(WS_EX_COMPOSITED, L"ShuntiImeAdvanced", T(48), ADV_STYLE,
                             CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, g_wnd, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!g_adv) return;   // 窓を作れなかった: 設定の窓を使えないままにしない
     if (GetDpiForWindow(g_adv) != g_dpi) use_dpi(GetDpiForWindow(g_adv));
@@ -2534,7 +2539,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
     g_dpi = GetDpiForSystem();
     RECT rc = {0, 0, S(480), S(816)};
     AdjustWindowRectExForDpi(&rc, MAIN_STYLE, FALSE, 0, g_dpi);
-    g_wnd = CreateWindowExW(0, wc.lpszClassName, T(129), MAIN_STYLE,
+    g_wnd = CreateWindowExW(WS_EX_COMPOSITED, wc.lpszClassName, T(129), MAIN_STYLE,
                             CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, inst, nullptr);
     use_dpi(GetDpiForWindow(g_wnd));
     build();

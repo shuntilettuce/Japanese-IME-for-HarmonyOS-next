@@ -219,15 +219,13 @@ void CandWindow::show(const std::vector<u16>& cands, int sel, const RECT& anchor
 
 void CandWindow::layout() {
     HDC dc = GetDC(hwnd_);
-    HGDIOBJ old = SelectObject(dc, font_);
-    TEXTMETRICW tm;
-    GetTextMetricsW(dc, &tm);
     const ThemeStyle stl = resolved_theme_style(theme, custom_theme, apps_dark(), dpi_ ? int(dpi_) : 96);
-    row_h_ = tm.tmHeight + stl.spacing;
-    pad_ = MulDiv(8, int(dpi_), 96);
+    const CandidateMetrics cm = theme_candidate_metrics(dc, stl, font_, small_);
+    HGDIOBJ old = SelectObject(dc, font_);
+    row_h_ = cm.row_h;
+    pad_ = cm.pad;
+    num_w_ = cm.num_w;
     SIZE sz;
-    GetTextExtentPoint32W(dc, L"9", 1, &sz);
-    num_w_ = sz.cx + MulDiv(12, int(dpi_), 96);
     int text_w = MulDiv(120, int(dpi_), 96);
     // いちばん下の行: 左に「提案 Shift+↓」+ 札 (小さい字)、右に「Tab で選ぶ n 件」。幅が足りなければ窓を広げる (640 まで)
     sugg_x_.clear();
@@ -272,8 +270,7 @@ void CandWindow::layout() {
     }
     text_w = std::min(text_w, MulDiv(640, int(dpi_), 96));
     SelectObject(dc, small_);
-    GetTextMetricsW(dc, &tm);
-    footer_h_ = sugg_.empty() ? tm.tmHeight + MulDiv(6, int(dpi_), 96) : pill_h + MulDiv(2, int(dpi_), 96);
+    footer_h_ = sugg_.empty() ? cm.footer_h : pill_h + MulDiv(2, int(dpi_), 96);
     notice_h_ = 0;
     notice_lines_ = 0;
     notice_body_h_ = 0;
@@ -926,27 +923,31 @@ void CandWindow::paint(HDC wdc) {
 
     int start = page_ * Composer::PAGE;
     int end = std::min(int(cands_.size()), start + Composer::PAGE);
+    std::vector<CandidateRowsPaint::Row> rows;
+    rows.reserve(size_t(std::max(0, end - start)));
     for (int i = start; i < end; i++) {
-        const int top = pad_ / 2 + (i - start) * row_h_;
-        ThemeRowPaint rp;
-        rp.chip = {MulDiv(3, int(dpi_), 96), top + 1, width_ - MulDiv(3, int(dpi_), 96), top + row_h_ - 1};
-        rp.num = {pad_, top, pad_ + num_w_, top + row_h_};
-        rp.text = {pad_ + num_w_, top, width_ - pad_, top + row_h_};
+        CandidateRowsPaint::Row r;
         const u16& s = cands_[size_t(i)];
-        rp.text_ptr = W(s);
-        rp.text_len = int(s.size());
+        r.text = W(s);
+        r.text_len = int(s.size());
         if (size_t(i) < notes_.size() && !notes_[size_t(i)].empty()) {
             const u16& n = notes_[size_t(i)];
-            rp.note_ptr = W(n);
-            rp.note_len = int(n.size());
+            r.note = W(n);
+            r.note_len = int(n.size());
         }
-        rp.number = i - start + 1;
-        rp.selected = i == sel_;
-        rp.inferred = size_t(i) < inferred_.size() && inferred_[size_t(i)];
-        paint_candidate_row(dc, rp, stl, font_, small_);
+        r.inferred = size_t(i) < inferred_.size() && inferred_[size_t(i)];
+        rows.push_back(r);
     }
+    CandidateRowsPaint rp;
+    rp.rows = rows.data();
+    rp.count = int(rows.size());
+    rp.first_number = 1;
+    rp.selected = sel_ >= start && sel_ < end ? sel_ - start : -1;
+    const RECT lrc = {0, 0, width_, height_};
+    paint_candidate_rows(dc, lrc, rp, stl, font_, small_);
     SelectObject(dc, small_);
     const int fy = height_ - notice_h_ - footer_h_;
+    const std::wstring foot = foot_text(int(cands_.size()));
     if (!sugg_.empty()) {   // 提案 (青い字の札) を下の行の左に
         const std::wstring label = sugg_label();
         RECT lr = {pad_, fy, width_ - pad_, height_};
@@ -956,8 +957,7 @@ void CandWindow::paint(HDC wdc) {
         HGDIOBJ op = SelectObject(dc, pen);
         const int r = stl.chip_radius, m = MulDiv(3, int(dpi_), 96);
         SIZE fz;
-        const std::wstring ft = foot_text(int(cands_.size()));
-        GetTextExtentPoint32W(dc, ft.c_str(), int(ft.size()), &fz);
+        GetTextExtentPoint32W(dc, foot.c_str(), int(foot.size()), &fz);
         const int limit = width_ - pad_ - fz.cx - MulDiv(8, int(dpi_), 96);
         for (size_t i = 0; i < sugg_.size() && i < sugg_x_.size(); i++) {
             const auto& xs = sugg_x_[i];
@@ -979,10 +979,8 @@ void CandWindow::paint(HDC wdc) {
         SelectObject(dc, op);
         DeleteObject(pen);
     }
-    const std::wstring foot = foot_text(int(cands_.size()));
     RECT fr = {pad_, fy, width_ - pad_, height_ - MulDiv(3, int(dpi_), 96)};
-    SetTextColor(dc, stl.sub);
-    DrawTextW(dc, foot.c_str(), int(foot.size()), &fr, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+    paint_candidate_foot(dc, fr, foot.c_str(), int(foot.size()), stl, small_);
     SetViewportOrgEx(dc, org.x, org.y, nullptr);
     width_ = full_w;
     height_ = full_h;
