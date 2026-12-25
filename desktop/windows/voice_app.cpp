@@ -120,7 +120,7 @@ void show_tip(const std::wstring& text);
 void hide_tip();
 int g_need_h = 0;               // 描いた中身の高さ (ミニの窓の高さを合わせる)
 float g_level = 0;              // 録音中の声の大きさ (0〜1)
-// 12/09 音声入力終了の自動検知 (設定 voice_auto_commit、既定はオフ): 話した後 1 秒ほど黙ると録音を止めて変換する
+// 12/09 音声入力終了の自動検知 (設定 voice_auto_commit、12/26 から既定はオン): 話した後 1 秒ほど黙ると録音を止めて変換する
 bool g_auto = false;            // この録音で使うか (録音を始めるときに設定を読む)
 bool g_auto_send = false;       // 黙って止めた: 結果が来たら送る
 bool g_spoke = false;           // この録音で声が出たか
@@ -694,13 +694,13 @@ void sent_done(const std::wstring& t, int chosen) {
 }
 
 // 設定 (%APPDATA%\shunti IME\settings.json) の key が true か
-bool read_setting(const char* key) {
+bool read_setting(const char* key, bool def = false) {   // def = 設定の書き出しに無いときの値 (settings.h の既定と合わせる)
     wchar_t ad[MAX_PATH];
-    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, ad))) return false;
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, ad))) return def;
     std::string t;
-    if (!slurp(std::filesystem::path(ad) / L"shunti IME" / L"settings.json", t)) return false;
+    if (!slurp(std::filesystem::path(ad) / L"shunti IME" / L"settings.json", t)) return def;
     const size_t k = t.find(std::string("\"") + key + "\"");
-    if (k == std::string::npos) return false;
+    if (k == std::string::npos) return def;
     const size_t c = t.find(':', k);
     return c != std::string::npos && t.compare(t.find_first_not_of(" 	", c + 1), 4, "true") == 0;
 }
@@ -903,7 +903,7 @@ void hide_tip() {
 
 void toggle() {
     if (g_state == State::Ready) {
-        g_auto = read_setting("voice_auto_commit");
+        g_auto = read_setting("voice_auto_commit", true);
         g_fancy = read_setting("cand_tree");
         g_dark = read_dark();
         g_learn_on = read_setting("voice_learn");
