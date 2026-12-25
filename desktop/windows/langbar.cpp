@@ -66,11 +66,11 @@ namespace {
 // メニューの「声の入力」。メニューを開くとフォーカスはタスクバーに移っているので、最後に打っていた入力欄の IME に頼む
 // (そのアプリを前に戻してもよいと Windows に伝えてから)。頼み先が無いときだけ、この場で開く
 static void open_voice_menu(TextService*) {
-    // 12/25 ユーザー: 画面の中央の少し上に決まった窓で出す。話した文を入れる先は、最後に打っていた入力欄のアプリを前に戻して決める
+    // 12/25 ユーザー: 小さい窓を入力欄に合わせず、画面の中央の少し上に出す。話した文を入れる先は、最後に打っていた入力欄のアプリを前に戻して決める
     const voice_target::Target* vt = voice_target::view();
     HWND root = vt ? reinterpret_cast<HWND>(uintptr_t(vt->root)) : nullptr;
     if (root && IsWindow(root)) SetForegroundWindow(root);
-    open_voice();
+    ShellExecuteW(nullptr, L"open", (module_dir() / L"shunti_voice.exe").c_str(), L"--center", nullptr, SW_SHOWNOACTIVATE);
 }
 
 LangBarButton::LangBarButton(TextService* ts) : ts_(ts) { dll_add_ref(); }
