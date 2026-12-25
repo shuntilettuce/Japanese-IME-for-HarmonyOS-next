@@ -49,7 +49,7 @@ FCITX_CONFIGURATION(
     fcitx::Option<bool> rephrase{this, "Rephrase", "言い換えの候補を出す", true};
     fcitx::Option<bool> proofread{this, "Proofread", "校正の候補を出す (二重敬語・慣用句の誤りなど)", true};
     fcitx::Option<bool> privateMode{this, "PrivateMode", "学習を残さない (プライベートモード)", false};
-    fcitx::ExternalOption openUserDict{this, "OpenUserDict", "ユーザー辞書 (userdict.json) を開く", "shunti-ime-open userdict"};
+    fcitx::ExternalOption openUserDict{this, "OpenUserDict", "ユーザー辞書を編集する", "shunti-ime-dict"};
     fcitx::ExternalOption openExtraDicts{this, "OpenExtraDicts", "追加の辞書のフォルダ (userdict.d) を開く", "shunti-ime-open extra"};
     fcitx::Option<bool> learnUnknownWords{this, "LearnUnknownWords", "未知語を覚える", true};
     fcitx::Option<bool> inferReadings{this, "InferReadings", "読みを推し量って覚える", true};
