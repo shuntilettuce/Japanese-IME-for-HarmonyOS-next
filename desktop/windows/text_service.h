@@ -16,6 +16,7 @@
 #include <set>
 #include "cand_window.h"
 #include "composer_api.h"
+#include "voice_inline.h"
 
 namespace shunti {
 namespace win {
@@ -88,7 +89,7 @@ public:
 
 private:
     enum class Action { None, Compose, Open, Close, Toggle, Private, Reconvert, RomajiReconvert, Undo, Layout, OpenSettings, ClearAll,
-                        SpaceFull, SpaceHalf, OpenDict, ModelToggle, ClipHistory, VoiceInput, PressManaged };
+                        SpaceFull, SpaceHalf, OpenDict, ModelToggle, ClipHistory, VoiceInput, VoiceConvert, PressManaged };
     // キー配列 (大西・Dvorak・JIS かな・NICOLA・薙刀式。core/layout.h)
     shunti::Layout layout_;
     std::string layout_name_;              // 読み込んだ配列 (設定の値)
@@ -197,6 +198,35 @@ private:
     KeyStrip strip_;   // 打った綴りの帯
     Microsoft::WRL::ComPtr<ITfContext> post_ctx_;   // 文の流れの続きを出した入力欄 (クリックで入れるとき)
     Microsoft::WRL::ComPtr<ITfContext> notice_ctx_;   // 新語追加の確認を出した入力欄 (クリックで覚えるとき)
+    Microsoft::WRL::ComPtr<ITfContext> focus_ctx_;   // いまフォーカスのある入力欄 (OnSetFocus)
+    // 声の入力 (ショートカットから): 声の窓からの結果を受け取り、IME の中で変換中の状態を作る
+    struct VoiceConv {
+        bool active = false;
+        uint32_t request_id = 0;
+        struct Seg { u16 text; std::vector<u16> cands; int sel = 0; };
+        std::vector<Seg> segs;
+        int focused = 0;
+    };
+    VoiceConv voice_;
+    HWND voice_inbox_ = nullptr;
+    bool voice_ending_ = false;
+    Microsoft::WRL::ComPtr<ITfContext> voice_target_ctx_;
+    HWND voice_target_root_ = nullptr;
+    bool create_voice_inbox();
+    void destroy_voice_inbox();
+    static LRESULT CALLBACK voice_inbox_proc(HWND h, UINT m, WPARAM w, LPARAM l);
+    void on_voice_result(const voice_inline::Result& r);
+    bool voice_apply(TfEditCookie ec, ITfContext* ctx);
+    void voice_update_candidates(TfEditCookie ec, ITfContext* ctx);
+    int voice_key_command(WPARAM vk, LPARAM lp);
+    void voice_handle_key(ITfContext* ctx, WPARAM vk, LPARAM lp);
+    void voice_commit(ITfContext* ctx);
+    void voice_cancel(ITfContext* ctx);
+    void voice_select_candidate(int index);
+    void voice_finish_edit(ITfContext* ctx, bool commit);
+    void voice_send_feedback(uint32_t request_id, voice_inline::FeedbackKind kind, const std::vector<uint32_t>& chosen, const u16& text);
+    void voice_fallback_send(const u16& text);
+    void voice_drop_state(bool send_cancel);
     LangBarButton* langbar_ = nullptr;
 };
 

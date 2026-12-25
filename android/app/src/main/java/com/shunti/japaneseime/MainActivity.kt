@@ -244,6 +244,21 @@ class MainActivity : Activity() {
             }
         })
         col.addView(dictError)
+        // ファイルから取り込む・ファイルに書き出す (issue #87)。形は userdict.json・読み<TAB>単語<TAB>品詞・CSV (MS-IME・Google 日本語入力・PC 版の書き出しも)
+        val io = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        io.addView(button("ファイルから取り込む") {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_DICT_IMPORT)
+        })
+        io.addView(button("ファイルに書き出す") {
+            if (UserDict.get(this).list().isEmpty()) { dictError.text = "書き出す語がありません"; return@button }
+            startActivityForResult(
+                Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("text/plain")
+                    .putExtra(Intent.EXTRA_TITLE, "shunti-userdict.txt"),
+                REQ_DICT_EXPORT,
+            )
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = px(8) })
+        col.addView(io, lp(top = 8))
+        dictIoResult = dictError
         dictList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(dictList)
         refreshDict()
@@ -346,6 +361,46 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             suppList.addView(row)
         }
+    }
+
+    private var dictIoResult: TextView? = null
+
+    @Deprecated("Activity の結果 (この画面は androidx を使っていない)")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) return
+        val out = dictIoResult
+        when (requestCode) {
+            REQ_DICT_IMPORT -> {
+                val bytes = runCatching { contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+                if (bytes == null) { out?.text = "ファイルを読めませんでした"; return }
+                val (n, bad) = UserDict.get(this).importText(decodeText(bytes))
+                out?.text = buildString {
+                    append("$n 語を登録しました。")
+                    if (bad.isNotEmpty()) {
+                        append(" 登録できなかった行: ${bad.size}")
+                        for (b in bad.take(5)) append("\n").append(b)
+                        if (bad.size > 5) append("\n…")
+                    }
+                }
+                refreshDict()
+            }
+            REQ_DICT_EXPORT -> {
+                val dict = UserDict.get(this)
+                val ok = runCatching {
+                    contentResolver.openOutputStream(uri, "wt")?.use { it.write(dict.exportText().toByteArray(Charsets.UTF_8)) } != null
+                }.getOrDefault(false)
+                out?.text = if (ok) "${dict.list().size} 語を書き出しました。" else "書き出せませんでした"
+            }
+        }
+    }
+
+    /** 文字コードを見て読む: UTF-16 (BOM あり。MS-IME の一覧の出力) か UTF-8 */
+    private fun decodeText(b: ByteArray): String = when {
+        b.size >= 2 && b[0] == 0xFF.toByte() && b[1] == 0xFE.toByte() -> String(b, 2, b.size - 2, Charsets.UTF_16LE)
+        b.size >= 2 && b[0] == 0xFE.toByte() && b[1] == 0xFF.toByte() -> String(b, 2, b.size - 2, Charsets.UTF_16BE)
+        else -> String(b, Charsets.UTF_8)
     }
 
     private fun refreshDict() {
@@ -478,5 +533,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_MIC = 41
+        private const val REQ_DICT_IMPORT = 42
+        private const val REQ_DICT_EXPORT = 43
     }
 }

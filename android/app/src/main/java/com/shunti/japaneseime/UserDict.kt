@@ -89,6 +89,69 @@ class UserDict private constructor(private val file: File) {
         return added
     }
 
+    /**
+     * まとめて登録 (issue #87)。形は userdict.json (JSON の配列) か、1 行 1 語の 読み・単語・品詞 (タブ区切り / CSV)。
+     * MS-IME の一覧の出力・Google 日本語入力 (Mozc) の書き出し・PC 版の書き出しもこの形。品詞は MS-IME の名前でも内部の名前でもよい。
+     * 保存は 1 回だけ。(登録できた数, 登録できなかった行の説明)
+     */
+    @Synchronized
+    fun importText(text: String): Pair<Int, List<String>> {
+        val body = text.removePrefix("\uFEFF").trim()
+        val rows = ArrayList<Triple<String, String, String>>()   // 読み, 単語, 品詞 (名前のまま)
+        val groups = ArrayList<String>()
+        val bad = ArrayList<String>()
+        if (body.startsWith("[")) {
+            val a = runCatching { JSONArray(body) }.getOrNull() ?: return 0 to listOf("JSON として読めませんでした")
+            for (i in 0 until a.length()) {
+                val o = a.optJSONObject(i) ?: continue
+                rows.add(Triple(o.optString("r"), o.optString("w"), o.optString("p", "noun")))
+                groups.add(o.optString("g", ""))
+            }
+        } else {
+            for (line in body.lines()) {
+                val l = line.trimEnd('\r')
+                if (l.isBlank() || l.startsWith("!") || l.startsWith("#")) continue   // MS-IME の一覧の頭の行・注釈
+                val f = if ('\t' in l) l.split('\t') else splitCsv(l)
+                if (f.size < 2) { bad.add("$l (読みと単語の 2 つがありません)"); continue }
+                rows.add(Triple(f[0], f[1], f.getOrElse(2) { "" }))
+                groups.add("")
+            }
+        }
+        var added = 0
+        for ((i, row) in rows.withIndex()) {
+            val (pos, g0) = posFromLabel(row.third)
+            val group = groups[i].ifEmpty { g0 }
+            val r = toHiragana(row.first.trim())
+            val w = row.second.trim()
+            val err = when {
+                r.isEmpty() || w.isEmpty() -> "読みか単語が空です"
+                r.any { it !in 'ぁ'..'ゖ' && it != 'ー' } -> "読みはひらがなだけです"
+                else -> checkForm(r, w, pos, group)
+            }
+            if (err != null) { bad.add("${row.first} → ${row.second} ($err)"); continue }
+            if (entries.any { it.reading == r && it.word == w }) continue   // もうある語は数えずに飛ばす
+            entries.add(Entry(r, w, pos, if (pos == "verb") group else "", ""))
+            added++
+        }
+        if (added > 0) save()
+        return added to bad
+    }
+
+    /** 書き出し (読み<TAB>単語<TAB>品詞、UTF-8)。PC 版・MS-IME・Google 日本語入力でも読める形 */
+    @Synchronized
+    fun exportText(): String = buildString {
+        for (e in entries) {
+            val label = when (e.pos) {
+                "person" -> "人名"
+                "place" -> "地名その他"
+                "verb" -> if (e.group == "ichidan") "一段動詞" else "五段動詞"
+                "adjective" -> "形容詞"
+                else -> "名詞"
+            }
+            append(e.reading).append('\t').append(e.word).append('\t').append(label).append('\n')
+        }
+    }
+
     @Synchronized
     fun remove(e: Entry) {
         entries.removeAll { it.reading == e.reading && it.word == e.word }
@@ -116,7 +179,45 @@ class UserDict private constructor(private val file: File) {
         @Synchronized
         fun get(context: Context): UserDict = instance ?: UserDict(File(context.filesDir, "userdict.json")).also { instance = it }
 
+        /** 試験用: ファイルを指定して開く (共有の instance は使わない) */
+        internal fun openForTest(file: File) = UserDict(file)
+
         fun toHiragana(s: String) = buildString { for (c in s) append(if (c in 'ァ'..'ヶ') c - 0x60 else c) }
+
+        /** 品詞の名前 (MS-IME の名前・内部の名前) → (内部の品詞, 動詞の種類)。この版に無い品詞 (顔文字・短縮よみなど) は名詞 */
+        fun posFromLabel(label: String): Pair<String, String> {
+            val l = label.trim()
+            if (l in POS_LABELS.keys) return l to (if (l == "verb") "godan" else "")
+            return when {
+                "人名" in l || l == "姓" || l == "名" -> "person" to ""
+                "地名" in l -> "place" to ""
+                "感動詞" in l || "形容動詞" in l -> "noun" to ""   // 「動詞」を含むので動詞より先に (PC 版と同じ)
+                "一段" in l -> "verb" to "ichidan"
+                "動詞" in l -> "verb" to "godan"
+                "形容詞" in l -> "adjective" to ""
+                else -> "noun" to ""
+            }
+        }
+
+        /** CSV の 1 行 (" で囲んだ欄と "" を扱う) */
+        private fun splitCsv(line: String): List<String> {
+            val out = ArrayList<String>()
+            val cur = StringBuilder()
+            var q = false
+            var i = 0
+            while (i < line.length) {
+                val c = line[i]
+                when {
+                    q && c == '"' && i + 1 < line.length && line[i + 1] == '"' -> { cur.append('"'); i++ }
+                    c == '"' -> q = !q
+                    !q && c == ',' -> { out.add(cur.toString()); cur.setLength(0) }
+                    else -> cur.append(c)
+                }
+                i++
+            }
+            out.add(cur.toString())
+            return out
+        }
 
         /** 品詞の表示名 */
         val POS_LABELS = linkedMapOf("noun" to "名詞", "person" to "人名", "place" to "地名", "verb" to "動詞", "adjective" to "形容詞")

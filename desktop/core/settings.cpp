@@ -193,6 +193,8 @@ bool load_settings(const fs::path& p, Settings& s) {
     boolean("punct_commit", s.punct_commit);
     boolean("clip_history", s.clip_history);
     boolean("voice_auto_commit", s.voice_auto_commit);
+    str("voice_hold_mode", s.voice_hold_mode);
+    if (s.voice_hold_mode != "hold" && s.voice_hold_mode != "toggle") s.voice_hold_mode = "hold";
     boolean("mode_tip", s.mode_tip);
     boolean("voice_learn", s.voice_learn);
     boolean("ai_learn", s.ai_learn);
@@ -292,6 +294,7 @@ std::string settings_json(const Settings& s) {
     o += std::string("  \"punct_commit\": ") + b(s.punct_commit) + ",\n";
     o += std::string("  \"clip_history\": ") + b(s.clip_history) + ",\n";
     o += std::string("  \"voice_auto_commit\": ") + b(s.voice_auto_commit) + ",\n";
+    o += "  \"voice_hold_mode\": " + json::quote(s.voice_hold_mode) + ",\n";
     o += std::string("  \"mode_tip\": ") + b(s.mode_tip) + ",\n";
     o += std::string("  \"voice_learn\": ") + b(s.voice_learn) + ",\n";
     o += std::string("  \"ai_learn\": ") + b(s.ai_learn) + ",\n";

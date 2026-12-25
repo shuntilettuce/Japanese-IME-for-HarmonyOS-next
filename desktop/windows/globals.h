@@ -86,9 +86,9 @@ bool in_package();
 // start_listener = 常駐していなければ記録のために起動する (IME が使われ始めたとき。設定で切っていれば呼ばない)
 void open_clip_history();
 bool voice_available();
-void open_voice(bool toggle = false, const RECT* at = nullptr);
+void open_voice(bool toggle = false, const RECT* at = nullptr, HWND inbox = nullptr);
 // 長押しの割り当て (Ctrl 長押しなど) から: start = 押した間だけ録音を始める、end = 離して止める
-void open_voice_hold(bool start, const RECT* at = nullptr);
+void open_voice_hold(bool start, const RECT* at = nullptr, HWND inbox = nullptr);
 void start_clip_listener();
 
 // Windows がダークモード (アプリ) か

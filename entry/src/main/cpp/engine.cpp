@@ -4296,6 +4296,26 @@ KKC_API void kkc_set_style(kkc_engine* e, const int32_t* fam, int nf, const int3
     for (int c = 0; c < 8; c++) for (int k = 0; k < 2; k++) e->cls_n[c][k] = cls ? cls[c * 2 + k] : 0;
 }
 
+bool typo_spans_are_words(const Lex& L, const UserList& user, const ustr& reading, const std::vector<std::pair<int, int>>& spans) {
+    if (spans.empty()) return false;
+    std::vector<ustr> words;
+    for (const auto& sp : spans)
+        if (sp.first < sp.second && sp.second <= int(reading.size())) words.push_back(reading.substr(size_t(sp.first), size_t(sp.second - sp.first)));
+    if (words.empty()) return false;
+    words.push_back(reading);
+    std::sort(words.begin(), words.end());
+    words.erase(std::unique(words.begin(), words.end()), words.end());
+    std::vector<uint16_t> key;
+    for (const ustr& w : words) {
+        if (!w.empty() && user.by_r.find(w) != user.by_r.end()) return true;
+        key.clear();
+        to16(w, key);
+        uint32_t a, b;
+        if (!key.empty() && L.find(key.data(), int(key.size()), a, b)) return true;
+    }
+    return false;
+}
+
 KKC_API int kkc_convert(kkc_engine* e, const uint16_t* ctx, int nctx, const uint16_t* kana, int nk,
                         int maxout, int use_model, uint16_t* out, int cap) {
     if (!e) return -2;
@@ -4451,6 +4471,7 @@ KKC_API int kkc_convert(kkc_engine* e, const uint16_t* ctx, int nctx, const uint
             std::vector<SegInfo> tsegs;
             nbest(e->lex, E, n, e->last_u.data(), M.beta, M.gamma, 1, 1, ty, &tsegs, tyc);
             // 直したエッジの読みの区間 (打った綴りの帯で、直したキーだけ色を変えるため)
+            std::vector<std::pair<int, int>> spans;
             if (!ty.empty()) {
                 size_t ci = 0;
                 int s0 = 0;
@@ -4458,27 +4479,60 @@ KKC_API int kkc_convert(kkc_engine* e, const uint16_t* ctx, int nctx, const uint
                     ustr sf;
                     for (int u16n = 0; ci < ty[0].size() && u16n < sg.l16; ci++) { sf.push_back(ty[0][ci]); u16n += ty[0][ci] > 0xFFFF ? 2 : 1; }
                     for (const Edge& ed : E)
-                        if (ed.kind == K_TYPO && ed.s == s0 && ed.e == sg.e && ed.surf == sf) { e->typo_spans.push_back(s0); e->typo_spans.push_back(sg.e); break; }
+                        if (ed.kind == K_TYPO && ed.s == s0 && ed.e == sg.e && ed.surf == sf) { spans.push_back({s0, sg.e}); break; }
                     s0 = sg.e;
                 }
             }
-            std::vector<float> lit = e->last_u;
-            for (size_t i = 0; i < E.size(); i++)
-                if (E[i].kind == K_TYPO) lit[i] = -1e4f;
-            nbest(e->lex, E, n, lit.data(), M.beta, M.gamma, 10, maxout, res, &e->last_segs, e->last_cost);
-            // 打ったままのパスより直したパスがはっきり良い (1 字あたり typo_promote 以上) なら、明らかな打ち間違い: 直した形を候補の 1 位に
-            // (打ったままの形は 2 位に残る)。そうでなければ提案に (ユーザー 2026-10-14「明らかに間違ってる誤字は 1 位に」)
-            // 1 字あたりの差。長い読みで割ると、前の方の明らかな打ち間違いが、後ろを打ち足すほど薄まって直らなくなった
-            // (ユーザー 2026-10-23「長く打ちすぎると前の方の誤字訂正が戻ってしまう」)。割るのは 12 字まで
-            e->typo_margin = (e->last_cost[0] - tyc[0]) / std::clamp(n, 1, 12);
-            if (!ty.empty() && !res.empty() && ty[0] != res[0]) {
-                if (e->typo_margin >= e->typo_promote) {
-                    res.erase(std::remove(res.begin(), res.end(), ty[0]), res.end());
-                    res.insert(res.begin(), ty[0]);
-                    // 1 位にした直しは種類 8 で知らせる (呼ぶ側が “ ” で囲んで、直した形だと分かるように。提案の帯には出さない)
-                    e->suggest.push_back({KKC_SUGGEST_TYPO_TOP, ty[0]});
-                } else {
-                    e->suggest.push_back({KKC_SUGGEST_TYPO, ty[0]});
+            const bool spans_are_words = typo_spans_are_words(e->lex, e->user, r, spans);
+            if (spans_are_words) {
+                const size_t m0 = E.size();
+                std::vector<int> keep;
+                keep.reserve(m0);
+                for (int i = 0; i < int(m0); i++) if (E[size_t(i)].kind != K_TYPO) keep.push_back(i);
+                std::vector<Edge> e2;
+                std::vector<float> u2;
+                e2.reserve(keep.size());
+                u2.reserve(keep.size());
+                for (int i : keep) { e2.push_back(std::move(E[size_t(i)])); u2.push_back(e->last_u[size_t(i)]); }
+                E.swap(e2);
+                e->last_u.swap(u2);
+                if (e->ro.on) {
+                    const size_t dk = size_t(e->ro.dk);
+                    if (e->ro.q.size() == m0 * dk && e->ro.k.size() == m0 * dk) {
+                        std::vector<float> rq, rk;
+                        rq.reserve(keep.size() * dk);
+                        rk.reserve(keep.size() * dk);
+                        for (int i : keep) {
+                            const ptrdiff_t a = ptrdiff_t(size_t(i) * dk);
+                            rq.insert(rq.end(), e->ro.q.begin() + a, e->ro.q.begin() + a + ptrdiff_t(dk));
+                            rk.insert(rk.end(), e->ro.k.begin() + a, e->ro.k.begin() + a + ptrdiff_t(dk));
+                        }
+                        e->ro.q.swap(rq);
+                        e->ro.k.swap(rk);
+                    }
+                    e->ro.E = E;
+                }
+                nbest(e->lex, E, n, e->last_u.data(), M.beta, M.gamma, 10, maxout, res, &e->last_segs, e->last_cost);
+            } else {
+                for (const auto& sp : spans) { e->typo_spans.push_back(sp.first); e->typo_spans.push_back(sp.second); }
+                std::vector<float> lit = e->last_u;
+                for (size_t i = 0; i < E.size(); i++)
+                    if (E[i].kind == K_TYPO) lit[i] = -1e4f;
+                nbest(e->lex, E, n, lit.data(), M.beta, M.gamma, 10, maxout, res, &e->last_segs, e->last_cost);
+                // 打ったままのパスより直したパスがはっきり良い (1 字あたり typo_promote 以上) なら、明らかな打ち間違い: 直した形を候補の 1 位に
+                // (打ったままの形は 2 位に残る)。そうでなければ提案に (ユーザー 2026-10-14「明らかに間違ってる誤字は 1 位に」)
+                // 1 字あたりの差。長い読みで割ると、前の方の明らかな打ち間違いが、後ろを打ち足すほど薄まって直らなくなった
+                // (ユーザー 2026-10-23「長く打ちすぎると前の方の誤字訂正が戻ってしまう」)。割るのは 12 字まで
+                e->typo_margin = (e->last_cost[0] - tyc[0]) / std::clamp(n, 1, 12);
+                if (!ty.empty() && !res.empty() && ty[0] != res[0]) {
+                    if (e->typo_margin >= e->typo_promote) {
+                        res.erase(std::remove(res.begin(), res.end(), ty[0]), res.end());
+                        res.insert(res.begin(), ty[0]);
+                        // 1 位にした直しは種類 8 で知らせる (呼ぶ側が “ ” で囲んで、直した形だと分かるように。提案の帯には出さない)
+                        e->suggest.push_back({KKC_SUGGEST_TYPO_TOP, ty[0]});
+                    } else {
+                        e->suggest.push_back({KKC_SUGGEST_TYPO, ty[0]});
+                    }
                 }
             }
         } else {

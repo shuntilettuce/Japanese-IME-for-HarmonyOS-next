@@ -24,6 +24,7 @@
 #include "../core/shortcut.h"
 #include "../core/text.h"
 #include "../core/unknown_words.h"
+#include "../windows/voice_inline.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -220,6 +221,74 @@ int main(int argc, char** argv) {
         printf("%s host proto agreement and pipe names\n", neg ? "ok  " : "FAIL");
         if (!neg) failures++;
 #endif
+    }
+
+    // ---- 声の入力のやりとり (voice_inline.h): 結果と知らせを書いて読むと同じになる
+    {
+        shunti::voice_inline::Result res;
+        res.request_id = 42;
+        res.segments.push_back({{u"今日は", u"京は"}});
+        res.segments.push_back({{u"いい", u"良い", u"好い"}});
+        res.segments.push_back({{u"天気", u"転機"}});
+        const std::vector<uint8_t> buf = shunti::voice_inline::encode_result(res);
+        shunti::voice_inline::Result got;
+        bool ok = shunti::voice_inline::decode_result(buf.data(), buf.size(), got) && got.request_id == 42 &&
+                  got.segments.size() == 3 && got.segments[0].cands == res.segments[0].cands &&
+                  got.segments[1].cands == res.segments[1].cands && got.segments[2].cands == res.segments[2].cands;
+        bool bad = true;
+        for (size_t n = 0; n + 1 < buf.size(); n += 3) {
+            shunti::voice_inline::Result t;
+            if (shunti::voice_inline::decode_result(buf.data(), n, t)) { bad = false; break; }
+        }
+        printf("%s voice_inline result roundtrip\n", ok ? "ok  " : "FAIL");
+        if (!ok) failures++;
+        printf("%s voice_inline result truncated rejected\n", bad ? "ok  " : "FAIL");
+        if (!bad) failures++;
+        printf("%s voice_inline result wrong magic rejected\n",
+               !shunti::voice_inline::decode_result(buf.data() + 1, buf.size() - 1, got) ? "ok  " : "FAIL");
+        if (shunti::voice_inline::decode_result(buf.data() + 1, buf.size() - 1, got)) failures++;
+        shunti::voice_inline::Feedback fb;
+        fb.request_id = 42;
+        fb.kind = shunti::voice_inline::FeedbackKind::Commit;
+        fb.chosen = {1, 0, 0};
+        fb.text = u"京は良い天気";
+        const std::vector<uint8_t> fbuf = shunti::voice_inline::encode_feedback(fb);
+        shunti::voice_inline::Feedback fgot;
+        const bool fok = shunti::voice_inline::decode_feedback(fbuf.data(), fbuf.size(), fgot) && fgot.request_id == 42 &&
+                         fgot.kind == shunti::voice_inline::FeedbackKind::Commit && fgot.chosen == fb.chosen && fgot.text == fb.text;
+        printf("%s voice_inline feedback roundtrip\n", fok ? "ok  " : "FAIL");
+        if (!fok) failures++;
+        shunti::voice_inline::Feedback cancel;
+        cancel.request_id = 43;
+        cancel.kind = shunti::voice_inline::FeedbackKind::Cancel;
+        const std::vector<uint8_t> cbuf = shunti::voice_inline::encode_feedback(cancel);
+        shunti::voice_inline::Feedback cgot;
+        const bool cok = shunti::voice_inline::decode_feedback(cbuf.data(), cbuf.size(), cgot) && cgot.request_id == 43 &&
+                         cgot.kind == shunti::voice_inline::FeedbackKind::Cancel && cgot.chosen.empty() && cgot.text.empty();
+        printf("%s voice_inline cancel feedback roundtrip\n", cok ? "ok  " : "FAIL");
+        if (!cok) failures++;
+    }
+
+    // ---- 声の入力の長押しの設定 (voice_hold_mode): 既定は hold、toggle を保存して読み直せる
+    {
+        Settings a;
+        const bool def_hold = a.voice_hold_mode == "hold";
+        a.voice_hold_mode = "toggle";
+        save_settings(work / "voice_hold_settings.json", a);
+        Settings b;
+        const bool loaded = load_settings(work / "voice_hold_settings.json", b);
+        const bool ok = def_hold && loaded && b.voice_hold_mode == "toggle";
+        save_settings(work / "voice_hold_settings.json", Settings());
+        Settings c;
+        c.voice_hold_mode = "bogus";
+        save_settings(work / "voice_hold_bad.json", c);
+        Settings d;
+        load_settings(work / "voice_hold_bad.json", d);
+        const bool bad = d.voice_hold_mode == "hold";
+        printf("%s voice_hold_mode setting roundtrip\n", ok ? "ok  " : "FAIL");
+        if (!ok) failures++;
+        printf("%s voice_hold_mode unknown value falls back to hold\n", bad ? "ok  " : "FAIL");
+        if (!bad) failures++;
     }
 
     // ---- 打ち間違いの直しの強さ・文脈を読む字数 (詳細設定) が保存して読み直せる 2026-11-06
@@ -3267,6 +3336,28 @@ int main(int argc, char** argv) {
             pc.take_commit();
             fs::remove(learn_file, ec);
             fs::remove(dict_file, ec);
+        }
+    }
+
+    {   // 打ち間違いの直し: 打った読みの区間・読み全体が辞書の語なら直さない
+        Converter tc;
+        if (!tc.open(lex.data(), lex.size(), model.data(), model.size(), 1)) { printf("FAIL typo keeps dictionary word open\n"); failures++; }
+        else {
+            tc.set_suggest(true);
+            tc.set_typo(true, -10.f);
+            const Conversion fixed = tc.convert(u"", u"もと", 10);
+            const auto spans = tc.typo_spans();
+            tc.set_typo(false);
+            const Conversion typed = tc.convert(u"", u"もと", 10);
+            bool typo_sugg = false;
+            for (int k : fixed.sugg_kinds) typo_sugg = typo_sugg || k == 1 || k == 8;
+            if (!typo_sugg && spans.empty() && fixed.cands == typed.cands)
+                printf("ok   typo keeps dictionary word: %s\n", u8(fixed.cands.empty() ? u16() : fixed.cands[0]).c_str());
+            else {
+                printf("FAIL typo keeps dictionary word: sugg %d spans %zu cands %zu/%zu\n",
+                       typo_sugg ? 1 : 0, spans.size(), fixed.cands.size(), typed.cands.size());
+                failures++;
+            }
         }
     }
 

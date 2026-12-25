@@ -324,6 +324,7 @@ STDMETHODIMP TextService::ActivateEx(ITfThreadMgr* tm, TfClientId cid, DWORD) {
     langbar_ = new LangBarButton(this);
     ComPtr<ITfLangBarItemMgr> lbm;
     if (SUCCEEDED(tm_->QueryInterface(IID_PPV_ARGS(&lbm)))) lbm->AddItem(langbar_);
+    create_voice_inbox();
 
     // このソフトで前に使ったときの状態 (終了時・切り替え時に覚える)。初めてのソフトは設定 (初めて使うソフト: オン/オフ)
     Settings st;   // Core はまだ作らない (起動を軽く) ので、設定は直接読む
@@ -475,6 +476,14 @@ STDMETHODIMP TextService::Deactivate() {
     layout_stop();
     press_reset();
     pos_stop();
+    if (voice_.active) {
+        ComPtr<ITfContext> vctx(comp_ctx_);
+        if (vctx) voice_cancel(vctx.Get());
+        else voice_drop_state(true);
+    }
+    voice_target_ctx_.Reset();
+    voice_target_root_ = nullptr;
+    destroy_voice_inbox();
     cand_.destroy();
     strip_.destroy();
     if (langbar_) {
@@ -956,6 +965,10 @@ bool TextService::resolve_shortcut(const std::string& func, bool open, bool comp
 TextService::Action TextService::classify(WPARAM vk, LPARAM lp, KeyEvent& ev, ITfContext* ctx) {
     if (no_shortcuts_ && !composer_ && !is_open()) return Action::None;   // 常にオフのソフト: 辞書を読まない
     if (!ensure_composer()) return Action::None;
+    if (voice_.active) {
+        if (shunti::is_modifier_vk(shunti::normalize_shortcut_vk(UINT(vk)))) return Action::None;
+        return Action::VoiceConvert;
+    }
     // 手書き入力の窓 (shunti_hand.exe) などが SendInput で送ってくる字 (VK_PACKET) はアプリへ素通し。入力中なら OnKeyDown で先に確定する
     if (vk == VK_PACKET) return Action::None;
     expire_carry(ctx);
@@ -1049,10 +1062,12 @@ bool TextService::shortcut_trigger_action(const shunti::PressKey& key, shunti::P
 
 void TextService::run_press_triggers(const std::vector<shunti::PressDetector::Trigger>& trigs, ITfContext* ctx) {
     if (trigs.empty()) return;
+    user_settings().refresh();
+    const bool voice_toggle = user_settings().get().voice_hold_mode == "toggle";
     ITfContext* use = ctx ? ctx : press_ctx_.Get();
     for (const auto& t : trigs) {
         if (t.release) {
-            if (t.kind == shunti::PressKind::Long && voice_hold_active_) {
+            if (t.kind == shunti::PressKind::Long && voice_hold_active_ && !voice_toggle) {
                 voice_hold_active_ = false;
                 run_voice_input(use, 2);   // 長押しを離した: 長押しで始めた録音を止める
             }
@@ -1062,8 +1077,8 @@ void TextService::run_press_triggers(const std::vector<shunti::PressDetector::Tr
         Action a = Action::None;
         if (!shortcut_trigger_action(t.key, t.kind, use, ev, a)) continue;
         if (t.kind == shunti::PressKind::Long && a == Action::VoiceInput) {
-            voice_hold_active_ = true;
-            run_voice_input(use, 1);   // 長押しの間だけ録音する
+            if (!voice_toggle) voice_hold_active_ = true;
+            run_voice_input(use, 1);   // 長押し: hold は押している間だけ、toggle は押すたびに開始・停止 (voice_app が切り替える)
             continue;
         }
         execute_action(a, use, ev, 0, 0, std::chrono::steady_clock::now());
@@ -1150,8 +1165,15 @@ void TextService::run_voice_input(ITfContext* ctx, int mode) {
     });
     if (!hwnd) hwnd = GetFocus();
     place_fallback(ok, rc, hwnd);
-    if (mode == 1) open_voice_hold(true, &rc);
-    else open_voice(true, &rc);
+    HWND root = hwnd ? GetAncestor(hwnd, GA_ROOT) : nullptr;
+    voice_target_ctx_.Reset();
+    voice_target_root_ = nullptr;
+    if (voice_inbox_ && ctx) {
+        voice_target_ctx_ = ctx;
+        voice_target_root_ = root;
+    }
+    if (mode == 1) open_voice_hold(true, &rc, voice_inbox_);
+    else open_voice(true, &rc, voice_inbox_);
 }
 
 void TextService::execute_action(Action a, ITfContext* ctx, KeyEvent ev, WPARAM wp, LPARAM lp, std::chrono::steady_clock::time_point perf_t0) {
@@ -1302,6 +1324,9 @@ void TextService::execute_action(Action a, ITfContext* ctx, KeyEvent ev, WPARAM 
             // ショートカットキー「声の入力」: 入力欄のカーソルのすぐ下に小さい窓を出す。開いていれば録音の開始・停止
             run_voice_input(ctx, 0);
             break;
+        case Action::VoiceConvert:
+            voice_handle_key(ctx, wp, lp);
+            break;
         case Action::OpenDict: {
             // ショートカットキー「ユーザー辞書を開く」: 設定を --dict で起動し、辞書の欄を開く
             const std::wstring exe = (module_dir() / L"shunti_settings.exe").wstring();
@@ -1333,6 +1358,15 @@ STDMETHODIMP TextService::OnTestKeyDown(ITfContext* ctx, WPARAM wp, LPARAM lp, B
 STDMETHODIMP TextService::OnKeyDown(ITfContext* ctx, WPARAM wp, LPARAM lp, BOOL* eaten) {
     KeyEvent ev;
     const auto perf_t0 = std::chrono::steady_clock::now();   // 遅さの計測 (デバッグ用のビルドだけ書き出す。12/06)
+    if (voice_.active) {
+        const int cmd = voice_key_command(wp, lp);
+        if (cmd == 0 && !shunti::is_modifier_vk(shunti::normalize_shortcut_vk(UINT(wp)))) {
+            // 文字などのキー: いまの文を確定してから、そのキーを普通に処理する
+            ComPtr<ITfContext> vctx(comp_ctx_);
+            if (vctx) voice_commit(vctx.Get());
+            else voice_drop_state(true);
+        }
+    }
     if (wp == VK_PACKET && composer_ && composer_->composing()) finish_composition(TF_ES_SYNC);   // 送られた字を、入力中の文の後ろに置く
     if (composer_ && composer_->composing() && comp_ctx_ && ctx && comp_ctx_ != ctx) {
         const HWND old_root = context_root(comp_ctx_);
@@ -2169,7 +2203,418 @@ void TextService::update_candidates(TfEditCookie ec, ITfContext* ctx, const View
     }
 }
 
+// ---------------------------------------------------------------- 声の入力 (ショートカットから・IME の中で変換)
+
+bool TextService::create_voice_inbox() {
+    if (voice_inbox_) return true;
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = voice_inbox_proc;
+    wc.hInstance = g_inst;
+    wc.lpszClassName = L"shunti_ime_voice_inbox";
+    RegisterClassW(&wc);
+    voice_inbox_ = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, g_inst, this);
+    return voice_inbox_ != nullptr;
+}
+
+void TextService::destroy_voice_inbox() {
+    if (voice_inbox_) {
+        DestroyWindow(voice_inbox_);
+        voice_inbox_ = nullptr;
+    }
+}
+
+LRESULT CALLBACK TextService::voice_inbox_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<const CREATESTRUCTW*>(l);
+        SetWindowLongPtrW(h, GWLP_USERDATA, LONG_PTR(cs ? cs->lpCreateParams : nullptr));
+        return TRUE;
+    }
+    auto* self = reinterpret_cast<TextService*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    if (m == WM_COPYDATA) {
+        auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(l);
+        if (!self || !cds || cds->dwData != voice_inline::kCopyDataResult || !cds->lpData || cds->cbData == 0) return 0;
+        voice_inline::Result r;
+        if (!voice_inline::decode_result(static_cast<const uint8_t*>(cds->lpData), cds->cbData, r)) return 0;
+        self->on_voice_result(r);
+        return 1;
+    }
+    (void)w;
+    return DefWindowProcW(h, m, w, l);
+}
+
+void TextService::voice_fallback_send(const u16& text) {
+    if (text.empty()) return;
+    std::vector<INPUT> v;
+    for (char16_t c : text) {
+        INPUT d{};
+        d.type = INPUT_KEYBOARD;
+        d.ki.wScan = c;
+        d.ki.dwFlags = KEYEVENTF_UNICODE;
+        v.push_back(d);
+        d.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+        v.push_back(d);
+    }
+    if (!v.empty()) SendInput(UINT(v.size()), v.data(), sizeof(INPUT));
+}
+
+void TextService::voice_send_feedback(uint32_t request_id, voice_inline::FeedbackKind kind, const std::vector<uint32_t>& chosen,
+                                      const u16& text) {
+    HWND fw = FindWindowW(L"shunti_voice", nullptr);
+    if (!fw) return;
+    voice_inline::Feedback fb;
+    fb.request_id = request_id;
+    fb.kind = kind;
+    fb.chosen = chosen;
+    fb.text = text;
+    std::vector<uint8_t> buf = voice_inline::encode_feedback(fb);
+    COPYDATASTRUCT cds{};
+    cds.dwData = voice_inline::kCopyDataFeedback;
+    cds.cbData = DWORD(buf.size());
+    cds.lpData = buf.data();
+    DWORD_PTR res = 0;
+    SendMessageTimeoutW(fw, WM_COPYDATA, WPARAM(voice_inbox_ ? voice_inbox_ : 0), LPARAM(&cds), SMTO_ABORTIFHUNG | SMTO_BLOCK, 1000, &res);
+}
+
+void TextService::voice_drop_state(bool send_cancel) {
+    const bool was = voice_.active;
+    const uint32_t req = voice_.request_id;
+    voice_.active = false;
+    voice_.request_id = 0;
+    voice_.segs.clear();
+    voice_.focused = 0;
+    cand_.hide();
+    strip_.hide();
+    if (send_cancel && was) voice_send_feedback(req, voice_inline::FeedbackKind::Cancel, {}, u16());
+}
+
+bool TextService::voice_apply(TfEditCookie ec, ITfContext* ctx) {
+    if (!ctx || voice_.segs.empty()) return false;
+    u16 full;
+    for (const auto& sg : voice_.segs) full += sg.text;
+    if (full.empty()) return false;
+    if (!comp_) {
+        ComPtr<ITfInsertAtSelection> ins;
+        ComPtr<ITfRange> r;
+        ComPtr<ITfContextComposition> cc;
+        if (FAILED(ctx->QueryInterface(IID_PPV_ARGS(&ins))) ||
+            FAILED(ins->InsertTextAtSelection(ec, TF_IAS_QUERYONLY, nullptr, 0, &r)) || !r ||
+            FAILED(ctx->QueryInterface(IID_PPV_ARGS(&cc))) ||
+            FAILED(cc->StartComposition(ec, r.Get(), static_cast<ITfCompositionSink*>(this), &comp_)) || !comp_) {
+            comp_ = nullptr;
+            return false;
+        }
+        if (comp_ctx_) comp_ctx_->Release();
+        comp_ctx_ = ctx;
+        comp_ctx_->AddRef();
+    }
+    ComPtr<ITfRange> r;
+    if (FAILED(comp_->GetRange(&r))) return false;
+    r->SetText(ec, 0, W(full), LONG(full.size()));
+    ComPtr<ITfProperty> prop;
+    if (SUCCEEDED(ctx->GetProperty(GUID_PROP_ATTRIBUTE, &prop))) {
+        prop->Clear(ec, r.Get());
+        LONG start = 0;
+        for (int i = 0; i < int(voice_.segs.size()); i++) {
+            const auto& sg = voice_.segs[size_t(i)];
+            const LONG len = LONG(sg.text.size());
+            if (len > 0) {
+                const TfGuidAtom atom = i == voice_.focused ? atom_focused_ : atom_converted_;
+                if (atom != TF_INVALID_GUIDATOM) {
+                    ComPtr<ITfRange> a;
+                    if (SUCCEEDED(r->Clone(&a))) {
+                        LONG moved = 0;
+                        a->Collapse(ec, TF_ANCHOR_START);
+                        a->ShiftEnd(ec, start + len, &moved, nullptr);
+                        a->ShiftStart(ec, start, &moved, nullptr);
+                        VARIANT var;
+                        VariantInit(&var);
+                        var.vt = VT_I4;
+                        var.lVal = LONG(atom);
+                        prop->SetValue(ec, a.Get(), &var);
+                    }
+                }
+            }
+            start += len;
+        }
+    }
+    LONG caret = 0;
+    for (int i = 0; i <= voice_.focused && i < int(voice_.segs.size()); i++) caret += LONG(voice_.segs[size_t(i)].text.size());
+    ComPtr<ITfRange> c;
+    if (SUCCEEDED(r->Clone(&c))) {
+        LONG moved = 0;
+        c->Collapse(ec, TF_ANCHOR_START);
+        c->ShiftStart(ec, caret, &moved, nullptr);
+        c->Collapse(ec, TF_ANCHOR_START);
+        TF_SELECTION sel = {};
+        sel.range = c.Get();
+        sel.style.ase = TF_AE_NONE;
+        sel.style.fInterimChar = FALSE;
+        ctx->SetSelection(ec, 1, &sel);
+    }
+    return true;
+}
+
+void TextService::voice_update_candidates(TfEditCookie ec, ITfContext* ctx) {
+    if (!voice_.active || voice_.segs.empty() || !ctx) { cand_.hide(); return; }
+    const int f = std::clamp(voice_.focused, 0, int(voice_.segs.size()) - 1);
+    const auto& sg = voice_.segs[size_t(f)];
+    if (sg.cands.empty()) { cand_.hide(); return; }
+    LONG off = 0;
+    for (int i = 0; i < f; i++) off += LONG(voice_.segs[size_t(i)].text.size());
+    ComPtr<ITfContextView> view;
+    ComPtr<ITfRange> r, a;
+    RECT range_rc = {}, sel_rc = {};
+    BOOL clipped = FALSE;
+    HWND hwnd = nullptr;
+    HRESULT hr_range = E_FAIL, hr_sel = E_FAIL;
+    if (SUCCEEDED(ctx->GetActiveView(&view)) && view) {
+        view->GetWnd(&hwnd);
+        hr_sel = selection_rect(ec, ctx, view.Get(), sel_rc);
+        if (comp_ && SUCCEEDED(comp_->GetRange(&r)) && SUCCEEDED(r->Clone(&a))) {
+            LONG moved = 0;
+            a->Collapse(ec, TF_ANCHOR_START);
+            a->ShiftEnd(ec, off + 1, &moved, nullptr);
+            a->ShiftStart(ec, off, &moved, nullptr);
+            hr_range = view->GetTextExt(ec, a.Get(), &range_rc, &clipped);
+        }
+    }
+    if (!hwnd) hwnd = GetFocus();
+    const bool cache_ok = pos_cache_usable(hwnd, caret_rc_, caret_root_);
+    const LONG lh = pos_line_height(sel_rc, range_rc, cache_ok ? &caret_rc_ : nullptr);
+    const LONG near_x = measure_text_width(sg.text.c_str(), sg.text.size(), lh);
+    const PosRects p = resolve_position(hr_range, range_rc, hr_sel, sel_rc, hwnd, 0, near_x, &caret_rc_, caret_root_, 0);
+    RECT rc = p.used;
+    place_fallback(p.ok, rc, hwnd);
+    log_position(app_name(), "voice", p, rc, hwnd);
+    cand_.label.clear();
+    cand_.set_tree({}, -1, -1);
+    cand_.avoid = {};
+    cand_.show(sg.cands, sg.sel, rc, hwnd);
+}
+
+int TextService::voice_key_command(WPARAM vk, LPARAM) {
+    if (GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MENU) < 0) return 0;
+    switch (vk) {
+        case VK_SPACE: case VK_DOWN: return 1;
+        case VK_UP: return 2;
+        case VK_LEFT: return 3;
+        case VK_RIGHT: return 4;
+        case VK_RETURN: return 5;
+        case VK_ESCAPE: case VK_BACK: return 6;
+        default: break;
+    }
+    if (vk >= '0' && vk <= '9') {
+        if (GetKeyState(VK_SHIFT) >= 0) return 7;
+    }
+    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) return 7;
+    return 0;
+}
+
+void TextService::voice_handle_key(ITfContext* ctx, WPARAM vk, LPARAM lp) {
+    if (!voice_.active) return;
+    const int cmd = voice_key_command(vk, lp);
+    if (cmd == 0) return;
+    if (cmd == 5) {
+        ComPtr<ITfContext> keep(comp_ctx_ ? comp_ctx_ : ctx);
+        if (keep) voice_commit(keep.Get());
+        else voice_drop_state(true);
+        return;
+    }
+    if (cmd == 6) {
+        ComPtr<ITfContext> keep(comp_ctx_ ? comp_ctx_ : ctx);
+        if (keep) voice_cancel(keep.Get());
+        else voice_drop_state(true);
+        return;
+    }
+    if (voice_.segs.empty()) return;
+    const int nseg = int(voice_.segs.size());
+    if (cmd == 3) {
+        voice_.focused = (voice_.focused + nseg - 1) % nseg;
+    } else if (cmd == 4) {
+        voice_.focused = (voice_.focused + 1) % nseg;
+    } else {
+        auto& sg = voice_.segs[size_t(std::clamp(voice_.focused, 0, nseg - 1))];
+        const int nc = int(sg.cands.size());
+        if (nc > 0) {
+            if (cmd == 1) {
+                sg.sel = (sg.sel + 1) % nc;
+                sg.text = sg.cands[size_t(sg.sel)];
+            } else if (cmd == 2) {
+                sg.sel = (sg.sel + nc - 1) % nc;
+                sg.text = sg.cands[size_t(sg.sel)];
+            } else if (cmd == 7) {
+                int idx = -1;
+                if (vk >= '1' && vk <= '9') idx = int(vk - '1');
+                else if (vk == '0') idx = 9;
+                else if (vk >= VK_NUMPAD1 && vk <= VK_NUMPAD9) idx = int(vk - VK_NUMPAD1);
+                else if (vk == VK_NUMPAD0) idx = 9;
+                if (idx >= 0 && idx < nc) {
+                    sg.sel = idx;
+                    sg.text = sg.cands[size_t(idx)];
+                }
+            }
+        }
+    }
+    ComPtr<ITfContext> keep(comp_ctx_ ? comp_ctx_ : ctx);
+    if (!keep) return;
+    edit(keep.Get(), TF_ES_SYNC | TF_ES_READWRITE, [this, keep](TfEditCookie ec) {
+        if (!voice_.active) return;
+        if (voice_apply(ec, keep.Get())) voice_update_candidates(ec, keep.Get());
+    });
+}
+
+void TextService::voice_select_candidate(int index) {
+    if (!voice_.active || voice_.segs.empty()) return;
+    const int f = std::clamp(voice_.focused, 0, int(voice_.segs.size()) - 1);
+    auto& sg = voice_.segs[size_t(f)];
+    if (index < 0 || index >= int(sg.cands.size())) return;
+    sg.sel = index;
+    sg.text = sg.cands[size_t(index)];
+    ComPtr<ITfContext> keep(comp_ctx_);
+    if (!keep) return;
+    edit(keep.Get(), TF_ES_SYNC | TF_ES_READWRITE, [this, keep](TfEditCookie ec) {
+        if (!voice_.active) return;
+        if (voice_apply(ec, keep.Get())) voice_update_candidates(ec, keep.Get());
+    });
+}
+
+void TextService::voice_finish_edit(ITfContext* ctx, bool commit) {
+    if (!voice_.active) return;
+    const uint32_t req = voice_.request_id;
+    std::vector<uint32_t> chosen;
+    u16 text;
+    for (const auto& sg : voice_.segs) {
+        chosen.push_back(uint32_t(sg.sel));
+        if (commit) text += sg.text;
+    }
+    ComPtr<ITfContext> keep(ctx ? ctx : comp_ctx_);
+    if (keep) {
+        if (commit) {
+            edit(keep.Get(), TF_ES_SYNC | TF_ES_READWRITE, [this, keep, text](TfEditCookie ec) {
+                if (comp_) {
+                    ComPtr<ITfRange> r;
+                    if (SUCCEEDED(comp_->GetRange(&r))) {
+                        r->SetText(ec, 0, W(text), LONG(text.size()));
+                        ComPtr<ITfProperty> prop;
+                        if (SUCCEEDED(keep->GetProperty(GUID_PROP_ATTRIBUTE, &prop))) prop->Clear(ec, r.Get());
+                        ComPtr<ITfRange> end;
+                        if (SUCCEEDED(r->Clone(&end))) {
+                            end->Collapse(ec, TF_ANCHOR_END);
+                            TF_SELECTION sel = {};
+                            sel.range = end.Get();
+                            sel.style.ase = TF_AE_NONE;
+                            sel.style.fInterimChar = FALSE;
+                            keep->SetSelection(ec, 1, &sel);
+                        }
+                    }
+                    end_composition(ec, keep.Get());
+                } else {
+                    ComPtr<ITfInsertAtSelection> ins;
+                    ComPtr<ITfRange> r;
+                    if (SUCCEEDED(keep->QueryInterface(IID_PPV_ARGS(&ins))) &&
+                        SUCCEEDED(ins->InsertTextAtSelection(ec, 0, W(text), LONG(text.size()), &r)) && r) {
+                        r->Collapse(ec, TF_ANCHOR_END);
+                        TF_SELECTION sel = {};
+                        sel.range = r.Get();
+                        sel.style.ase = TF_AE_NONE;
+                        sel.style.fInterimChar = FALSE;
+                        keep->SetSelection(ec, 1, &sel);
+                    }
+                }
+            });
+        } else {
+            edit(keep.Get(), TF_ES_SYNC | TF_ES_READWRITE, [this, keep](TfEditCookie ec) {
+                if (comp_) {
+                    ComPtr<ITfRange> r;
+                    if (SUCCEEDED(comp_->GetRange(&r))) r->SetText(ec, 0, L"", 0);
+                    end_composition(ec, keep.Get());
+                }
+            });
+        }
+    }
+    voice_.active = false;
+    voice_.request_id = 0;
+    voice_.segs.clear();
+    voice_.focused = 0;
+    cand_.hide();
+    strip_.hide();
+    if (commit) voice_send_feedback(req, voice_inline::FeedbackKind::Commit, chosen, text);
+    else voice_send_feedback(req, voice_inline::FeedbackKind::Cancel, {}, u16());
+}
+
+void TextService::voice_commit(ITfContext* ctx) { voice_finish_edit(ctx, true); }
+void TextService::voice_cancel(ITfContext* ctx) { voice_finish_edit(ctx, false); }
+
+void TextService::on_voice_result(const voice_inline::Result& r) {
+    u16 top;
+    for (const auto& sg : r.segments)
+        if (!sg.cands.empty()) top += sg.cands[0];
+    ComPtr<ITfContext> target = voice_target_ctx_;
+    voice_target_ctx_.Reset();
+    voice_target_root_ = nullptr;
+    bool focused = r.segments.empty();  // 空の結果は何もしない
+    if (!r.segments.empty()) {
+        focused = target && (!focus_ctx_ || target.Get() == focus_ctx_.Get());
+        if (focused) {
+            HWND root = context_root(target.Get());
+            HWND fg = GetForegroundWindow();
+            if (root && fg && GetAncestor(fg, GA_ROOT) != root) focused = false;
+        }
+    }
+    if (!focused) {
+        if (top.empty()) return;
+        std::vector<uint32_t> chosen(r.segments.size(), 0);
+        voice_fallback_send(top);
+        voice_send_feedback(r.request_id, voice_inline::FeedbackKind::Commit, chosen, top);
+        return;
+    }
+    if (r.segments.empty()) return;
+    if (voice_.active) {
+        ComPtr<ITfContext> oldv(comp_ctx_);
+        if (oldv) voice_cancel(oldv.Get());
+        else voice_drop_state(true);
+    }
+    if (composer_ && composer_->composing()) finish_composition(TF_ES_SYNC);
+    voice_ = VoiceConv();
+    voice_.active = true;
+    voice_.request_id = r.request_id;
+    for (const auto& sg : r.segments) {
+        if (sg.cands.empty()) continue;
+        VoiceConv::Seg s;
+        s.cands = sg.cands;
+        s.sel = 0;
+        s.text = s.cands[0];
+        voice_.segs.push_back(std::move(s));
+    }
+    voice_.focused = 0;
+    if (voice_.segs.empty()) {
+        voice_drop_state(false);
+        return;
+    }
+    bool applied = false;
+    ComPtr<ITfContext> keep = target;
+    edit(keep.Get(), TF_ES_SYNC | TF_ES_READWRITE, [this, keep, &applied](TfEditCookie ec) {
+        if (!voice_.active) return;
+        applied = voice_apply(ec, keep.Get());
+        if (applied) voice_update_candidates(ec, keep.Get());
+    });
+    if (!applied) {
+        std::vector<uint32_t> chosen(voice_.segs.size(), 0);
+        voice_drop_state(false);
+        voice_fallback_send(top);
+        voice_send_feedback(r.request_id, voice_inline::FeedbackKind::Commit, chosen, top);
+    }
+}
+
 void TextService::finish_composition(DWORD when) {
+    if (voice_.active) {
+        ComPtr<ITfContext> vctx(comp_ctx_);
+        if (vctx) voice_cancel(vctx.Get());
+        else voice_drop_state(true);
+        cand_.hide();
+        strip_.hide();
+        return;
+    }
     carry_pending_ = false;
     if (!composer_ || !composer_->composing() || !comp_ctx_) {
         if (composer_ && composer_->composing()) composer_->cancel();
@@ -2205,6 +2650,7 @@ void TextService::on_suggestion_clicked(int index) {
 }
 
 void TextService::on_candidate_clicked(int index) {
+    if (voice_.active) { voice_select_candidate(index); return; }
     if (!composer_ || !comp_ctx_) return;
     ComPtr<ITfContext> keep(comp_ctx_);
     edit(keep.Get(), TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, [this, keep, index](TfEditCookie ec) {
@@ -2251,6 +2697,10 @@ void TextService::notice_action(int kind) {
 
 STDMETHODIMP TextService::OnCompositionTerminated(TfEditCookie, ITfComposition* comp) {
     if (!comp_ || comp != comp_) return S_OK;
+    if (voice_.active) {
+        voice_drop_state(true);
+        return S_OK;
+    }
     ComPtr<ITfContext> oldctx;
     if (comp_ctx_) oldctx.Attach(comp_ctx_);
     const HWND old_root = oldctx ? context_root(oldctx.Get()) : nullptr;
@@ -2330,6 +2780,7 @@ STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr* focus, ITfDocumentMgr*) {
     if (INPUT_LOG_ENABLED && composer_) composer_->log_simple("field", "");
     ComPtr<ITfContext> newctx;
     if (focus) focus->GetTop(&newctx);
+    focus_ctx_ = newctx;
     const HWND old_root = carry_pending_ ? carry_root_ : (comp_ctx_ ? context_root(comp_ctx_) : last_key_root_);
     if (newctx && context_carry_ok(newctx.Get(), old_root)) {
         sync_app_open();

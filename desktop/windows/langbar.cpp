@@ -44,16 +44,18 @@ bool voice_available() {
 }
 // toggle = ショートカットキーから: 窓が開いていれば録音の開始・停止、無ければ開く
 // at = 入力欄のカーソルの四角 (あれば、その近くに小さい窓で出す)
-void open_voice(bool toggle, const RECT* at) {
+void open_voice(bool toggle, const RECT* at, HWND inbox) {
     std::wstring exe = (module_dir() / L"shunti_voice.exe").wstring();
     std::wstring args = toggle ? L"--toggle" : L"";
     if (at) args += L" --at " + std::to_wstring(at->left) + L"," + std::to_wstring(at->top) + L"," + std::to_wstring(at->right) + L"," + std::to_wstring(at->bottom);
+    if (inbox) args += L" --inline " + std::to_wstring(reinterpret_cast<uintptr_t>(inbox));
     ShellExecuteW(nullptr, L"open", exe.c_str(), args.empty() ? nullptr : args.c_str(), nullptr, SW_SHOWNOACTIVATE);
 }
-void open_voice_hold(bool start, const RECT* at) {
+void open_voice_hold(bool start, const RECT* at, HWND inbox) {
     std::wstring exe = (module_dir() / L"shunti_voice.exe").wstring();
     std::wstring args = start ? L"--hold-start" : L"--hold-end";
     if (start && at) args += L" --at " + std::to_wstring(at->left) + L"," + std::to_wstring(at->top) + L"," + std::to_wstring(at->right) + L"," + std::to_wstring(at->bottom);
+    if (start && inbox) args += L" --inline " + std::to_wstring(reinterpret_cast<uintptr_t>(inbox));
     ShellExecuteW(nullptr, L"open", exe.c_str(), args.c_str(), nullptr, SW_SHOWNOACTIVATE);
 }
 namespace {
