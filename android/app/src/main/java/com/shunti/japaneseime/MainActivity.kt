@@ -142,7 +142,7 @@ class MainActivity : Activity() {
                 requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_MIC)
         }, lp(top = 8))
         col.addView(text("何も入力していない時、候補バーの左端にマイクが出ます。押して話し、もう一度押すと変換します。声はこの端末の中だけで変換し、外には送りません。初めて使う時は準備に 30 秒ほどかかります", 12f, secondary = true))
-        col.addView(switch("声の入力の学習 (β)", settings.voiceLearn) { settings.voiceLearn = it }, lp(top = 8))
+        col.addView(switch("声の入力の学習", settings.voiceLearn) { settings.voiceLearn = it }, lp(top = 8))
         col.addView(text("文節の候補を選び直すと、その語と聞き間違いの癖を少しずつ覚えます", 12f, secondary = true))
         col.addView(button("声の学習をリセット") {
             AlertDialog.Builder(this)

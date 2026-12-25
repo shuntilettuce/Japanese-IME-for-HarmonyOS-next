@@ -885,7 +885,7 @@ export struct SettingsBar {
 
       Row() {
         Column({ space: 2 }) {
-          Text('声の入力の学習 (β)')
+          Text('声の入力の学習')
             .fontFamily(JP_FONT_FAMILY)
             .fontSize(14)
             .fontColor(kbTheme(this.isDark).textPrimary)
