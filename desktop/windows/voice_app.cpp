@@ -140,8 +140,25 @@ constexpr COLORREF KEY = RGB(255, 0, 254);   // ミニ + ツリー状: 窓の背
 bool clear_bg() { return g_mini && g_fancy; }
 // 12/09 ダークモード: 設定の theme (auto なら Windows のアプリの色) に合わせる。描く色は明るい側で書き、TC で暗い側に写す
 bool g_dark = false;
+// 12/26 テーマ (表示設定が「カスタム」) のとき: 明るい側で書いた色を、テーマの背景・文字・アクセント・選んだ候補の地に写す
+struct Palette { bool on = false; COLORREF bg = 0, text = 0, accent = 0, sel = 0; };
+Palette g_pal;
+COLORREF mixc(COLORREF a, COLORREF b, double t) {
+    auto m = [&](int x, int y) { return BYTE(std::clamp(x + (y - x) * t, 0.0, 255.0) + 0.5); };
+    return RGB(m(GetRValue(a), GetRValue(b)), m(GetGValue(a), GetGValue(b)), m(GetBValue(a), GetBValue(b)));
+}
 COLORREF TC(COLORREF c) {
-    if (!g_dark || c == KEY) return c;
+    if (c == KEY) return c;
+    if (g_pal.on) {
+        const double r = GetRValue(c) / 255.0, g = GetGValue(c) / 255.0, b = GetBValue(c) / 255.0;
+        const double mx = std::max({r, g, b}), mn = std::min({r, g, b}), L = (mx + mn) / 2, d = mx - mn;
+        const double S = d == 0 ? 0 : d / (1 - std::abs(2 * L - 1));
+        const bool blue = b > r && b > g;
+        if (S > 0.5 && L > 0.3 && L < 0.75) return blue ? g_pal.accent : c;   // 強調色: 青はアクセント、赤 (録音の点) などはそのまま
+        if (S > 0.3 && L > 0.8 && blue) return g_pal.sel;                     // 薄い青 (選んだ所の地)
+        return mixc(g_pal.bg, g_pal.text, std::clamp((1 - L) / 0.92, 0.0, 1.0));   // 白 → 背景、黒 → 文字、灰はその間
+    }
+    if (!g_dark) return c;
     const double r = GetRValue(c) / 255.0, g = GetGValue(c) / 255.0, b = GetBValue(c) / 255.0;
     const double mx = std::max({r, g, b}), mn = std::min({r, g, b}), L = (mx + mn) / 2, d = mx - mn;
     const double S = d == 0 ? 0 : d / (1 - std::abs(2 * L - 1));
@@ -784,6 +801,25 @@ TipStyle tip_style() {
     }
     return st;
 }
+// 小さい窓の色 (テーマが「カスタム」のときだけ。それ以外は今まで通り明暗だけ)
+Palette load_palette() {
+    Palette p;
+    wchar_t ad[MAX_PATH];
+    std::string raw;
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, ad))) slurp(std::filesystem::path(ad) / L"shunti IME" / L"settings.json", raw);
+    shunti::json::Value v;
+    if (raw.empty() || !shunti::json::Parser(raw).parse(v) || v.type != shunti::json::Value::Object || v.get_str("theme", "") != "custom") return p;
+    const shunti::json::Value* tc = v.get("theme_custom");
+    const shunti::json::Value* set = tc && tc->type == shunti::json::Value::Object ? tc->get(system_dark() ? "dark" : "light") : nullptr;
+    if (!set || set->type != shunti::json::Value::Object) return p;
+    const bool dk = system_dark();
+    p.bg = tip_hex(set->get_str("bg", ""), dk ? RGB(0x2A, 0x2A, 0x2A) : RGB(0xFB, 0xFB, 0xFC));
+    p.text = tip_hex(set->get_str("text", ""), dk ? RGB(0xF2, 0xF2, 0xF7) : RGB(0x1C, 0x1C, 0x1E));
+    p.accent = tip_hex(set->get_str("accent", ""), dk ? RGB(0x5B, 0x9B, 0xFF) : RGB(0x1E, 0x54, 0xC7));
+    p.sel = tip_hex(set->get_str("sel_bg", ""), dk ? RGB(0x27, 0x40, 0x70) : RGB(0xDC, 0xE7, 0xFD));
+    p.on = true;
+    return p;
+}
 HFONT tip_font(const TipStyle& st, int dpi) {
     const int px = std::max(1, MulDiv(MulDiv(20, st.font_scale, 100), dpi, 96));
     return CreateFontW(-px, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, st.face.c_str());
@@ -906,6 +942,7 @@ void toggle() {
         g_auto = read_setting("voice_auto_commit", true);
         g_fancy = read_setting("cand_tree");
         g_dark = read_dark();
+        g_pal = load_palette();
         g_learn_on = read_setting("voice_learn");
         if (g_use_heard) load_learn();   // 設定を変えた・リセットした分もここで効く
         apply_style();
@@ -1995,6 +2032,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     g_status = T(237);
     dark_caption();
     g_dark = read_dark();
+        g_pal = load_palette();
     if (g_mini && !g_inline) { g_fancy = read_setting("cand_tree"); apply_style(); g_need_h = px(34); place_mini(); }
     if (!g_inline && !wcsstr(GetCommandLineW(), L"--preload")) ShowWindow(g_wnd, SW_SHOWNOACTIVATE);   // --preload: 見えないまま待つ
     load_async();
