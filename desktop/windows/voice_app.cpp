@@ -33,9 +33,11 @@
 #include <vector>
 
 #include "strings.h"
+#include "../core/json.h"
 #include "voice_core.h"
 #include "voice_heard_core.h"
 #include "voice_ph_core.h"
+#include "voice_inline.h"
 
 using namespace shunti;
 
@@ -44,6 +46,9 @@ namespace {
 constexpr UINT WM_LOADED = WM_APP + 1;   // 読み込みの結果 (wParam = 1 なら成功)
 constexpr UINT WM_FIT = WM_APP + 5;   // ミニの窓の高さを中身に合わせる
 constexpr UINT WM_TOGGLE = WM_APP + 4;   // 12/09 ショートカットキー「声の入力」: 開いている窓の録音の開始・停止
+constexpr UINT WM_HOLD_START = WM_APP + 7;   // 長押しの割り当てで押した: 押している間だけ録音する
+constexpr UINT WM_HOLD_END = WM_APP + 8;     // 長押しの割り当てを離した: 長押しで始めた録音だけ止める
+constexpr UINT WM_INLINE = WM_APP + 9;       // ショートカットから: 結果の送り先 (IME の受け取り窓) を覚える
 constexpr UINT WM_PREPARING = WM_APP + 3;   // 12/09 音素の辞書を作り始めた (初回だけ)
 constexpr UINT WM_RESULT = WM_APP + 2;   // 認識の結果 (lParam = new voice::Result*)
 constexpr UINT_PTR TIMER_LIMIT = 1;      // 録音の上限 (話し続けても 30 秒で止める)
@@ -94,12 +99,28 @@ int g_alt = 0;                  // 選んでいる文 (0 = 文節ツリーの文
 bool g_discard = false;         // 録音中の Esc: 変換の結果を捨てる
 bool g_keys = false;            // キーボードの操作 (RegisterHotKey) を取っているか
 bool g_autostart = false;       // ショートカットキーで開いた: 読み込みが済んだらすぐ録音する
+bool g_autostart_hold = false;  // 長押しで開いた: 読み込みが済んだら録音を始め、離すまで続ける
+bool g_hold = false;            // いまの録音は長押しで始めたもの (離したら止める)
 // 12/09 ミニの窓: ショートカットキーで開いたときは、枠だけの小さい窓を入力欄のすぐ下に出す。送るか取り消すと隠れて常駐する
 bool g_mini = false;
 RECT g_anchor{};                // 入力欄のカーソルの四角 (画面の座標)
+// ショートカットから始めたとき (IME の入力欄の中で変換する): 窓は出さず、カーソルの近くに小さな案内だけを出す
+HWND g_inbox = nullptr;         // IME の受け取り窓 (WM_COPYDATA の送り先)
+bool g_inline = false;
+bool g_inline_waiting = false;  // 結果を IME に渡し、確定か取り消しの知らせ待ち
+HWND g_tip = nullptr;
+std::wstring g_tip_text;
+uint32_t g_next_req = 1;
+struct InlinePending {
+    uint32_t req = 0;
+    std::vector<std::vector<std::wstring>> cands;   // 送った文節ごとの候補の並び
+};
+InlinePending g_inline_pending;
+void show_tip(const std::wstring& text);
+void hide_tip();
 int g_need_h = 0;               // 描いた中身の高さ (ミニの窓の高さを合わせる)
 float g_level = 0;              // 録音中の声の大きさ (0〜1)
-// 12/09 音声入力終了の自動検知 (設定 voice_auto_commit、既定はオフ): 話した後 1 秒ほど黙ると録音を止めて変換する
+// 12/09 音声入力終了の自動検知 (設定 voice_auto_commit、12/26 から既定はオン): 話した後 1 秒ほど黙ると録音を止めて変換する
 bool g_auto = false;            // この録音で使うか (録音を始めるときに設定を読む)
 bool g_auto_send = false;       // 黙って止めた: 結果が来たら送る
 bool g_spoke = false;           // この録音で声が出たか
@@ -119,8 +140,25 @@ constexpr COLORREF KEY = RGB(255, 0, 254);   // ミニ + ツリー状: 窓の背
 bool clear_bg() { return g_mini && g_fancy; }
 // 12/09 ダークモード: 設定の theme (auto なら Windows のアプリの色) に合わせる。描く色は明るい側で書き、TC で暗い側に写す
 bool g_dark = false;
+// 12/26 テーマ (表示設定が「カスタム」) のとき: 明るい側で書いた色を、テーマの背景・文字・アクセント・選んだ候補の地に写す
+struct Palette { bool on = false; COLORREF bg = 0, text = 0, accent = 0, sel = 0; };
+Palette g_pal;
+COLORREF mixc(COLORREF a, COLORREF b, double t) {
+    auto m = [&](int x, int y) { return BYTE(std::clamp(x + (y - x) * t, 0.0, 255.0) + 0.5); };
+    return RGB(m(GetRValue(a), GetRValue(b)), m(GetGValue(a), GetGValue(b)), m(GetBValue(a), GetBValue(b)));
+}
 COLORREF TC(COLORREF c) {
-    if (!g_dark || c == KEY) return c;
+    if (c == KEY) return c;
+    if (g_pal.on) {
+        const double r = GetRValue(c) / 255.0, g = GetGValue(c) / 255.0, b = GetBValue(c) / 255.0;
+        const double mx = std::max({r, g, b}), mn = std::min({r, g, b}), L = (mx + mn) / 2, d = mx - mn;
+        const double S = d == 0 ? 0 : d / (1 - std::abs(2 * L - 1));
+        const bool blue = b > r && b > g;
+        if (S > 0.5 && L > 0.3 && L < 0.75) return blue ? g_pal.accent : c;   // 強調色: 青はアクセント、赤 (録音の点) などはそのまま
+        if (S > 0.3 && L > 0.8 && blue) return g_pal.sel;                     // 薄い青 (選んだ所の地)
+        return mixc(g_pal.bg, g_pal.text, std::clamp((1 - L) / 0.92, 0.0, 1.0));   // 白 → 背景、黒 → 文字、灰はその間
+    }
+    if (!g_dark) return c;
     const double r = GetRValue(c) / 255.0, g = GetGValue(c) / 255.0, b = GetBValue(c) / 255.0;
     const double mx = std::max({r, g, b}), mn = std::min({r, g, b}), L = (mx + mn) / 2, d = mx - mn;
     const double S = d == 0 ? 0 : d / (1 - std::abs(2 * L - 1));
@@ -289,6 +327,11 @@ void set_status(State s, const std::wstring& msg) {
     g_state = s;
     g_status = msg;
     update_keys();
+    if (g_inline) {
+        if (s == State::Recording) show_tip(T(359));
+        else if (s == State::Busy) show_tip(T(360));
+        else hide_tip();
+    }
     InvalidateRect(g_wnd, nullptr, FALSE);
 }
 
@@ -471,6 +514,7 @@ void on_data(WAVEHDR* h) {
         g_level = float(std::clamp((db + 60) / 60, 0.0, 1.0));
         g_spectrum.update(g_pcm);
         InvalidateRect(g_wnd, nullptr, FALSE);
+        if (g_inline && g_tip) InvalidateRect(g_tip, nullptr, FALSE);
         // 無音で自動確定: 声 (-40 dB 超) が出た後、最大から 25 dB 以上下がった静かな状態が 1 秒続いたら止める
         if (g_auto && g_capturing && g_state == State::Recording) {
             // 12/09 直し: 決め打ちの dB をやめ、静かな時の大きさ (底) からの差で見る。底 + 15 dB を声、底 + 8 dB 未満を静か
@@ -535,7 +579,9 @@ void move_end(int dir) {
     }
 }
 void clear_tree() { g_tree = voice::Tree{}; g_segs.clear(); g_sel = -1; g_alt = 0; }
+RECT g_hit_close{};   // 小さい窓の閉じるボタン
 void hide_mini() {
+    if (g_inline) { hide_tip(); update_keys(); return; }
     if (!g_mini) return;
     ShowWindow(g_wnd, SW_HIDE);
     update_keys();
@@ -665,13 +711,13 @@ void sent_done(const std::wstring& t, int chosen) {
 }
 
 // 設定 (%APPDATA%\shunti IME\settings.json) の key が true か
-bool read_setting(const char* key) {
+bool read_setting(const char* key, bool def = false) {   // def = 設定の書き出しに無いときの値 (settings.h の既定と合わせる)
     wchar_t ad[MAX_PATH];
-    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, ad))) return false;
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, ad))) return def;
     std::string t;
-    if (!slurp(std::filesystem::path(ad) / L"shunti IME" / L"settings.json", t)) return false;
+    if (!slurp(std::filesystem::path(ad) / L"shunti IME" / L"settings.json", t)) return def;
     const size_t k = t.find(std::string("\"") + key + "\"");
-    if (k == std::string::npos) return false;
+    if (k == std::string::npos) return def;
     const size_t c = t.find(':', k);
     return c != std::string::npos && t.compare(t.find_first_not_of(" 	", c + 1), 4, "true") == 0;
 }
@@ -699,11 +745,204 @@ void dark_caption() {   // 普通の窓のタイトルバーも暗く (DWMWA_USE
     DwmSetWindowAttribute(g_wnd, 20, &on, sizeof on);
 }
 
+// ---- ショートカットからのときの小さな案内 (IME のモード表示と同じ見た目: 同じフォント・色・暗/明・角)
+struct TipStyle {
+    COLORREF bg = RGB(255, 255, 255), border = RGB(200, 200, 204), text = RGB(32, 32, 32), accent = RGB(30, 84, 199);
+    int radius = 8, font_scale = 100;
+    std::wstring face = L"Yu Gothic UI";
+};
+COLORREF tip_hex(const std::string& s, COLORREF def) {
+    if (s.size() != 7 || s[0] != '#') return def;
+    auto h = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    int v[6];
+    for (int i = 0; i < 6; i++) { v[i] = h(s[size_t(i + 1)]); if (v[i] < 0) return def; }
+    return RGB(v[0] * 16 + v[1], v[2] * 16 + v[3], v[4] * 16 + v[5]);
+}
+bool system_dark() {
+    DWORD v = 1, sz = sizeof v;
+    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme",
+                        RRF_RT_REG_DWORD, nullptr, &v, &sz) == ERROR_SUCCESS && v == 0;
+}
+TipStyle tip_style() {
+    TipStyle st;
+    wchar_t ad[MAX_PATH];
+    std::string raw;
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, ad))) slurp(std::filesystem::path(ad) / L"shunti IME" / L"settings.json", raw);
+    shunti::json::Value v;
+    const bool has = !raw.empty() && shunti::json::Parser(raw).parse(v) && v.type == shunti::json::Value::Object;
+    std::string theme = has ? v.get_str("theme", "auto") : "auto";
+    if (theme != "auto" && theme != "light" && theme != "dark" && theme != "custom") theme = "auto";
+    // モードの表示 (mode_tip.h) と同じく、既定の色は Windows のアプリの明暗に従う (custom のときだけ設定の色)
+    const bool dark = system_dark();
+    if (dark) { st.bg = RGB(0x2A, 0x2A, 0x2A); st.border = RGB(0x55, 0x55, 0x55); st.text = RGB(0xF2, 0xF2, 0xF7); st.accent = RGB(0x5B, 0x9B, 0xFF); }
+    if (has && theme == "custom") {
+        const shunti::json::Value* tc = v.get("theme_custom");
+        const shunti::json::Value* set = tc && tc->type == shunti::json::Value::Object ? tc->get(dark ? "dark" : "light") : nullptr;
+        if (set && set->type == shunti::json::Value::Object) {
+            st.bg = tip_hex(set->get_str("tip_bg", ""), st.bg);
+            st.border = tip_hex(set->get_str("tip_border", ""), st.border);
+            st.text = tip_hex(set->get_str("tip_text", ""), st.text);
+            st.accent = tip_hex(set->get_str("accent", ""), st.accent);
+            const std::string f = set->get_str("font", "");
+            if (!f.empty()) {
+                const int n = MultiByteToWideChar(CP_UTF8, 0, f.data(), int(f.size()), nullptr, 0);
+                std::wstring w(size_t(n), L'\0');
+                MultiByteToWideChar(CP_UTF8, 0, f.data(), int(f.size()), w.data(), n);
+                st.face = w;
+            }
+            if (const shunti::json::Value* r = set->get("radius"); r && r->type == shunti::json::Value::Number) st.radius = std::clamp(int(r->num), 0, 32);
+            if (const shunti::json::Value* fs = set->get("font_scale"); fs && fs->type == shunti::json::Value::Number) st.font_scale = std::clamp(int(fs->num), 50, 200);
+        }
+    }
+    return st;
+}
+// 小さい窓の色 (テーマが「カスタム」のときだけ。それ以外は今まで通り明暗だけ)
+Palette load_palette() {
+    Palette p;
+    wchar_t ad[MAX_PATH];
+    std::string raw;
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, ad))) slurp(std::filesystem::path(ad) / L"shunti IME" / L"settings.json", raw);
+    shunti::json::Value v;
+    if (raw.empty() || !shunti::json::Parser(raw).parse(v) || v.type != shunti::json::Value::Object || v.get_str("theme", "") != "custom") return p;
+    const shunti::json::Value* tc = v.get("theme_custom");
+    const shunti::json::Value* set = tc && tc->type == shunti::json::Value::Object ? tc->get(system_dark() ? "dark" : "light") : nullptr;
+    if (!set || set->type != shunti::json::Value::Object) return p;
+    const bool dk = system_dark();
+    p.bg = tip_hex(set->get_str("bg", ""), dk ? RGB(0x2A, 0x2A, 0x2A) : RGB(0xFB, 0xFB, 0xFC));
+    p.text = tip_hex(set->get_str("text", ""), dk ? RGB(0xF2, 0xF2, 0xF7) : RGB(0x1C, 0x1C, 0x1E));
+    p.accent = tip_hex(set->get_str("accent", ""), dk ? RGB(0x5B, 0x9B, 0xFF) : RGB(0x1E, 0x54, 0xC7));
+    p.sel = tip_hex(set->get_str("sel_bg", ""), dk ? RGB(0x27, 0x40, 0x70) : RGB(0xDC, 0xE7, 0xFD));
+    p.on = true;
+    return p;
+}
+HFONT tip_font(const TipStyle& st, int dpi) {
+    const int px = std::max(1, MulDiv(MulDiv(20, st.font_scale, 100), dpi, 96));
+    return CreateFontW(-px, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, st.face.c_str());
+}
+void tip_metrics(int dpi, const std::wstring& text, int& w, int& h) {
+    const TipStyle st = tip_style();
+    HDC dc = GetDC(nullptr);
+    SIZE sz{};
+    if (dc) {
+        HFONT f = tip_font(st, dpi);
+        HGDIOBJ of = SelectObject(dc, f);
+        GetTextExtentPoint32W(dc, text.c_str(), int(text.size()), &sz);
+        SelectObject(dc, of);
+        DeleteObject(f);
+        ReleaseDC(nullptr, dc);
+    }
+    const int pad = MulDiv(10, dpi, 96), gap = MulDiv(8, dpi, 96), barw = MulDiv(52, dpi, 96);
+    h = MulDiv(34, dpi, 96);
+    w = std::max(MulDiv(80, dpi, 96), pad * 2 + int(sz.cx) + gap + barw);
+}
+LRESULT CALLBACK tip_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        if (dc) {
+            RECT rc;
+            GetClientRect(h, &rc);
+            int dpi = int(GetDpiForWindow(h));
+            if (dpi <= 0) dpi = 96;
+            const TipStyle st = tip_style();
+            const int arc = std::clamp(st.radius, 0, 32) == 8 ? 10 : MulDiv(int(std::lround(st.radius * 10.0 / 8.0)), dpi, 96);
+            HBRUSH br = CreateSolidBrush(st.bg);
+            HPEN pen = CreatePen(PS_SOLID, 1, st.border);
+            HGDIOBJ ob = SelectObject(dc, br), op = SelectObject(dc, pen);
+            RoundRect(dc, rc.left, rc.top, rc.right, rc.bottom, arc, arc);
+            SelectObject(dc, ob);
+            SelectObject(dc, op);
+            DeleteObject(br);
+            DeleteObject(pen);
+            const int pad = MulDiv(10, dpi, 96), gap = MulDiv(8, dpi, 96), barw = MulDiv(52, dpi, 96), barh = MulDiv(6, dpi, 96);
+            RECT tr = rc;
+            tr.left += pad;
+            tr.right -= pad + barw + gap;
+            HFONT f = tip_font(st, dpi);
+            HGDIOBJ of = SelectObject(dc, f);
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, st.text);
+            DrawTextW(dc, g_tip_text.c_str(), -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+            const int bx0 = rc.right - pad - barw, by0 = (rc.top + rc.bottom - barh) / 2;
+            RECT track{bx0, by0, bx0 + barw, by0 + barh};
+            HBRUSH tb = CreateSolidBrush(st.border);
+            HPEN bp = CreatePen(PS_SOLID, 1, st.border);
+            HGDIOBJ ot = SelectObject(dc, tb), opn = SelectObject(dc, bp);
+            RoundRect(dc, track.left, track.top, track.right, track.bottom, barh, barh);
+            SelectObject(dc, ot);
+            SelectObject(dc, opn);
+            DeleteObject(tb);
+            DeleteObject(bp);
+            const float lv = g_state == State::Recording ? std::clamp(g_level, 0.0f, 1.0f) : 0.0f;
+            if (lv > 0.02f) {
+                const int fw = std::max(barh, int(barw * lv));
+                HBRUSH fb = CreateSolidBrush(st.accent);
+                HPEN fp = CreatePen(PS_SOLID, 1, st.accent);
+                HGDIOBJ o2 = SelectObject(dc, fb), o3 = SelectObject(dc, fp);
+                RoundRect(dc, bx0, by0, bx0 + fw, by0 + barh, barh, barh);
+                SelectObject(dc, o2);
+                SelectObject(dc, o3);
+                DeleteObject(fb);
+                DeleteObject(fp);
+            }
+            SelectObject(dc, of);
+            DeleteObject(f);
+        }
+        EndPaint(h, &ps);
+        return 0;
+    }
+    if (m == WM_ERASEBKGND) return 1;
+    return DefWindowProcW(h, m, w, l);
+}
+void show_tip(const std::wstring& text) {
+    if (!g_inline) return;
+    if (!g_tip) {
+        WNDCLASSW wc{};
+        wc.lpfnWndProc = tip_proc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+        wc.lpszClassName = L"shunti_voice_tip";
+        RegisterClassW(&wc);
+        g_tip = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, wc.lpszClassName, L"", WS_POPUP,
+                                0, 0, 1, 1, nullptr, nullptr, wc.hInstance, nullptr);
+        if (!g_tip) return;
+    }
+    g_tip_text = text;
+    int dpi = int(GetDpiForWindow(g_wnd));
+    if (dpi <= 0) dpi = int(GetDpiForSystem());
+    if (dpi <= 0) dpi = 96;
+    int w = 0, h = 0;
+    tip_metrics(dpi, text, w, h);
+    POINT p{};
+    const bool has_anchor = g_anchor.right > g_anchor.left || g_anchor.bottom > g_anchor.top;
+    if (has_anchor) p = {g_anchor.left, g_anchor.bottom + MulDiv(4, dpi, 96)};
+    else { GetCursorPos(&p); p.x += MulDiv(12, dpi, 96); p.y += MulDiv(20, dpi, 96); }
+    MONITORINFO mi{sizeof mi};
+    const HMONITOR mon = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
+    if (GetMonitorInfoW(mon, &mi)) {
+        if (p.x + w > mi.rcWork.right) p.x = mi.rcWork.right - w;
+        if (p.y + h > mi.rcWork.bottom && has_anchor) p.y = g_anchor.top - h - MulDiv(4, dpi, 96);
+        if (p.x < mi.rcWork.left) p.x = mi.rcWork.left;
+        if (p.y < mi.rcWork.top) p.y = mi.rcWork.top;
+    }
+    SetWindowPos(g_tip, HWND_TOPMOST, p.x, p.y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(g_tip, nullptr, TRUE);
+}
+void hide_tip() {
+    if (g_tip) ShowWindow(g_tip, SW_HIDE);
+}
+
 void toggle() {
     if (g_state == State::Ready) {
-        g_auto = read_setting("voice_auto_commit");
+        g_auto = read_setting("voice_auto_commit", true);
         g_fancy = read_setting("cand_tree");
         g_dark = read_dark();
+        g_pal = load_palette();
         g_learn_on = read_setting("voice_learn");
         if (g_use_heard) load_learn();   // 設定を変えた・リセットした分もここで効く
         apply_style();
@@ -714,6 +953,9 @@ void toggle() {
         g_floor_db = 0;
         g_voice_ms = 0;
         g_quiet_ms = 0;
+        g_level = 0;
+        g_inline_waiting = false;
+        g_inline_pending = InlinePending();
         g_cands.clear();
         clear_tree();
         g_last_sent.clear();
@@ -723,6 +965,7 @@ void toggle() {
         SetTimer(g_wnd, TIMER_LIMIT, LIMIT_MS, nullptr);
         set_status(State::Recording, L"");
     } else if (g_state == State::Recording) {
+        g_hold = false;
         KillTimer(g_wnd, TIMER_LIMIT);
         set_status(State::Busy, T(239));
         stop_capture();
@@ -736,6 +979,87 @@ void discard() {
     g_ipa.clear();
     set_status(State::Ready, T(238));
     hide_mini();
+}
+// ---- ショートカットからのとき: 結果を IME (shunti_ime.dll の受け取り窓) に渡し、確定・取り消しの知らせで学習する
+bool inline_send_result() {
+    const uint32_t req = g_next_req++;
+    voice_inline::Result r;
+    r.request_id = req;
+    std::vector<std::vector<std::wstring>> sent;
+    if (!g_segs.empty()) {
+        for (auto& sg : g_segs) {
+            std::vector<std::wstring> cl;
+            if (!sg.text.empty()) cl.push_back(sg.text);
+            auto it = g_tree.span.find({sg.s, sg.e});
+            if (sg.s >= 0 && it != g_tree.span.end()) {
+                const int n = std::min(int(it->second.size()), 9);
+                for (int k = 0; k < n; k++) {
+                    const std::wstring t = wstr(it->second[size_t(k)].text);
+                    if (!t.empty() && std::find(cl.begin(), cl.end(), t) == cl.end()) cl.push_back(t);
+                }
+            }
+            if (cl.empty()) continue;
+            voice_inline::Segment os;
+            for (auto& t : cl) os.cands.emplace_back(t.begin(), t.end());
+            r.segments.push_back(std::move(os));
+            sent.push_back(std::move(cl));
+        }
+    } else if (!g_cands.empty()) {
+        std::vector<std::wstring> cl;
+        for (auto& t : g_cands)
+            if (!t.empty() && std::find(cl.begin(), cl.end(), t) == cl.end()) cl.push_back(t);
+        if (!cl.empty()) {
+            voice_inline::Segment os;
+            for (auto& t : cl) os.cands.emplace_back(t.begin(), t.end());
+            r.segments.push_back(std::move(os));
+            sent.push_back(std::move(cl));
+        }
+    }
+    if (r.segments.empty()) return false;
+    g_inline_pending.req = req;
+    g_inline_pending.cands = sent;
+    const std::vector<uint8_t> buf = voice_inline::encode_result(r);
+    COPYDATASTRUCT cds{};
+    cds.dwData = voice_inline::kCopyDataResult;
+    cds.cbData = DWORD(buf.size());
+    cds.lpData = const_cast<uint8_t*>(buf.data());
+    DWORD_PTR res = 0;
+    if (!g_inbox || !IsWindow(g_inbox)) return false;
+    const LRESULT ok = SendMessageTimeoutW(g_inbox, WM_COPYDATA, WPARAM(g_wnd), LPARAM(&cds), SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, &res);
+    return ok != 0 && res != 0;
+}
+void inline_sent_done_noinput(const std::wstring& t, int chosen) {
+    g_last_chosen = chosen;
+    g_last_sent = t;
+    g_cands.clear();
+    clear_tree();
+    g_ipa.clear();
+    g_inline_waiting = false;
+    g_inline_pending = InlinePending();
+    set_status(State::Ready, T(238));
+    hide_mini();
+}
+void inline_handle_feedback(const voice_inline::Feedback& f) {
+    if (!g_inline_waiting || f.request_id != g_inline_pending.req) return;
+    if (f.kind == voice_inline::FeedbackKind::Cancel) {
+        g_inline_waiting = false;
+        g_inline_pending = InlinePending();
+        discard();
+        return;
+    }
+    for (size_t i = 0; i < g_segs.size() && i < f.chosen.size(); i++) {
+        const size_t idx = f.chosen[i];
+        if (i < g_inline_pending.cands.size() && idx < g_inline_pending.cands[i].size()) {
+            const std::wstring& t = g_inline_pending.cands[i][idx];
+            if (t != g_segs[i].text) {
+                g_segs[i].text = t;
+                g_segs[i].picked = true;
+            }
+        }
+    }
+    learn_from_segs();
+    const std::wstring committed(f.text.begin(), f.text.end());
+    inline_sent_done_noinput(committed, !g_cands.empty() && committed == g_cands[0] ? 0 : -2);
 }
 // 選んでいる文節の候補を k 番目に (k は負なら今の次・前: -1 = 次、-2 = 前)
 void pick_seg_cand(int k) {
@@ -975,6 +1299,35 @@ void paint(HDC dc0) {
     SetTextColor(dc, TC(RGB(110, 110, 110)));
     RECT s = l.status;
     if (g_mini && rec) s.left = px(24) + px(230);
+    g_hit_close = RECT{};
+    if (g_mini && !g_inline) {   // 閉じるボタン (右上の ×。線で描く) 12/25「閉じ方が分からない」
+        RECT cl;
+        GetClientRect(g_wnd, &cl);
+        int right = cl.right - px(6);
+        if (clear_bg() && !g_status.empty()) {   // ツリー状 (背景を抜く): 案内の札のすぐ右に並べる
+            RECT z = s;
+            DrawTextW(dc, g_status.c_str(), -1, &z, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
+            right = std::min(right, int(z.right) + px(12) + px(22));
+        }
+        const int sz = px(22), cx = right - sz / 2, cy = (l.status.top + l.status.bottom) / 2;
+        g_hit_close = RECT{cx - sz / 2, cy - sz / 2, cx + sz / 2, cy + sz / 2};
+        if (clear_bg()) {   // 背景を抜いているとき (ツリー状) は、字と同じ白い札を敷く (× だけが宙に浮いて見えた)
+            HBRUSH wb = CreateSolidBrush(TC(RGB(255, 255, 255)));
+            HPEN bp = CreatePen(PS_SOLID, 1, TC(RGB(215, 220, 228)));
+            HGDIOBJ ob = SelectObject(dc, wb), opb = SelectObject(dc, bp);
+            RoundRect(dc, g_hit_close.left, g_hit_close.top, g_hit_close.right, g_hit_close.bottom, px(10), px(10));
+            SelectObject(dc, ob); SelectObject(dc, opb);
+            DeleteObject(wb); DeleteObject(bp);
+        }
+        HPEN pn = CreatePen(PS_SOLID, std::max(1, px(1)), TC(RGB(110, 110, 110)));
+        HGDIOBJ op = SelectObject(dc, pn);
+        const int d = px(5);
+        MoveToEx(dc, cx - d, cy - d, nullptr); LineTo(dc, cx + d + 1, cy + d + 1);
+        MoveToEx(dc, cx + d, cy - d, nullptr); LineTo(dc, cx - d - 1, cy + d + 1);
+        SelectObject(dc, op);
+        DeleteObject(pn);
+        s.right = std::min(s.right, g_hit_close.left - px(4));
+    }
     if (!g_mini && rec) draw_spectrum(dc, l.status);   // 普通の窓: 状態の行にスペクトラム
     if (!g_status.empty()) label(s, g_status.c_str(), TC(RGB(110, 110, 110)));
     g_hit_seg.clear(); g_hit_cand.clear(); g_hit_alt.clear();
@@ -1357,7 +1710,7 @@ void open_form() {
 
 // ミニの窓を入力欄のカーソルのすぐ下に (下に入らなければ上に)。高さは中身 (g_need_h) に合わせる
 void place_mini() {
-    if (!g_mini) return;
+    if (g_inline || !g_mini) return;
     const int w = px(440), hgt = std::max(px(34), g_need_h);
     HMONITOR mon = MonitorFromRect(&g_anchor, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{sizeof mi};
@@ -1371,6 +1724,25 @@ void place_mini() {
 
 LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+        case WM_COPYDATA: {
+            const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lp);
+            if (cds && cds->dwData == voice_inline::kCopyDataFeedback && cds->lpData && cds->cbData) {
+                voice_inline::Feedback f;
+                if (voice_inline::decode_feedback(static_cast<const uint8_t*>(cds->lpData), cds->cbData, f)) {
+                    inline_handle_feedback(f);
+                    return 1;
+                }
+            }
+            return 0;
+        }
+        case WM_INLINE:
+            g_inbox = reinterpret_cast<HWND>(uintptr_t(lp));
+            g_inline = g_inbox != nullptr;
+            g_inline_waiting = false;
+            g_inline_pending = InlinePending();
+            hide_tip();
+            if (g_inline) ShowWindow(h, SW_HIDE);
+            return 0;
         case WM_MOUSEACTIVATE: return g_editing ? MA_ACTIVATE : MA_NOACTIVATE;
         case WM_CTLCOLOREDIT:   // 直す欄もダークモードに
             SetTextColor(HDC(wp), TC(RGB(20, 20, 20)));
@@ -1395,6 +1767,15 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
             const Layout l = layout();
             if (in(l.button, x, y)) { toggle(); return 0; }
+            if (in(g_hit_close, x, y)) {   // 閉じる: 録音中なら捨てる
+                if (g_state == State::Recording) { g_discard = true; KillTimer(g_wnd, TIMER_LIMIT); stop_capture(); }
+                g_cands.clear(); clear_tree();
+                set_status(State::Ready, T(238));
+                hide_mini();
+                return 0;
+            }
+            // 候補がまだ無いときは、窓のどこを押しても録音の開始・終了 (12/25「押して話す」では押す所が分からなかった)
+            if (g_cands.empty() && g_segs.empty() && !g_form && (g_state == State::Ready || g_state == State::Recording)) { toggle(); return 0; }
             if (VOICE_LOG && g_last && g_state == State::Ready && !g_form && in(l.keep, x, y)) { open_form(); return 0; }
             if (!g_segs.empty()) {   // 文節ツリー
                 const std::wstring all = sentence();
@@ -1440,7 +1821,9 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_TOGGLE:
             if (g_editing) return 0;
-            if (g_mini && lp) {   // ショートカットキー: 入力欄の新しい位置へ
+            if (g_inline) {
+                if (lp) g_anchor = {GET_X_LPARAM(lp), short(LOWORD(wp)), GET_X_LPARAM(lp) + 1, GET_Y_LPARAM(lp)};
+            } else if (g_mini && lp) {   // ショートカットキー: 入力欄の新しい位置へ
                 g_anchor = {GET_X_LPARAM(lp), short(LOWORD(wp)), GET_X_LPARAM(lp) + 1, GET_Y_LPARAM(lp)};
                 if (!IsWindowVisible(h)) { g_cands.clear(); clear_tree(); }
                 place_mini();
@@ -1449,10 +1832,49 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (g_state == State::Ready || g_state == State::Recording) toggle();
             update_keys();
             return 0;
+        case WM_HOLD_START:
+            if (g_editing) return 0;
+            if (g_inline) {
+                if (wp || lp) g_anchor = {GET_X_LPARAM(lp), short(LOWORD(wp)), GET_X_LPARAM(lp) + 1, GET_Y_LPARAM(lp)};
+            } else if (g_mini && (wp || lp)) {
+                g_anchor = {GET_X_LPARAM(lp), short(LOWORD(wp)), GET_X_LPARAM(lp) + 1, GET_Y_LPARAM(lp)};
+                if (!IsWindowVisible(h)) { g_cands.clear(); clear_tree(); }
+                place_mini();
+                ShowWindow(h, SW_SHOWNOACTIVATE);
+            }
+            if (g_state == State::Ready) {
+                toggle();
+                if (g_state == State::Recording) g_hold = true;
+            } else if (g_state == State::Recording) {   // 切替の設定: もう一度長押しで止める
+                toggle();
+            } else if (g_state == State::Loading) {
+                g_autostart = true;
+                g_autostart_hold = true;
+            }
+            update_keys();
+            return 0;
+        case WM_HOLD_END:
+            g_autostart = false;
+            g_autostart_hold = false;
+            if (g_state == State::Recording && g_hold) {
+                g_hold = false;
+                toggle();
+            } else {
+                g_hold = false;
+            }
+            return 0;
         case WM_HOTKEY: on_hotkey(int(wp)); return 0;
         case WM_LOADED:
-            if (wp) { set_status(State::Ready, T(238)); if (g_autostart) { g_autostart = false; toggle(); } }
-            else set_status(State::Error, T(240));
+            if (wp) {
+                set_status(State::Ready, T(238));
+                if (g_autostart) {
+                    const bool hold = g_autostart_hold;
+                    g_autostart = false;
+                    g_autostart_hold = false;
+                    toggle();
+                    if (hold && g_state == State::Recording) g_hold = true;
+                }
+            } else set_status(State::Error, T(240));
             return 0;
         case WM_RESULT: {
             std::unique_ptr<Done> d(reinterpret_cast<Done*>(lp));
@@ -1483,6 +1905,24 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 g_last_time = ts;
                 g_last_chosen = -1;
                 g_last = std::move(d);
+            }
+            if (g_inline) {
+                if (g_cands.empty() && g_segs.empty()) { set_status(State::Ready, T(242)); hide_tip(); return 0; }
+                if (inline_send_result()) {
+                    g_inline_waiting = true;
+                    set_status(State::Ready, T(238));   // 案内を消す (確定・取り消しの知らせは後で来る)
+                } else {   // IME の窓に届かない (フォーカスが変わった・UIPI など): 今までどおり 1 位の文を送る
+                    g_inline_waiting = false;
+                    g_inline_pending = InlinePending();
+                    if (!g_segs.empty()) {
+                        learn_from_segs();
+                        const std::wstring all = sentence();
+                        sent_done(all, !g_cands.empty() && all == g_cands[0] ? 0 : -2);
+                    } else {
+                        sent_done(g_cands[0], 0);
+                    }
+                }
+                return 0;
             }
             return 0;
         }
@@ -1516,21 +1956,48 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    auto parse_inline = [](const wchar_t* cmd) -> HWND {
+        const wchar_t* in = wcsstr(cmd, L"--inline ");
+        if (!in) return nullptr;
+        unsigned long long v = 0;
+        if (swscanf_s(in + 9, L"%llu", &v) != 1) return nullptr;
+        return reinterpret_cast<HWND>(uintptr_t(v));
+    };
     // 2 つ目は開かない: 開いている窓を前に出すだけ
     HANDLE mutex = CreateMutexW(nullptr, TRUE, L"shunti_voice_single");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         if (HWND w = FindWindowW(L"shunti_voice", nullptr)) {
-            if (!wcsstr(GetCommandLineW(), L"--at ")) ShowWindow(w, SW_SHOWNOACTIVATE);
+            const wchar_t* cmd = GetCommandLineW();
+            const bool hold_end = wcsstr(cmd, L"--hold-end") != nullptr;
+            const HWND inbox = parse_inline(cmd);
+            if (!hold_end) {
+                DWORD_PTR res = 0;
+                SendMessageTimeoutW(w, WM_INLINE, 0, LPARAM(inbox), SMTO_ABORTIFHUNG | SMTO_BLOCK, 500, &res);
+            }
+            if (!hold_end && !inbox && !wcsstr(cmd, L"--at ")) ShowWindow(w, SW_SHOWNOACTIVATE);
             long v[4] = {};
-            const wchar_t* at = wcsstr(GetCommandLineW(), L"--at ");
+            const wchar_t* at = wcsstr(cmd, L"--at ");
             const bool has = at && swscanf_s(at + 5, L"%ld,%ld,%ld,%ld", &v[0], &v[1], &v[2], &v[3]) == 4;
             // 入力欄の四角は 16 ビットずつに詰めて送る (左・下を lParam、上を wParam)
-            if (wcsstr(GetCommandLineW(), L"--toggle"))
-                PostMessageW(w, WM_TOGGLE, has ? WPARAM(WORD(short(v[1]))) : 0, has ? MAKELPARAM(WORD(short(v[0])), WORD(short(v[3]))) : 0);
+            const LPARAM rect_lp = has ? MAKELPARAM(WORD(short(v[0])), WORD(short(v[3]))) : 0;
+            const WPARAM rect_wp = has ? WPARAM(WORD(short(v[1]))) : 0;
+            if (wcsstr(cmd, L"--toggle"))
+                PostMessageW(w, WM_TOGGLE, rect_wp, rect_lp);
+            else if (wcsstr(cmd, L"--hold-start"))
+                PostMessageW(w, WM_HOLD_START, rect_wp, rect_lp);
+            else if (hold_end)
+                PostMessageW(w, WM_HOLD_END, 0, 0);
         }
         return 0;
     }
-    g_autostart = wcsstr(GetCommandLineW(), L"--toggle") != nullptr;
+    if (wcsstr(GetCommandLineW(), L"--hold-end")) {   // 起動していない所へ「離した」だけが来た
+        if (mutex) CloseHandle(mutex);
+        return 0;
+    }
+    g_inbox = parse_inline(GetCommandLineW());
+    g_inline = g_inbox != nullptr;
+    g_autostart = wcsstr(GetCommandLineW(), L"--toggle") != nullptr || wcsstr(GetCommandLineW(), L"--hold-start") != nullptr;
+    g_autostart_hold = wcsstr(GetCommandLineW(), L"--hold-start") != nullptr;
     if (const wchar_t* at = wcsstr(GetCommandLineW(), L"--at ")) {   // 入力欄のカーソルの四角 (左,上,右,下)
         long v[4] = {};
         if (swscanf_s(at + 5, L"%ld,%ld,%ld,%ld", &v[0], &v[1], &v[2], &v[3]) == 4) { g_mini = true; g_anchor = {v[0], v[1], v[2], v[3]}; }
@@ -1565,8 +2032,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     g_status = T(237);
     dark_caption();
     g_dark = read_dark();
-    if (g_mini) { g_fancy = read_setting("cand_tree"); apply_style(); g_need_h = px(34); place_mini(); }
-    ShowWindow(g_wnd, SW_SHOWNOACTIVATE);
+        g_pal = load_palette();
+    if (g_mini && !g_inline) { g_fancy = read_setting("cand_tree"); apply_style(); g_need_h = px(34); place_mini(); }
+    if (!g_inline && !wcsstr(GetCommandLineW(), L"--preload")) ShowWindow(g_wnd, SW_SHOWNOACTIVATE);   // --preload: 見えないまま待つ
     load_async();
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0) > 0) {

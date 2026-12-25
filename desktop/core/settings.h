@@ -6,6 +6,8 @@
 #include <utility>
 #include <vector>
 
+#include "shortcut.h"
+
 namespace shunti {
 
 // 型ごとの Ctrl+字 (ひらがな・カタカナ・半角カナ・全角英数・半角英数)
@@ -39,6 +41,7 @@ inline std::vector<std::pair<std::string, std::string>> build_default_shortcuts(
     out.push_back({"Ctrl+Backspace", "undo_commit"});
     out.push_back({"Ctrl+Shift+F10", "private_toggle"});
     out.push_back({"Ctrl+Shift+Space", "voice_input"});   // 声の入力 (12/09)
+    out.push_back({press_kind_key("Ctrl", PressKind::Long), "voice_input"});   // Ctrl 長押しで声の入力 (押している間だけ)
     if (ctrl_space) out.push_back({"Ctrl+Space", "ime_toggle"});
     out.push_back({"Henkan", "ime_on"});
     out.push_back({"Hiragana", "ime_on"});
@@ -56,8 +59,76 @@ inline std::vector<std::pair<std::string, std::string>> default_shortcuts(const 
     return build_default_shortcuts(keymap, keymap_ctrl_chars(keymap), true, true, true);
 }
 
+inline bool shortcut_active(const std::string& func, bool open, bool composing) {
+    if (func == "ime_on") return !open;
+    if (func == "ime_off") return open && !composing;
+    return true;
+}
+
+// 候補の窓・読みの帯・モードの表示の色と形 (1 組 = ライトまたはダーク)。
+// 既定は Windows 版の元の見た目 (084ca84 以前) の色と寸法に合わせる
+struct ThemeSet {
+    std::string bg = "#FBFBFC";          // 窓の地 (旧 light)
+    std::string chip = "#FBFBFC";        // 選んでいない候補の行の地 (旧来は窓の地と同じ)
+    std::string strip_bg = "#FBFBFC";    // 読みの帯の地 (旧来は窓の地と同じ)
+    std::string card = "#FBFBFC";        // 新語追加の副ボタンの地 (旧来は窓の地と同じ)
+    std::string accent = "#1E54C7";      // アクセント (旧 light)
+    std::string accent_soft = "#DCE7FD"; // アクセントの薄い色
+    std::string accent_strong = "#2F6FED"; // 候補の木の配線・強さの青 (旧来の shunti IME の青)
+    std::string text = "#1C1C1E";        // 本文 (旧 light)
+    std::string sub = "#7A7F87";         // 補助の字 (旧 light)
+    std::string sel_bg = "#DCE7FD";      // 選んだ候補の地 (旧 light)
+    std::string sel_text = "#1C1C1E";    // 選んだ候補の字 (旧 light)
+    std::string border = "#D7D8DB";      // 枠・区切り (旧 light)
+    std::string tip_bg = "#FFFFFF";      // あ/A の表示の地 (旧 light)
+    std::string tip_border = "#C8C8CC";  // あ/A の表示の枠 (旧 light)
+    std::string tip_text = "#202020";    // あ/A の表示の字 (旧 light)
+    std::string font;                    // フォントの名前 (空 = 既定の BIZ UDPGothic / モード表示は Yu Gothic UI)
+    int radius = 8;                      // 角の丸みの基準 (96 dpi の px。旧来の 8)
+    int font_scale = 100;                // 字の大きさ (%)
+    int opacity = 100;                   // 窓の不透明さ (%)
+    int row_spacing = 8;                 // 候補の行の間 (96 dpi の px。旧来の 8)
+    // 設定の画面の色 (12/25)。空 = Windows に合わせる
+    std::string win_bg, win_ctrl, win_text, win_sel;
+};
+inline ThemeSet theme_default_light() { return ThemeSet(); }
+inline ThemeSet theme_default_dark() {
+    ThemeSet t;
+    t.bg = "#2A2A2A";
+    t.chip = "#2A2A2A";
+    t.strip_bg = "#2A2A2A";
+    t.card = "#2A2A2A";
+    t.accent = "#5B9BFF";
+    t.accent_soft = "#274070";
+    t.accent_strong = "#2F6FED";
+    t.text = "#F2F2F7";
+    t.sub = "#9A9AA0";
+    t.sel_bg = "#274070";
+    t.sel_text = "#FFFFFF";
+    t.border = "#414141";
+    t.tip_bg = "#2A2A2A";
+    t.tip_border = "#555555";
+    t.tip_text = "#F2F2F7";
+    return t;
+}
+struct ThemeCustom {
+    ThemeSet light = theme_default_light();
+    ThemeSet dark = theme_default_dark();
+};
+bool theme_parse_color(const std::string& s, int& r, int& g, int& b);
+std::string theme_color_hex(int r, int g, int b);
+// theme の値 (auto・light・dark・custom) から明暗を決める。custom は Windows の設定に合わせる
+bool theme_is_dark(const std::string& theme, bool system_dark);
+const ThemeSet& default_theme_set(bool dark);
+// 実際に使う組。custom のときだけ theme_custom の組を使う
+const ThemeSet& active_theme_set(const std::string& theme, const ThemeCustom& custom, bool system_dark);
+// テーマのファイル (書き出し・読み込み): {"theme_custom":{"light":{...},"dark":{...}}}
+std::string theme_custom_json(const ThemeCustom& c);
+bool parse_theme_custom(const std::string& text, ThemeCustom& out);
+
 struct Settings {
-    std::string theme = "auto";      // 候補の窓の色: auto (Windows に合わせる)・light・dark
+    std::string theme = "auto";      // 候補の窓の色: auto (Windows に合わせる)・light・dark・custom (theme_custom)
+    ThemeCustom theme_custom;        // 自分で作った見た目 (既定は旧来の見た目と同じ)
     bool space_fullwidth = true;     // 何も打っていないときの空白を全角に (Shift で逆)
     int punct = 0;                   // 句読点: 0 = 、。 1 = ，． 2 = 、． 3 = ，。
     bool digits_fullwidth = false;   // 数字を全角で入れる
@@ -78,12 +149,13 @@ struct Settings {
     bool punct_commit = false;       // 句読点 (、。！？) を打ったら確定する (ComposerOptions::punct_commit)
     bool voice_learn = false;        // 声の入力の学習 (β、12/09。候補の選び直しから語と聞き間違いの癖を覚える)。既定はオフ
     bool mode_tip = true;            // かな・英数を切り替えた時にカーソルの下へ「あ」「A」を出す (12/10)
-    bool voice_auto_commit = false;  // 音声入力終了の自動検知: 話した後 1 秒ほど黙ると録音を止めて変換する (12/09、既定はオフ)
+    bool voice_auto_commit = true;   // 音声入力終了の自動検知: 話した後 1 秒ほど黙ると録音を止めて変換する (12/09。12/26 既定をオンに)
+    std::string voice_hold_mode = "hold";   // 声の入力の長押し: hold = 押している間だけ録音、toggle = 長押しで始め、もう一度押すか無音で止める
     bool clip_history = true;        // クリップボードの履歴を残す (Windows: shunti_clip.exe が常駐して記録する。2026-11-05)
     bool ai_learn = false;           // AI学習: 確定した文から変換の点に上乗せする小さいモデルを育てる (Converter::set_ai_learn)。既定はオフ
     bool rephrase = true;            // 言い換え: 変換中の文節の候補に類義語を足す (2026-11-28)
     bool proofread = true;           // 校正: 二重敬語・慣用句の誤り・重言を直した文を候補に足す (2026-11-28)
-    bool cand_tree = true;           // ツリー状の候補バー (文節の札・強さの色・別の区切り)。12/10 から既定はオン
+    bool cand_tree = false;          // ツリー状の候補バー (文節の札・強さの色・別の区切り)。12/10 から既定はオン、12/26 オフに戻す (好まない人が多い)
     bool learn_unknown_words = true; // 未知語を覚える (組み立てた未知語・推し量った読み・新語追加・準候補)
     bool infer_readings = true;      // 読みを推し量って覚える (消した読み・消した文の続きから推し量る)
     bool ctrl_space = false;         // Ctrl+Space でも日本語入力のオン・オフ (shortcuts に移した。古い設定の読み替え用)

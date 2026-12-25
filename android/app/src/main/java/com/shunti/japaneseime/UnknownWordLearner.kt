@@ -4,6 +4,7 @@ import org.json.JSONObject
 import kotlin.math.abs
 
 object UnknownWordLearner {
+    const val UNKNOWN_PACK = "未知語"
     const val LEARN_THRESHOLD = 2
     const val MAX_SURFACE_LEN = 12
     const val MIN_SURFACE_LEN = 1
@@ -30,6 +31,8 @@ object UnknownWordLearner {
     var onKnownAssembly: ((String, String) -> Unit)? = null
     var onLearn: ((String, String, Boolean) -> Unit)? = null
     var onInferred: ((String, String) -> Unit)? = null
+    /** 学習した語をユーザー辞書の「未知語」パックへ登録する通知 */
+    var onRegister: ((List<Pair<String, String>>) -> Unit)? = null
     var hasWord: ((String, String) -> Boolean)? = null
     var learn: Boolean = true
     var infer: Boolean = true
@@ -290,6 +293,7 @@ object UnknownWordLearner {
         deletedTail = ""
         deletedAt = 0L
         bump(reading, surface, 1)
+        if (count(reading, surface) == LEARN_THRESHOLD) registerWord(reading, surface)
         if (infer && best.ok) {
             if (best.level == Confidence.Low) {
                 offerQuasi(best.reading, surface, Confidence.Low)
@@ -344,6 +348,7 @@ object UnknownWordLearner {
         counts.clear()
         counts.putAll(next)
         pending = null
+        registerLearnedWords()
     }
 
     @Synchronized
@@ -413,6 +418,7 @@ object UnknownWordLearner {
                 onInferred?.invoke(reading, surface)
             }
         }
+        if (count(reading, surface) == LEARN_THRESHOLD) registerWord(reading, surface)
     }
 
     @Synchronized
@@ -488,6 +494,7 @@ object UnknownWordLearner {
         val p = pending ?: return false
         pending = null
         bump(p.reading, p.surface, 1, true, p.level)
+        registerWord(p.reading, p.surface)
         return true
     }
 
@@ -501,6 +508,7 @@ object UnknownWordLearner {
         val p = pending ?: return false
         pending = null
         bump(reading, surface, 1, true, p.level)
+        registerWord(reading, surface)
         return true
     }
 
@@ -519,6 +527,25 @@ object UnknownWordLearner {
         entry.remove(surface)
         if (entry.isEmpty()) counts.remove(reading)
         return true
+    }
+
+    private fun registerWord(reading: String, surface: String) {
+        if (!learn) return
+        onRegister?.invoke(listOf(reading to surface))
+    }
+
+    /** すでに学習済みの語 (しきい値に届いたもの・推し量って確認したもの) を登録へ渡す (読み込み時の移行) */
+    @Synchronized
+    fun registerLearnedWords() {
+        if (!learn) return
+        val cb = onRegister ?: return
+        val pairs = ArrayList<Pair<String, String>>()
+        for ((reading, entry) in counts) {
+            for ((surface, s) in entry) {
+                if (s.count >= LEARN_THRESHOLD || s.inferred) pairs.add(reading to surface)
+            }
+        }
+        if (pairs.isNotEmpty()) cb(pairs)
     }
 
     @Synchronized

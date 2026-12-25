@@ -62,6 +62,10 @@ public:
     TraceFn trace;
     // MID の照合に使う辞書引き。空なら HIGH とカタカナのひらがな形だけを照合する。
     DictFn has_word;
+    // 未知語として覚えた (読み, 表記) をユーザー辞書へ登録する通知 (未知語パック)。
+    // しきい値に届いたとき・新語追加を確認したとき・読み込み時に学習済みの語を移すときに呼ぶ。
+    using RegisterFn = std::function<void(const std::vector<std::pair<u16, u16>>&)>;
+    RegisterFn on_register;
     // 未知語を覚えるか (設定)。オフなら組み立ての観察・学習・提案・候補出しをしない (保存は残す)。
     bool learn = true;
     // 読みを推し量って覚えるか (設定)。オフなら A・B の推し量りをしない。
@@ -152,6 +156,9 @@ private:
     void settle_tail(const KnownFn& known);
     void flush(const KnownFn& known);
     void clear_run();
+    int count_now(const u16& reading, const u16& surface) const;
+    void register_word(const u16& reading, const u16& surface);
+    void migrate_learned();
 
     std::vector<Entry> entries_;
     Pending pending_;
@@ -177,8 +184,12 @@ private:
     std::filesystem::file_time_type stamp_{};
     bool loaded_ = false;
     bool dirty_ = false;
+    bool migrated_ = false;
     uint64_t version_ = 0;
 };
+
+// 未知語学習で覚えた語を入れるユーザー辞書のパック名
+inline constexpr const char UNKNOWN_WORD_PACK[] = "未知語";
 
 // 推し量った読みの確認に出す文言 (「X」を「よみ」で覚えますか)。
 u16 inferred_notice(const u16& surface, const u16& reading);

@@ -21,8 +21,10 @@
 #include "../core/pos_classes.h"
 #include "../core/romaji.h"
 #include "../core/settings.h"
+#include "../core/shortcut.h"
 #include "../core/text.h"
 #include "../core/unknown_words.h"
+#include "../windows/voice_inline.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -63,7 +65,7 @@ static void keys(Composer& c, const std::string& seq) {
                 {"left", Key::Left}, {"right", Key::Right}, {"up", Key::Up}, {"down", Key::Down}, {"home", Key::Home},
                 {"end", Key::End}, {"tab", Key::Tab}, {"pgdn", Key::PageDown}, {"pgup", Key::PageUp}, {"f6", Key::F6},
                 {"f7", Key::F7}, {"f8", Key::F8}, {"f9", Key::F9}, {"f10", Key::F10}, {"henkan", Key::Henkan},
-                {"muhenkan", Key::Muhenkan},
+                {"muhenkan", Key::Muhenkan}, {"eisu", Key::Eisu},
             };
             bool found = false;
             for (auto& n : names) if (name == n.n) { ev.key = n.k; found = true; }
@@ -221,6 +223,74 @@ int main(int argc, char** argv) {
 #endif
     }
 
+    // ---- 声の入力のやりとり (voice_inline.h): 結果と知らせを書いて読むと同じになる
+    {
+        shunti::voice_inline::Result res;
+        res.request_id = 42;
+        res.segments.push_back({{u"今日は", u"京は"}});
+        res.segments.push_back({{u"いい", u"良い", u"好い"}});
+        res.segments.push_back({{u"天気", u"転機"}});
+        const std::vector<uint8_t> buf = shunti::voice_inline::encode_result(res);
+        shunti::voice_inline::Result got;
+        bool ok = shunti::voice_inline::decode_result(buf.data(), buf.size(), got) && got.request_id == 42 &&
+                  got.segments.size() == 3 && got.segments[0].cands == res.segments[0].cands &&
+                  got.segments[1].cands == res.segments[1].cands && got.segments[2].cands == res.segments[2].cands;
+        bool bad = true;
+        for (size_t n = 0; n + 1 < buf.size(); n += 3) {
+            shunti::voice_inline::Result t;
+            if (shunti::voice_inline::decode_result(buf.data(), n, t)) { bad = false; break; }
+        }
+        printf("%s voice_inline result roundtrip\n", ok ? "ok  " : "FAIL");
+        if (!ok) failures++;
+        printf("%s voice_inline result truncated rejected\n", bad ? "ok  " : "FAIL");
+        if (!bad) failures++;
+        printf("%s voice_inline result wrong magic rejected\n",
+               !shunti::voice_inline::decode_result(buf.data() + 1, buf.size() - 1, got) ? "ok  " : "FAIL");
+        if (shunti::voice_inline::decode_result(buf.data() + 1, buf.size() - 1, got)) failures++;
+        shunti::voice_inline::Feedback fb;
+        fb.request_id = 42;
+        fb.kind = shunti::voice_inline::FeedbackKind::Commit;
+        fb.chosen = {1, 0, 0};
+        fb.text = u"京は良い天気";
+        const std::vector<uint8_t> fbuf = shunti::voice_inline::encode_feedback(fb);
+        shunti::voice_inline::Feedback fgot;
+        const bool fok = shunti::voice_inline::decode_feedback(fbuf.data(), fbuf.size(), fgot) && fgot.request_id == 42 &&
+                         fgot.kind == shunti::voice_inline::FeedbackKind::Commit && fgot.chosen == fb.chosen && fgot.text == fb.text;
+        printf("%s voice_inline feedback roundtrip\n", fok ? "ok  " : "FAIL");
+        if (!fok) failures++;
+        shunti::voice_inline::Feedback cancel;
+        cancel.request_id = 43;
+        cancel.kind = shunti::voice_inline::FeedbackKind::Cancel;
+        const std::vector<uint8_t> cbuf = shunti::voice_inline::encode_feedback(cancel);
+        shunti::voice_inline::Feedback cgot;
+        const bool cok = shunti::voice_inline::decode_feedback(cbuf.data(), cbuf.size(), cgot) && cgot.request_id == 43 &&
+                         cgot.kind == shunti::voice_inline::FeedbackKind::Cancel && cgot.chosen.empty() && cgot.text.empty();
+        printf("%s voice_inline cancel feedback roundtrip\n", cok ? "ok  " : "FAIL");
+        if (!cok) failures++;
+    }
+
+    // ---- 声の入力の長押しの設定 (voice_hold_mode): 既定は hold、toggle を保存して読み直せる
+    {
+        Settings a;
+        const bool def_hold = a.voice_hold_mode == "hold";
+        a.voice_hold_mode = "toggle";
+        save_settings(work / "voice_hold_settings.json", a);
+        Settings b;
+        const bool loaded = load_settings(work / "voice_hold_settings.json", b);
+        const bool ok = def_hold && loaded && b.voice_hold_mode == "toggle";
+        save_settings(work / "voice_hold_settings.json", Settings());
+        Settings c;
+        c.voice_hold_mode = "bogus";
+        save_settings(work / "voice_hold_bad.json", c);
+        Settings d;
+        load_settings(work / "voice_hold_bad.json", d);
+        const bool bad = d.voice_hold_mode == "hold";
+        printf("%s voice_hold_mode setting roundtrip\n", ok ? "ok  " : "FAIL");
+        if (!ok) failures++;
+        printf("%s voice_hold_mode unknown value falls back to hold\n", bad ? "ok  " : "FAIL");
+        if (!bad) failures++;
+    }
+
     // ---- 打ち間違いの直しの強さ・文脈を読む字数 (詳細設定) が保存して読み直せる 2026-11-06
     {
         Settings a;
@@ -233,6 +303,84 @@ int main(int argc, char** argv) {
         if (b.typo_level == 2 && b.ctx_left == 10 && b.ctx_right == CTX_LIMIT && typo_bias_of(2) < 0 && typo_bias_of(0) > 0 && typo_bias_of(1) == 0)
             printf("ok   typo/ctx level saved\n");
         else { printf("FAIL typo/ctx level: %d %d %d\n", b.typo_level, b.ctx_left, b.ctx_right); failures++; }
+    }
+
+    // ---- 見た目のテーマ (見た目の編集): 既定は 084ca84 の Windows 版の色と寸法、保存して読み直せる 2026-12-24
+    {
+        auto same_set = [](const ThemeSet& x, const ThemeSet& y) {
+            return x.bg == y.bg && x.chip == y.chip && x.strip_bg == y.strip_bg && x.card == y.card && x.accent == y.accent &&
+                   x.accent_soft == y.accent_soft && x.accent_strong == y.accent_strong && x.text == y.text && x.sub == y.sub &&
+                   x.sel_bg == y.sel_bg && x.sel_text == y.sel_text && x.border == y.border && x.tip_bg == y.tip_bg &&
+                   x.tip_border == y.tip_border && x.tip_text == y.tip_text && x.font == y.font &&
+                   x.radius == y.radius && x.font_scale == y.font_scale && x.opacity == y.opacity && x.row_spacing == y.row_spacing;
+        };
+        Settings d;
+        const ThemeSet& l = d.theme_custom.light;
+        const ThemeSet& k = d.theme_custom.dark;
+        const bool defaults = d.theme == "auto" && l.bg == "#FBFBFC" && l.chip == "#FBFBFC" && l.strip_bg == "#FBFBFC" &&
+                              l.card == "#FBFBFC" && l.accent == "#1E54C7" && l.accent_soft == "#DCE7FD" && l.accent_strong == "#2F6FED" &&
+                              l.text == "#1C1C1E" && l.sub == "#7A7F87" && l.sel_bg == "#DCE7FD" && l.sel_text == "#1C1C1E" &&
+                              l.border == "#D7D8DB" && l.tip_bg == "#FFFFFF" && l.tip_border == "#C8C8CC" && l.tip_text == "#202020" &&
+                              l.radius == 8 && l.font_scale == 100 && l.opacity == 100 && l.row_spacing == 8 && l.font.empty() &&
+                              k.bg == "#2A2A2A" && k.chip == "#2A2A2A" && k.strip_bg == "#2A2A2A" && k.card == "#2A2A2A" &&
+                              k.accent == "#5B9BFF" && k.accent_soft == "#274070" && k.accent_strong == "#2F6FED" &&
+                              k.text == "#F2F2F7" && k.sub == "#9A9AA0" && k.sel_bg == "#274070" && k.sel_text == "#FFFFFF" &&
+                              k.border == "#414141" && k.tip_bg == "#2A2A2A" && k.tip_border == "#555555" && k.tip_text == "#F2F2F7" &&
+                              k.radius == 8 && k.font_scale == 100 && k.opacity == 100 && k.row_spacing == 8 && k.font.empty();
+        expect("theme: defaults match 084ca84", defaults ? u"yes" : u"no", u"yes");
+
+        Settings a;
+        a.theme = "custom";
+        a.theme_custom.light.bg = "#112233";
+        a.theme_custom.light.chip = "#445566";
+        a.theme_custom.light.strip_bg = "#778899";
+        a.theme_custom.light.card = "#AABBCC";
+        a.theme_custom.light.accent = "#123456";
+        a.theme_custom.light.accent_soft = "#234567";
+        a.theme_custom.light.accent_strong = "#345678";
+        a.theme_custom.light.text = "#010203";
+        a.theme_custom.light.sub = "#040506";
+        a.theme_custom.light.sel_bg = "#070809";
+        a.theme_custom.light.sel_text = "#0A0B0C";
+        a.theme_custom.light.border = "#0D0E0F";
+        a.theme_custom.light.tip_bg = "#111213";
+        a.theme_custom.light.tip_border = "#141516";
+        a.theme_custom.light.tip_text = "#171819";
+        a.theme_custom.light.font = "Yu Mincho";
+        a.theme_custom.light.radius = 18;
+        a.theme_custom.light.font_scale = 125;
+        a.theme_custom.light.opacity = 85;
+        a.theme_custom.light.row_spacing = 12;
+        a.theme_custom.dark.bg = "#101010";
+        a.theme_custom.dark.accent = "#FF8800";
+        a.theme_custom.dark.font = "Meiryo";
+        a.theme_custom.dark.radius = 6;
+        save_settings(work / "theme_settings.json", a);
+        Settings b;
+        load_settings(work / "theme_settings.json", b);
+        const bool rt = b.theme == "custom" && same_set(a.theme_custom.light, b.theme_custom.light) && same_set(a.theme_custom.dark, b.theme_custom.dark);
+        expect("theme: custom round-trip", rt ? u"yes" : u"no", u"yes");
+
+        write_file_atomic(work / "theme_bad.json",
+                          "{\"theme\":\"weird\",\"theme_custom\":{\"light\":{\"bg\":\"nope\",\"radius\":99,\"font_scale\":999,\"opacity\":1,\"row_spacing\":99},"
+                          "\"dark\":{\"accent\":\"#abcdef\"}}}");
+        Settings c;
+        load_settings(work / "theme_bad.json", c);
+        const bool cl = c.theme == "auto" && c.theme_custom.light.bg == "#FBFBFC" && c.theme_custom.light.radius == 32 &&
+                        c.theme_custom.light.font_scale == 200 && c.theme_custom.light.opacity == 20 && c.theme_custom.light.row_spacing == 24 &&
+                        c.theme_custom.dark.accent == "#ABCDEF";
+        expect("theme: bad values clamped and normalized", cl ? u"yes" : u"no", u"yes");
+
+        const std::string tj = theme_custom_json(a.theme_custom);
+        ThemeCustom im;
+        const bool imok = parse_theme_custom(tj, im) && same_set(a.theme_custom.light, im.light) && same_set(a.theme_custom.dark, im.dark);
+        expect("theme: export/import json round-trip", imok ? u"yes" : u"no", u"yes");
+        const bool act = &active_theme_set("custom", a.theme_custom, false) == &a.theme_custom.light &&
+                         &active_theme_set("custom", a.theme_custom, true) == &a.theme_custom.dark &&
+                         active_theme_set("light", a.theme_custom, true).bg == "#FBFBFC" &&
+                         active_theme_set("dark", a.theme_custom, false).bg == "#2A2A2A" &&
+                         active_theme_set("auto", a.theme_custom, true).bg == "#2A2A2A";
+        expect("theme: auto/light/dark/custom choice", act ? u"yes" : u"no", u"yes");
     }
 
     // ---- 配列 (同時押し・親指・空白シフト・3 キー、同梱の表が読めること) 2026-10-16
@@ -592,6 +740,191 @@ int main(int argc, char** argv) {
         if (!any_halfkana) printf("ok   migrate skip - (no halfkana)\n");
         else { printf("FAIL migrate skip -\n"); failures++; }
         printf("     shortcuts: %d\n", int(msime.size()));
+        {
+            const std::vector<std::pair<std::string, std::string>> custom = {{"Muhenkan", "ime_on"}, {"Muhenkan", "kana_cycle"}};
+            auto pick = [&](bool open) {
+                for (auto& p : custom)
+                    if (p.first == "Muhenkan" && shortcut_active(p.second, open, true)) return p.second;
+                return std::string();
+            };
+            if (pick(false) == "ime_on") printf("ok   shortcut ime_on off\n");
+            else { printf("FAIL shortcut ime_on off\n"); failures++; }
+            if (pick(true) == "kana_cycle") printf("ok   shortcut ime_on on falls through\n");
+            else { printf("FAIL shortcut ime_on on falls through\n"); failures++; }
+            if (!shortcut_active("ime_on", true, false) && !shortcut_active("ime_on", true, true) &&
+                shortcut_active("ime_off", true, false) && !shortcut_active("ime_off", true, true))
+                printf("ok   shortcut ime_on/off states\n");
+            else { printf("FAIL shortcut ime_on/off states\n"); failures++; }
+            auto pick_hira = [&](bool open) {
+                for (auto& p : msime)
+                    if (p.first == "Hiragana" && shortcut_active(p.second, open, true)) return p.second;
+                return std::string();
+            };
+            if (pick_hira(false) == "ime_on" && pick_hira(true).empty()) printf("ok   shortcut Hiragana ime_on off only\n");
+            else { printf("FAIL shortcut Hiragana ime_on off only\n"); failures++; }
+        }
+        expect_shortcut("shortcut default Ctrl long voice", msime, press_kind_key("Ctrl", PressKind::Long), "voice_input", true);
+        expect_shortcut("shortcut default Ctrl+Shift+Space voice", msime, "Ctrl+Shift+Space", "voice_input", true);
+    }
+
+    // ---- ショートカットの押し方 (1回・2回・3回・長押し) の保存形式と判定 (2026-12-25)
+    {
+        auto ok_line = [&](const char* name, bool ok) {
+            if (ok) printf("ok   %s\n", name);
+            else { printf("FAIL %s\n", name); failures++; }
+        };
+        ShortcutBinding b;
+        ok_line("press kind parse long",
+                parse_shortcut_binding("Ctrl@long=voice_input", b) && b.key == "Ctrl" && b.press == PressKind::Long &&
+                    b.func == "voice_input" && format_shortcut_binding(b) == "Ctrl@long=voice_input");
+        ok_line("press kind parse single (old format)",
+                parse_shortcut_binding("Ctrl+Shift+Space=voice_input", b) && b.key == "Ctrl+Shift+Space" && b.press == PressKind::Single &&
+                    format_shortcut_binding(b) == "Ctrl+Shift+Space=voice_input");
+        ok_line("press kind parse triple",
+                parse_shortcut_binding("F6@3=convert", b) && b.key == "F6" && b.press == PressKind::Triple && b.func == "convert");
+        ok_line("press kind parse double",
+                parse_shortcut_binding("Shift@2=ime_toggle", b) && b.key == "Shift" && b.press == PressKind::Double && b.func == "ime_toggle");
+        ok_line("press kind parse Ctrl+@ stays single",
+                parse_shortcut_binding("Ctrl+@=han_alpha", b) && b.key == "Ctrl+@" && b.press == PressKind::Single);
+        ok_line("press kind parse rejects broken", !parse_shortcut_binding("Ctrl@long", b) && !parse_shortcut_binding("=voice_input", b) &&
+                                                     !parse_shortcut_binding("Ctrl@long=", b));
+        const std::vector<std::pair<std::string, std::string>> kinds = {
+            {"Shift@2", "ime_toggle"}, {"F6@3", "convert"}, {"Ctrl@long", "voice_input"}, {"Ctrl+U", "hiragana"}};
+        Settings sa;
+        sa.shortcuts = kinds;
+        save_settings(work / "shortcut_kind_settings.json", sa);
+        Settings sb;
+        const bool loaded = load_settings(work / "shortcut_kind_settings.json", sb);
+        ok_line("press kind settings roundtrip", loaded && sb.shortcuts == kinds);
+        // 古い設定 (shortcuts_v 3) は元の割り当てをそのまま読み、Ctrl 長押しの既定だけを 1 回足す
+        {
+            std::ofstream f(work / "shortcut_old_settings.json");
+            f << "{\"keymap\":\"msime\",\"shortcuts_v\":3,\"shortcuts\":[\"Ctrl+U=hiragana\",\"Ctrl+Shift+Space=voice_input\"]}\n";
+        }
+        Settings old;
+        const bool old_loaded = load_settings(work / "shortcut_old_settings.json", old);
+        const bool old_ok = old_loaded && old.shortcuts.size() == 3 && old.shortcuts[0].first == "Ctrl+U" &&
+                            old.shortcuts[0].second == "hiragana" && old.shortcuts[1].first == "Ctrl+Shift+Space" &&
+                            old.shortcuts[2].first == press_kind_key("Ctrl", PressKind::Long) && old.shortcuts[2].second == "voice_input";
+        ok_line("press kind old settings keep entries and add default", old_ok);
+        save_settings(work / "shortcut_old_settings.json", old);
+        Settings old2;
+        load_settings(work / "shortcut_old_settings.json", old2);
+        ok_line("press kind old settings migration runs once", old2.shortcuts == old.shortcuts);
+        std::string saved_text;
+        if (std::ifstream f(work / "shortcut_old_settings.json", std::ios::binary); f) saved_text.assign(std::istreambuf_iterator<char>(f), {});
+        ok_line("press kind settings writes v4", saved_text.find("\"shortcuts_v\": 4") != std::string::npos);
+
+        const PressKey ctrl{SC_VK_CONTROL, false, false, false};
+        const PressKey shift{SC_VK_SHIFT, false, false, false};
+        const PressKey k_ctrl{'K', true, false, false};
+        auto has_trig = [](const std::vector<PressDetector::Trigger>& v, const PressKey& key, PressKind kind, bool release) {
+            for (auto& t : v) if (t.key == key && t.kind == kind && t.release == release) return true;
+            return false;
+        };
+        auto feed = [](PressDetector& d, uint32_t vk, bool down, uint64_t t) { return d.feed({vk, down, t}); };
+        {
+            PressDetector d;
+            d.add_binding(ctrl, PressKind::Long);
+            ok_line("detector only manages registered keys", d.manages(ctrl) && !d.manages(shift));
+            auto t0 = feed(d, SC_VK_CONTROL, true, 1000);
+            auto t1 = d.tick(1399);
+            auto t2 = d.tick(1400);
+            auto t3 = feed(d, SC_VK_CONTROL, false, 1450);
+            auto t4 = d.tick(1600);
+            ok_line("detector Ctrl long fires at 400ms",
+                    t0.empty() && t1.empty() && has_trig(t2, ctrl, PressKind::Long, false) && !has_trig(t2, ctrl, PressKind::Long, true) &&
+                        has_trig(t3, ctrl, PressKind::Long, true) && t4.empty());
+        }
+        {
+            PressDetector d;
+            d.add_binding(ctrl, PressKind::Long);
+            feed(d, SC_VK_CONTROL, true, 2000);
+            feed(d, 'C', true, 2100);
+            feed(d, 'C', false, 2120);
+            feed(d, SC_VK_CONTROL, false, 2200);
+            auto late = d.tick(2600);
+            ok_line("detector Ctrl+C cancels Ctrl long", late.empty());
+        }
+        {
+            PressDetector e;
+            e.add_binding(ctrl, PressKind::Single);
+            e.add_binding(ctrl, PressKind::Long);
+            feed(e, SC_VK_CONTROL, true, 3000);
+            feed(e, 'A', true, 3040);
+            auto a_up = feed(e, 'A', false, 3050);
+            auto c_up = feed(e, SC_VK_CONTROL, false, 3100);
+            auto e_out = e.tick(3500);
+            PressDetector f;
+            f.add_binding(ctrl, PressKind::Single);
+            f.add_binding(ctrl, PressKind::Long);
+            feed(f, SC_VK_CONTROL, true, 3000);
+            auto tap = feed(f, SC_VK_CONTROL, false, 3030);
+            ok_line("detector Ctrl used with another key is not a press",
+                    a_up.empty() && c_up.empty() && e_out.empty() && has_trig(tap, ctrl, PressKind::Single, false));
+        }
+        {
+            PressDetector d;
+            d.add_binding(ctrl, PressKind::Double);
+            auto a = feed(d, SC_VK_CONTROL, true, 0);
+            auto b1 = feed(d, SC_VK_CONTROL, false, 40);
+            auto c = feed(d, SC_VK_CONTROL, true, 150);
+            auto e = feed(d, SC_VK_CONTROL, false, 180);
+            ok_line("detector Ctrl double press (alone)", a.empty() && b1.empty() && c.empty() && has_trig(e, ctrl, PressKind::Double, false));
+            feed(d, SC_VK_CONTROL, true, 1000);
+            feed(d, SC_VK_CONTROL, false, 1030);
+            feed(d, 'A', true, 1100);
+            feed(d, 'A', false, 1120);
+            feed(d, SC_VK_CONTROL, true, 1200);
+            feed(d, SC_VK_CONTROL, false, 1230);
+            auto none = d.tick(1600);
+            ok_line("detector Ctrl double resets when another key is between", none.empty());
+        }
+        {
+            PressDetector d;
+            d.add_binding(k_ctrl, PressKind::Single);
+            d.add_binding(k_ctrl, PressKind::Double);
+            auto t0 = feed(d, SC_VK_CONTROL, true, 0);
+            auto t1 = feed(d, 'K', true, 10);
+            auto t2 = feed(d, 'K', false, 30);
+            auto single = d.tick(30 + PRESS_MULTI_WINDOW_MS - 1);
+            auto single2 = d.tick(30 + PRESS_MULTI_WINDOW_MS);
+            ok_line("detector single waits only for keys with double binding",
+                    t0.empty() && t1.empty() && t2.empty() && single.empty() && has_trig(single2, k_ctrl, PressKind::Single, false));
+            PressDetector e;
+            e.add_binding(k_ctrl, PressKind::Single);
+            e.add_binding(k_ctrl, PressKind::Double);
+            feed(e, SC_VK_CONTROL, true, 500);
+            feed(e, 'K', true, 510);
+            feed(e, 'K', false, 530);
+            feed(e, SC_VK_CONTROL, false, 540);
+            feed(e, SC_VK_CONTROL, true, 600);
+            feed(e, 'K', true, 610);
+            auto dbl = feed(e, 'K', false, 630);
+            ok_line("detector Ctrl+K double press", has_trig(dbl, k_ctrl, PressKind::Double, false));
+        }
+        {
+            PressDetector d;
+            d.add_binding(ctrl, PressKind::Triple);
+            feed(d, SC_VK_CONTROL, true, 0);
+            feed(d, SC_VK_CONTROL, false, 30);
+            feed(d, SC_VK_CONTROL, true, 100);
+            feed(d, SC_VK_CONTROL, false, 130);
+            feed(d, SC_VK_CONTROL, true, 200);
+            auto third = feed(d, SC_VK_CONTROL, false, 230);
+            ok_line("detector Ctrl triple press", has_trig(third, ctrl, PressKind::Triple, false));
+        }
+        {
+            PressDetector d;
+            d.add_binding(k_ctrl, PressKind::Long);
+            feed(d, SC_VK_CONTROL, true, 0);
+            feed(d, 'K', true, 10);
+            auto before = d.tick(409);
+            auto at = d.tick(410);
+            auto rel = feed(d, 'K', false, 450);
+            ok_line("detector Ctrl+K long press", before.empty() && has_trig(at, k_ctrl, PressKind::Long, false) &&
+                                                 has_trig(rel, k_ctrl, PressKind::Long, true));
+        }
     }
 
     auto lex = slurp(argv[1]);
@@ -633,10 +966,17 @@ int main(int argc, char** argv) {
         forget_all(d);   // 学習を全部消しても AI学習の重みは残る (消すのは AI学習を外すときだけ)
         if (other.ai_learn(u"", u"きしゃ", u"汽車") < 0 || !std::filesystem::exists(other.ai_file())) { printf("FAIL ai kept by forget_all\n"); failures++; }
         forget_ai_learn(d);   // 外すとき: 消したら初めの値に戻る
+        {   // 消したあとに開き直した窓は初めの値 (表記ごとの点数 ai_words.bin も消える)
+            Converter fresh;
+            fresh.open(lex.data(), lex.size(), model.data(), model.size(), 1);
+            fresh.set_ai_learn(d / "ai_learn.bin");
+            if (std::filesystem::exists(d / "ai_words.bin")) { printf("FAIL ai forget words\n"); failures++; }
+            expect("ai forget top", top(fresh, u"きしゃ"), base);
+            fresh.set_ai_learn({});
+        }
         const float lf = other.ai_learn(u"", u"きしゃ", u"汽車");
         if (std::fabs(lf - l0) < 1e-3f) printf("ok   ai forget: loss %.3f\n", lf);
         else { printf("FAIL ai forget: loss %.3f (first %.3f)\n", lf, l0); failures++; }
-        expect("ai forget top", top(ai, u"きしゃ"), base);
         other.set_ai_learn({});
         ai.set_ai_learn({});
         // 確定した文の記録があるところでオンにしたら、裏でまとめて学ぶ (2026-11-05)。2 回目は記録が変わっていないので学ばない
@@ -766,15 +1106,17 @@ int main(int argc, char** argv) {
             kawa = 0;
             for (auto& c : l.counts(u"かわ")) if (c.first == u"川") kawa = c.second;
             if (kawa != 4) { printf("FAIL learning restore %d\n", kawa); failures++; }
-            // 確定した文: 同意したときだけ書く・種類を指定して消せる・時間の指定でも消える
+            // 確定した文は残さない (12/25)。前の版が残した C 行は、種類を指定して消せる・時間の指定でも消える
             l.note_commit(u"かわ", u"川", u"前の\t文\n");
             std::string rec;
             read_file(d / RECENT_FILE, rec);
-            if (rec.find("\tC\t") == std::string::npos || rec.find(to_utf8(u"前の 文 ")) == std::string::npos) { printf("FAIL note_commit\n"); failures++; }
+            if (rec.find("\tC\t") != std::string::npos) { printf("FAIL note_commit writes\n"); failures++; }
+            auto old_c = [&] { recent_add(d, {"C", to_utf8(u"かわ"), to_utf8(u"川"), ""}); };
+            old_c();
             recent_drop(d, "C");
             read_file(d / RECENT_FILE, rec);
             if (rec.find("\tC\t") != std::string::npos) { printf("FAIL recent_drop\n"); failures++; }
-            l.note_commit(u"かわ", u"川", u"");
+            old_c();
             forget_recent(d, 2000, "LHSF");   // 変換の学習を消しても確定した文は残る
             read_file(d / RECENT_FILE, rec);
             if (rec.find("\tC\t") == std::string::npos) { printf("FAIL forget_recent kinds\n"); failures++; }
@@ -782,7 +1124,7 @@ int main(int argc, char** argv) {
             read_file(d / RECENT_FILE, rec);
             if (rec.find("\tC\t") != std::string::npos) { printf("FAIL forget_recent commit\n"); failures++; }
             // 記録だけ消す: 学習は残り、控えの行だけ無くなる
-            l.note_commit(u"かわ", u"川", u"");
+            old_c();
             const int cut = recent_cut(d, 0);
             read_file(d / RECENT_FILE, rec);
             if (cut < 1 || rec.find("\tC\t") != std::string::npos || l.counts(u"かわ").empty()) { printf("FAIL recent_cut %d\n", cut); failures++; }
@@ -1310,7 +1652,7 @@ int main(int argc, char** argv) {
         keys(c, "neko{sp}{enter}");
         c.take_commit();
         read_file(work / RECENT_FILE, rec);
-        if (rec.find("\tC\t") == std::string::npos) { printf("FAIL learn_log on\n"); failures++; }
+        if (rec.find("\tC\t") != std::string::npos) { printf("FAIL learn_log on writes\n"); failures++; }   // 12/25 から同意しても残さない
         c.options.secure_field = true;
         const size_t was = rec.size();
         keys(c, "neko{sp}{enter}");
@@ -2060,6 +2402,50 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ---- #75: 英数キーで入力中に英字をそのまま混ぜ、もう一度でかなに戻す
+    {
+        Composer s(&conv, &learning, &dict);
+        s.options.live_commit = false;
+        s.options.private_mode = true;
+        s.options.caps_alpha = false;
+        keys(s, "G{eisu}itHub{eisu}wo");
+        expect("eisu inline view", s.view().text, u"GitHubを");
+        if (s.pending_unconverted()) printf("ok   eisu pending unconverted\n");
+        else { printf("FAIL eisu pending unconverted\n"); failures++; }
+        keys(s, "{sp}");
+        {
+            const auto& cs = s.view().cands;
+            if (!cs.empty() && cs[0] == u"GitHubを") printf("ok   eisu conversion top GitHubを\n");
+            else {
+                printf("FAIL eisu conversion top: %s\n", cs.empty() ? "" : u8(cs[0]).c_str());
+                failures++;
+            }
+        }
+        keys(s, "{enter}");
+        expect("eisu commit GitHubを", s.take_commit(), u"GitHubを");
+        s.options.caps_alpha = true;
+        keys(s, "GitHub{eisu}wo");
+        expect("eisu ends caps alpha run", s.view().text, u"GitHubを");
+        keys(s, "{esc}{esc}");
+    }
+
+    // ---- #81: 未変換の打ちかけを保持する (フォーカス移動の持ち越し用)
+    {
+        Composer s(&conv, &learning, &dict);
+        s.options.live_commit = false;
+        s.options.private_mode = true;
+        keys(s, "k");
+        if (s.pending_unconverted() && s.view().text == u"k") printf("ok   pending unconverted k\n");
+        else { printf("FAIL pending unconverted k: [%s]\n", u8(s.view().text).c_str()); failures++; }
+        keys(s, "a");
+        expect("pending continues", s.view().text, u"か");
+        keys(s, "{esc}{esc}");
+        keys(s, "ka{sp}");
+        if (!s.pending_unconverted()) printf("ok   converted not pending\n");
+        else { printf("FAIL converted not pending\n"); failures++; }
+        keys(s, "{esc}{esc}");
+    }
+
     {   // 書き方の癖 (style.h): 覚えた書き方に 1 位を入れ替える。記録が少ない・半々なら入れ替えない
         StyleModel sm;
         sm.set_variants("できない\t出来ない\t出来る\t1\nこと\t事\t事\t2\n");
@@ -2566,6 +2952,174 @@ int main(int argc, char** argv) {
         }
 
         {
+            // 未知語学習で覚えた語は、ユーザー辞書の「未知語」パックに入れる。
+            const fs::path udf = work / "unknown_pack_dict.json";
+            const fs::path uf = work / "unknown_pack_words.json";
+            std::error_code ec;
+            fs::remove(udf, ec);
+            fs::remove(uf, ec);
+            UserDict ud(udf);
+            const int added = ud.add_missing({{u"あだち", u"足立"}, {u"あだち", u"足立"}}, UNKNOWN_WORD_PACK);
+            expect("unknown pack: add missing once", added == 1 ? u"1" : u"?", u"1");
+            expect("unknown pack: pack name and noun",
+                   ud.entries().size() == 1 && ud.entries()[0].pack == "未知語" && ud.entries()[0].pos == "noun" ? u"yes" : u"no", u"yes");
+            expect("unknown pack: existing manual entry skipped",
+                   ud.add(u"みしゅう", u"未収", "noun", "", "ゲーム").empty() &&
+                           ud.add_missing({{u"みしゅう", u"未収"}}, UNKNOWN_WORD_PACK) == 0 ? u"yes" : u"no",
+                   u"yes");
+            expect("unknown pack: remove only from 未知語",
+                   !ud.remove_from_pack(u"あだち", u"足立", "ゲーム") && ud.remove_from_pack(u"あだち", u"足立", UNKNOWN_WORD_PACK) ? u"yes" : u"no", u"yes");
+            UserDict again(udf);
+            again.refresh();
+            expect("unknown pack: other pack stays and entry persisted",
+                   again.entries().size() == 1 && again.entries()[0].pack == "ゲーム" ? u"yes" : u"no", u"yes");
+            fs::remove(udf, ec);
+
+            // しきい値に届いたとき・新語追加を確認したときに登録へ渡す (設定オフなら渡さない)
+            std::vector<u16> regs;
+            auto reg = [&](const std::vector<std::pair<u16, u16>>& items) {
+                for (auto& it : items) regs.push_back(it.first + u"|" + it.second);
+            };
+            UnknownWordLearner l(uf);
+            l.on_register = reg;
+            l.observe(u"あ", u"足", unknown);
+            l.observe(u"だち", u"立", unknown);
+            l.end_run(unknown);
+            expect("unknown pack: not registered after one assembly", regs.empty() ? u"yes" : u"no", u"yes");
+            l.observe(u"あ", u"足", unknown);
+            l.observe(u"だち", u"立", unknown);
+            l.end_run(unknown);
+            expect("unknown pack: registered at threshold", regs.size() == 1 && regs[0] == u"あだち|足立" ? u"yes" : u"no", u"yes");
+
+            regs.clear();
+            UnknownWordLearner l2;
+            l2.on_register = reg;
+            l2.note_abandoned_reading(u"おとまちうな");
+            l2.observe(u"おと", u"音", unknown);
+            l2.observe(u"まち", u"街", unknown);
+            l2.observe(u"うな", u"ウナ", unknown);
+            l2.end_run(unknown);
+            l2.confirm_inferred();
+            expect("unknown pack: confirmed proposal registered", regs.size() == 1 && regs[0] == u"おとまちうな|音街ウナ" ? u"yes" : u"no", u"yes");
+
+            regs.clear();
+            UnknownWordLearner l3;
+            l3.on_register = reg;
+            l3.note_abandoned_reading(u"おとまちうな");
+            l3.observe(u"おと", u"音", unknown);
+            l3.observe(u"まち", u"街", unknown);
+            l3.observe(u"うな", u"ウナ", unknown);
+            l3.end_run(unknown);
+            l3.confirm_inferred(u"おとまち", u"音街");
+            expect("unknown pack: edited confirmation registered", regs.size() == 1 && regs[0] == u"おとまち|音街" ? u"yes" : u"no", u"yes");
+
+            regs.clear();
+            UnknownWordLearner l4;
+            l4.on_register = reg;
+            l4.observe(u"あ", u"足", unknown);
+            l4.observe(u"だち", u"立", unknown);
+            l4.end_run(unknown);
+            l4.confirm_quasi(u"あだち", u"足立");
+            expect("unknown pack: quasi pick registered", regs.size() == 1 && regs[0] == u"あだち|足立" ? u"yes" : u"no", u"yes");
+
+            regs.clear();
+            UnknownWordLearner off;
+            off.on_register = reg;
+            off.learn = false;
+            off.observe(u"あ", u"足", unknown);
+            off.observe(u"だち", u"立", unknown);
+            off.end_run(unknown);
+            off.observe(u"あ", u"足", unknown);
+            off.observe(u"だち", u"立", unknown);
+            off.end_run(unknown);
+            expect("unknown pack: setting off stops registration", regs.empty() ? u"yes" : u"no", u"yes");
+            fs::remove(uf, ec);
+        }
+
+        {
+            // 読み込み時の移行: すでに学習済み (しきい値以上・確認済み) の語だけを一度だけ登録する
+            const fs::path uf = work / "unknown_migrate_words.json";
+            const fs::path udf = work / "unknown_migrate_dict.json";
+            std::error_code ec;
+            fs::remove(uf, ec);
+            fs::remove(udf, ec);
+            const std::string json =
+                "{"
+                "\"あだち\":{\"足立\":2},"
+                "\"おとまちうな\":{\"音街ウナ\":{\"count\":1,\"inferred\":true,\"level\":\"high\"}},"
+                "\"かける\":{\"翔\":1}"
+                "}";
+            write_file_atomic(uf, json);
+            UserDict ud(udf);
+            UnknownWordLearner l(uf);
+            l.on_register = [&](const std::vector<std::pair<u16, u16>>& items) { ud.add_missing(items, UNKNOWN_WORD_PACK); };
+            l.learn = false;
+            l.refresh();
+            expect("unknown migrate: setting off does not add", ud.entries().empty() ? u"yes" : u"no", u"yes");
+            l.learn = true;
+            l.refresh();
+            auto has_pack = [&](const u16& r, const u16& s) {
+                for (auto& e : ud.entries())
+                    if (e.reading == r && e.word == s && e.pack == "未知語") return true;
+                return false;
+            };
+            expect("unknown migrate: threshold and confirmed only",
+                   ud.entries().size() == 2 && has_pack(u"あだち", u"足立") && has_pack(u"おとまちうな", u"音街ウナ") &&
+                           !has_pack(u"かける", u"翔") ? u"yes" : u"no",
+                   u"yes");
+            l.refresh();
+            UnknownWordLearner l2(uf);
+            l2.on_register = [&](const std::vector<std::pair<u16, u16>>& items) { ud.add_missing(items, UNKNOWN_WORD_PACK); };
+            l2.refresh();
+            expect("unknown migrate: added once", ud.entries().size() == 2 ? u"yes" : u"no", u"yes");
+            fs::remove(uf, ec);
+            fs::remove(udf, ec);
+        }
+
+        {
+            // 候補から消す: 学習を忘れて、未知語パックの登録も外す
+            const fs::path udf = work / "unknown_delete_dict.json";
+            const fs::path uf = work / "unknown_delete_words.json";
+            const fs::path lf = work / "unknown_delete_learned.json";
+            std::error_code ec;
+            fs::remove(udf, ec);
+            fs::remove(uf, ec);
+            fs::remove(lf, ec);
+            UserDict ud(udf);
+            expect("unknown delete: seed 未知語 entry",
+                   ud.add(u"かわ", u"河", "noun", "", UNKNOWN_WORD_PACK).empty() &&
+                       ud.entries().size() == 1 && ud.entries()[0].pack == "未知語" ? u"yes" : u"no",
+                   u"yes");
+            write_file_atomic(uf, "{\"かわ\":{\"河\":2}}");
+            Learning ul(lf);
+            Composer uc(&conv, &ul, &ud, uf);
+            uc.options.live_commit = false;
+            keys(uc, "kawa{sp}");
+            int at = -1;
+            const auto& cs = uc.view().cands;
+            for (size_t i = 0; i < cs.size(); i++) if (cs[i] == u"河") at = int(i);
+            expect("unknown delete: candidate present", at >= 0 ? u"yes" : u"no", u"yes");
+            if (at >= 0) uc.select_candidate(at);
+            KeyEvent del;
+            del.key = Key::Delete;
+            del.ctrl = true;
+            uc.press(del);
+            ud.refresh();
+            bool still = false;
+            for (auto& w : ud.lookup(u"かわ")) still |= w == u"河";
+            expect("unknown delete: 未知語 pack entry removed", !still ? u"yes" : u"no", u"yes");
+            UnknownWordLearner chk(uf);
+            chk.refresh();
+            bool offered = false;
+            for (auto& w : chk.candidates(u"かわ")) offered |= w == u"河";
+            expect("unknown delete: learner forgotten", !offered && chk.count(u"かわ", u"河") == 0 ? u"yes" : u"no", u"yes");
+            keys(uc, "{esc}{esc}{esc}");
+            fs::remove(udf, ec);
+            fs::remove(uf, ec);
+            fs::remove(lf, ec);
+        }
+
+        {
             // 実際の打鍵: しゅんち を Esc で捨ててから しゅん→俊・ち→値 と組み立て、次の ね を始めると知らせが出る。
             // 検証をモデルの候補順に左右されないよう、ユーザー辞書で 俊・値 を先頭にし、しゅんち の結合候補 (俊値) を
             // 上位 30 個の外に置く (標準モデルでは 俊値 がちょうど 30 位に入り、既知の語と見なされるため)。
@@ -2622,6 +3176,12 @@ int main(int argc, char** argv) {
                            learned.count(u"しゅんち", u"俊値") == 2 && learned.is_inferred(u"しゅんち", u"俊値") &&
                                learned.level(u"しゅんち", u"俊値") == Confidence::High ? u"yes" : u"no",
                            u"yes");
+                    udict.refresh();
+                    bool registered = false;
+                    for (auto& e : udict.entries())
+                        registered |= e.reading == u"しゅんち" && e.word == u"俊値" && e.pack == UNKNOWN_WORD_PACK && e.pos == "noun";
+                    expect("unknown notice: registered in 未知語 pack", registered ? u"yes" : u"no", u"yes");
+                    expect("unknown notice: remove 未知語 pack entry", udict.remove_from_pack(u"しゅんち", u"俊値", UNKNOWN_WORD_PACK) ? u"yes" : u"no", u"yes");
                 }
                 {
                     fs::remove(uf, ec);
@@ -2650,6 +3210,12 @@ int main(int argc, char** argv) {
                                chk.level(u"しゅん", u"俊値") == Confidence::High &&
                                chk.count(u"しゅんち", u"俊値") == 1 && !chk.is_inferred(u"しゅんち", u"俊値") ? u"yes" : u"no",
                            u"yes");
+                    udict.refresh();
+                    bool edited_registered = false;
+                    for (auto& e : udict.entries())
+                        edited_registered |= e.reading == u"しゅん" && e.word == u"俊値" && e.pack == UNKNOWN_WORD_PACK && e.pos == "noun";
+                    expect("unknown notice: edited pair registered", edited_registered ? u"yes" : u"no", u"yes");
+                    udict.remove_from_pack(u"しゅん", u"俊値", UNKNOWN_WORD_PACK);
                 }
                 {
                     fs::remove(uf, ec);
@@ -2938,6 +3504,21 @@ int main(int argc, char** argv) {
                 if (again.view().cand_open && !has(again.view().cands, fork)) printf("ok   hidden fork stays hidden\n");
                 else { printf("FAIL hidden fork is back\n"); failures++; }
             }
+            {   // 文節の候補に足す日付も、消したら次の変換で出ない
+                hl.clear();
+                Composer pc(&hc, &hl, &hd), again(&hc, &hl, &hd);
+                keys(pc, "kyouno{sp}{S-left}{sp}");
+                const View v = pc.view();
+                const size_t at = size_t(std::find(v.cand_notes.begin(), v.cand_notes.end(), u16(u"日付")) - v.cand_notes.begin());
+                if (at >= v.cands.size()) { printf("FAIL hidden date: no date\n"); failures++; }
+                else {
+                    pc.select_candidate(int(at));
+                    pc.press(del);
+                    keys(again, "kyouno{sp}{S-left}{sp}");
+                    if (again.view().cand_open && !has(again.view().cands, v.cands[at])) printf("ok   hidden date stays hidden: %s\n", u8(v.cands[at]).c_str());
+                    else { printf("FAIL hidden date is back: %s\n", u8(v.cands[at]).c_str()); failures++; }
+                }
+            }
             {   // 文節を伸び縮みさせて変換し直しても戻らない
                 hl.clear();
                 hl.hide(u"わたる", u"渡る", false);
@@ -2969,6 +3550,49 @@ int main(int argc, char** argv) {
             else keys(pc, "{up}");
             if (pc.view().spans.size() == n + 1 && pc.view().text.find(fork) == u16::npos) printf("ok   leave the fork (%s): %s\n", mouse ? "mouse" : "key", u8(segs_of(pc.view())).c_str());
             else { printf("FAIL leave the fork (%s): %s\n", mouse ? "mouse" : "key", u8(segs_of(pc.view())).c_str()); failures++; }
+        }
+    }
+
+    {   // 辞書の長い複合語は、空白の変換で辞書の語ごとの文節に分ける (表記は変えない。ユーザー 2026-12-25)
+        Composer c(&conv, &learning, &dict);
+        c.options.live_commit = false;
+        c.options.private_mode = true;
+        keys(c, "sizengengosyori{sp}");
+        expect("compound split keeps text", c.view().text, u"自然言語処理");
+        keys(c, "{right}");
+        expect("compound split second segment", [&] { const View& v = c.view(); for (auto& sp : v.spans) if (sp.kind == SpanKind::Focused) return v.text.substr(size_t(sp.start), size_t(sp.len)); return u16(); }(), u"言語");
+        keys(c, "{esc}{esc}");
+        c.take_commit();
+        keys(c, "sinkansen{sp}");
+        expect("short compound not split", [&] { const View& v = c.view(); for (auto& sp : v.spans) if (sp.kind == SpanKind::Focused) return v.text.substr(size_t(sp.start), size_t(sp.len)); return u16(); }(), u"新幹線");
+        keys(c, "{esc}{esc}");
+        c.take_commit();
+    }
+    {   // 打ち間違いの直し: 直した区間に重なる読みがユーザー辞書の語なら直さない (システム辞書の語は AI に任せる)
+        Converter tc;
+        if (!tc.open(lex.data(), lex.size(), model.data(), model.size(), 1)) { printf("FAIL typo keeps dictionary word open\n"); failures++; }
+        else {
+            UserDict::Form uf;
+            uf.reading = u"もと";
+            uf.surface = u"モト";
+            uf.tmpl_reading = u"ねこ";
+            uf.tmpl_surface = u"猫";
+            tc.set_user_words({uf});
+            tc.set_suggest(true);
+            tc.set_typo(true, -10.f);
+            const Conversion fixed = tc.convert(u"", u"もと", 10);
+            const auto spans = tc.typo_spans();
+            tc.set_typo(false);
+            const Conversion typed = tc.convert(u"", u"もと", 10);
+            bool typo_sugg = false;
+            for (int k : fixed.sugg_kinds) typo_sugg = typo_sugg || k == 1 || k == 8;
+            if (!typo_sugg && spans.empty() && fixed.cands == typed.cands)
+                printf("ok   typo keeps user word: %s\n", u8(fixed.cands.empty() ? u16() : fixed.cands[0]).c_str());
+            else {
+                printf("FAIL typo keeps dictionary word: sugg %d spans %zu cands %zu/%zu\n",
+                       typo_sugg ? 1 : 0, spans.size(), fixed.cands.size(), typed.cands.size());
+                failures++;
+            }
         }
     }
 

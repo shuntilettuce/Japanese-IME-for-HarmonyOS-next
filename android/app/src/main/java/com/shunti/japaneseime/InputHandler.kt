@@ -154,6 +154,12 @@ class InputHandler(
             learning.recordChoice(r, s, null, -1)
             saveLearningSoon()
         }
+        UnknownWordLearner.onRegister = { pairs ->
+            if (pairs.isNotEmpty() && userDict.addMissing(pairs, UnknownWordLearner.UNKNOWN_PACK) > 0) {
+                host.learningChanged()
+            }
+        }
+        UnknownWordLearner.registerLearnedWords()
         UnknownWordLearner.onInferred = { _, _ ->
             host.saveUnknownWords()
             val p = UnknownWordLearner.pendingProposal()
@@ -437,6 +443,14 @@ class InputHandler(
         inputState = InputState.COMPOSING
         conversionEnd = 0
         afterTyped()
+    }
+
+    /**
+     * 句読点のキー (、。！？… と英数の , . など)。何も打っていない時は、設定「句読点を入力中の文字にする」がオンなら入力中の文字に
+     * (続けて打った字と一緒に変換・確定する。issue #88)、オフなら前と同じくすぐ確定する
+     */
+    fun handlePunctKey(p: String) {
+        if (inputState == InputState.IDLE && !settings.punctComposing) insertText(p) else handleDirectKana(p)
     }
 
     /** 入力を始めるとき: 文脈 (カーソルの左) を読み、確定の後の帯を消す */
@@ -777,7 +791,9 @@ class InputHandler(
         learning.save()
         UnknownWordLearner.forget(reading, surface)
         host.saveUnknownWords()
-        userDict.list().filter { it.reading == reading && it.word == surface }.forEach { userDict.remove(it) }
+        val removed = userDict.list().filter { it.reading == reading && it.word == surface }
+        removed.forEach { userDict.remove(it) }
+        if (removed.isNotEmpty()) host.learningChanged()
         if (bunsetsu) {
             // 文節の今の表記は候補の一覧とは別に持っているので、それを消したら残った候補の先頭に替える
             if (bChosen[bCur] == surface) {
@@ -1058,6 +1074,8 @@ class InputHandler(
         selectedCandidateIndex = 0
         bSegs.clear()
         bChosen.clear()
+        bTails.clear()
+        bNonLearning.clear()
         bCur = 0
         inputState = InputState.IDLE
         host.render()
@@ -1099,6 +1117,8 @@ class InputHandler(
     // ---------------------------------------------------------------- 文節 (HarmonyOS 版 handleBunsetsu と同じ動き)
     private val bSegs = ArrayList<String>()     // 文節ごとの読み
     private val bChosen = ArrayList<String>()   // 文節ごとの今の表記
+    private val bTails = ArrayList<String>()    // 文節の末尾の付属語 (かなだけの語をまとめた分) の読み
+    private val bNonLearning = ArrayList<HashSet<String>>()   // 文節ごとの、選んでも学習しない候補 (日付・数字・絵文字・提案)
     private var bCur = 0
 
     /** 空白キーで文節に分けられるか (2 字以上の入力中で、AI 変換が使えるとき) */
@@ -1141,10 +1161,14 @@ class InputHandler(
         val top = r.cands.firstOrNull() ?: reading
         bSegs.clear()
         bChosen.clear()
+        bTails.clear()
+        bNonLearning.clear()
         // 数字にする・打ち間違いを直すなどで 1 位が差し替わると、語の区切りが 1 位と合わない。切ると字が欠けるので 1 文節に
         if (r.ends.isEmpty() || r.lens.sum() != top.length) {
             bSegs.add(reading)
             bChosen.add(top)
+            bTails.add("")
+            bNonLearning.add(HashSet())
             return
         }
         var rs = 0
@@ -1158,36 +1182,189 @@ class InputHandler(
             if (bSegs.isNotEmpty() && surf.isNotEmpty() && surf.all { it in 'ぁ'..'ゖ' || it == 'ー' } && seg !in BUNSETSU_PUNCT) {
                 bSegs[bSegs.size - 1] += seg
                 bChosen[bChosen.size - 1] += surf
+                bTails[bTails.size - 1] += seg
             } else {
-                bSegs.add(seg)
-                bChosen.add(surf)
+                // 辞書の長い複合語は辞書の語ごとに分ける (自然言語処理 → 自然|言語|処理。ユーザー辞書の語は分けない)
+                val parts = if (userDict.lookup(seg).contains(surf)) null
+                    else BunsetsuExtras.splitCompound(seg, surf) { pr, ps -> ai.hasWord(pr, ps) }
+                for ((pr, ps) in parts ?: listOf(seg to surf)) {
+                    bSegs.add(pr)
+                    bChosen.add(ps)
+                    bTails.add("")
+                    bNonLearning.add(HashSet())
+                }
             }
         }
         if (rs < reading.length) {   // 区切りが読みの終わりまで届いていなければ、残りを最後の文節に
-            bSegs[bSegs.size - 1] += reading.substring(rs)
-            bChosen[bChosen.size - 1] += reading.substring(rs)
+            val rest = reading.substring(rs)
+            bSegs[bSegs.size - 1] += rest
+            bChosen[bChosen.size - 1] += rest
+            bTails[bTails.size - 1] += rest
         }
     }
 
-    /** i 番目の文節の候補: 今の表記を先頭に、前の文節 (今の表記) を文脈にして AI 変換した候補 */
+    /** i 番目の文節の読みと、末尾の付属語の読み (かなだけの語をまとめた分)。分からなければ末尾は空 */
+    private fun bunsetsuHeadTail(i: Int): Pair<String, String> =
+        BunsetsuExtras.headTail(bSegs[i], bTails.getOrNull(i).orEmpty())
+
+    /** i 番目の文節の候補 (日付・数字・ユーザー辞書・学習順・絵文字/顔文字/提案)。今の表記を必ず先頭に、前の文節を文脈にして変換 */
     private fun bunsetsuCandidates(i: Int): List<String> {
         val seg = bSegs[i]
+        val (head, tail) = bunsetsuHeadTail(i)
         val left = ctx + bChosen.take(i).joinToString("")
+        val r = host.ai?.convertNow(left, seg, 30)
+        val out = ArrayList<String>()
+        val nonLearning = HashSet<String>()
+        var insAt = 0
+        fun addUnique(s: String) {
+            if (s !in out) out.add(s)
+        }
+        fun addAt(s: String, nonLearn: Boolean = false) {
+            if (s !in out) out.add(minOf(insAt, out.size), s)
+            if (nonLearn) nonLearning.add(s)
+        }
+        r?.cands?.forEach { if (renderable(it)) addUnique(it) }
+        addUnique(seg)
+        addUnique(toKatakana(seg))
+        // 学習した未知語は 1 位のすぐ後ろに (読み全体と、頭+付属語の両方)
+        insAt = if (out.isNotEmpty()) 1 else 0
+        val unknownReadings = ArrayList<Pair<String, String>>()
+        unknownReadings.add(seg to "")
+        if (tail.isNotEmpty()) unknownReadings.add(head to tail)
+        for ((reading, suffix) in unknownReadings) {
+            for (u in UnknownWordLearner.candidates(reading)) addAt(u + suffix)
+        }
+        // 日付・時刻と数字の書き換えは 1 位のすぐ後ろに。頭の読みに付属語をつなげて出す (今日の -> 12月25日の)
+        val now = Calendar.getInstance()
+        for (d in BunsetsuExtras.withSuffix(DateTimePredictor.predict(head, now) + NumberFormatter.predict(head), tail)) {
+            addAt(d, true)
+        }
+        if (tail.isNotEmpty()) {
+            for (d in DateTimePredictor.predict(seg, now) + NumberFormatter.predict(seg)) addAt(d, true)
+        }
+        // 括弧は全種類 (文全体と同じ読みで引く)
+        val brackets = Brackets.variants(seg)
+        if (brackets.firstOrNull() == seg) {
+            val rest = out.filter { it !in brackets }
+            out.clear()
+            out.addAll(brackets)
+            out.addAll(rest)
+            insAt = minOf(insAt, out.size)
+        } else {
+            for (b in brackets) {
+                val at = out.indexOf(b)
+                if (at in 0 until insAt) continue
+                if (at >= 0) out.removeAt(at)
+                out.add(minOf(insAt, out.size), b)
+                insAt++
+            }
+        }
+        preferGreetings(seg, out)
+        // ユーザー辞書に登録した語は先頭に (読み全体と、頭+付属語)
+        val user = LinkedHashSet<String>()
+        user.addAll(userDict.lookup(seg))
+        if (tail.isNotEmpty()) for (w in userDict.lookup(head)) user.add(w + tail)
+        if (user.isNotEmpty()) {
+            val next = ArrayList<String>()
+            next.addAll(user)
+            for (c in out) if (c !in user) next.add(c)
+            out.clear()
+            out.addAll(next)
+        }
+        // メールアドレス: @ の後ろにドメインの候補 + 半角 @
+        var emailAt = minOf(1, out.size)
+        for (m in emailCompletions(seg)) if (m !in out) {
+            out.add(minOf(emailAt, out.size), m)
+            emailAt++
+        }
+        val fwAt = out.indexOf("＠")
+        if (fwAt >= 0 && "@" !in out) out.add(fwAt, "@")
+        // 絵文字・顔文字は後ろに (辞書の表 + エンジンの提案)。読みの頭に付属語をつなげる
+        val emojiReadings = ArrayList<Pair<String, String>>()
+        emojiReadings.add(seg to "")
+        if (tail.isNotEmpty()) emojiReadings.add(head to tail)
+        for ((reading, suffix) in emojiReadings) {
+            for (e in (tables.EMOJI_MAP[reading] ?: emptyList()) + (tables.KAOMOJI_MAP[reading] ?: emptyList())) {
+                val x = e + suffix
+                addUnique(x)
+                nonLearning.add(x)
+            }
+        }
+        // エンジンの提案 (絵文字・顔文字・記号・日付・英単語・住所・打ち間違いの直し)。選んでも学習しない
+        val aiTop = r?.cands?.firstOrNull() ?: ""
+        for ((kind, s) in r?.sugg.orEmpty()) {
+            if (kind == 8) continue   // 1 位にした打ち間違いの直し (候補の帯で “ ” に囲む)
+            val x = if (kind == 9 && tail.isNotEmpty()) s + tail else s
+            addUnique(x)
+            if (BunsetsuExtras.isSuggestionKindNonLearning(kind, x, aiTop, seg)) nonLearning.add(x)
+        }
+        // 学習した順 (文節の読みで。モデルの 1 位を覆さない範囲で)
+        var list = ArrayList(learning.applyLearnedOrder(seg, out))
+        // 準候補も末尾に
+        val quasi = bunsetsuQuasi(i)
+        for (q in quasi) if (q !in list) list.add(q)
+        // 半角カタカナはいちばん後ろに
+        val fullKata = toKatakana(seg)
+        val half = toHalfKatakana(fullKata)
+        if (half != fullKata && half !in list) list.add(half)
+        list = ArrayList(list.filter { renderable(it) })
+        // 読みのままの形は 5 番目までに必ず出す (文全体と同じ)
+        BunsetsuExtras.readingWithinFirstFive(list, seg)
+        // 今の表記は必ず先頭 (選んでいない文節の見た目と揃える)
+        val cur = bChosen[i]
+        list = ArrayList(BunsetsuExtras.withCurrentFirst(list, cur))
+        if (i < bNonLearning.size) bNonLearning[i] = nonLearning
+        return list
+    }
+
+    /** i 番目の文節の準候補 (読み全体と、頭+付属語) */
+    private fun bunsetsuQuasi(i: Int): List<String> {
+        val seg = bSegs[i]
+        val (head, tail) = bunsetsuHeadTail(i)
         val out = LinkedHashSet<String>()
-        out.add(bChosen[i])
-        host.ai?.convertNow(left, seg, 30)?.cands?.forEach { if (renderable(it)) out.add(it) }
-        out.add(seg)
-        out.add(toKatakana(seg))
+        for (q in UnknownWordLearner.quasiCandidates(seg)) out.add(q)
+        if (tail.isNotEmpty()) for (q in UnknownWordLearner.quasiCandidates(head)) out.add(q + tail)
         return out.toList()
+    }
+
+    /** i 番目の文節で text を選んだとき、学習しない候補か (日付・数字・絵文字・顔文字・提案。文全体と同じ決まり) */
+    private fun bunsetsuIsNonLearning(i: Int, text: String): Boolean {
+        if (text in (bNonLearning.getOrNull(i) ?: emptySet())) return true
+        if (i >= bSegs.size) return false
+        val seg = bSegs[i]
+        val (head, tail) = bunsetsuHeadTail(i)
+        val now = Calendar.getInstance()
+        if (BunsetsuExtras.isDateOrNumber(head, tail, text, now)) return true
+        if (tail.isNotEmpty()) {
+            if (text in DateTimePredictor.predict(seg, now)) return true
+            if (text in NumberFormatter.predict(seg)) return true
+            if (tables.EMOJI_MAP[head]?.any { it + tail == text } == true) return true
+            if (tables.KAOMOJI_MAP[head]?.any { it + tail == text } == true) return true
+            if (tables.EMOJI_MAP[seg]?.contains(text) == true) return true
+            if (tables.KAOMOJI_MAP[seg]?.contains(text) == true) return true
+        } else {
+            if (tables.EMOJI_MAP[seg]?.contains(text) == true) return true
+            if (tables.KAOMOJI_MAP[seg]?.contains(text) == true) return true
+        }
+        return false
     }
 
     private fun showBunsetsu() {
         candidates = Suppressed.filter(bSegs[bCur], bunsetsuCandidates(bCur))   // 削除した候補を外す (HarmonyOS 版と同じ)
-        val flags = UnknownWordLearner.inferredFlags(bSegs[bCur], candidates)
+        val (head, tail) = bunsetsuHeadTail(bCur)
+        val fullFlags = UnknownWordLearner.inferredFlags(bSegs[bCur], candidates)
+        val flags = BooleanArray(candidates.size)
+        for (i in candidates.indices) {
+            flags[i] = fullFlags[i]
+            if (!flags[i] && tail.isNotEmpty() && candidates[i].endsWith(tail)) {
+                val base = candidates[i].dropLast(tail.length)
+                if (base.isNotEmpty() && UnknownWordLearner.inferredFlags(head, listOf(base))[0]) flags[i] = true
+            }
+        }
         val inferred = ArrayList<String>()
         for (i in candidates.indices) if (flags[i]) inferred.add(candidates[i])
         inferredCandidates = inferred
-        quasiCandidates = emptyList()
+        quasiCandidates = bunsetsuQuasi(bCur)
         selectedCandidateIndex = 0
         showComposing()
         host.render()
@@ -1209,6 +1386,8 @@ class InputHandler(
     private fun leaveBunsetsu() {
         bSegs.clear()
         bChosen.clear()
+        bTails.clear()
+        bNonLearning.clear()
         bCur = 0
         inputState = InputState.COMPOSING
         selectedCandidateIndex = 0
@@ -1227,11 +1406,15 @@ class InputHandler(
             var r0 = 0
             for (i in bSegs.indices) {
                 val lid = if (pw.isEmpty()) -1 else Pos.headLid(pw, r0)
-                val u = if (bSegs[i] == bChosen[i]) learning.confirm(bSegs[i], bChosen[i], left, lid) else learning.recordChoice(bSegs[i], bChosen[i], left, lid)
+                val chosen = bChosen[i]
+                val nonLearning = bunsetsuIsNonLearning(i, chosen)
+                val u = if (nonLearning) null
+                    else if (bSegs[i] == chosen) learning.confirm(bSegs[i], chosen, left, lid)
+                    else learning.recordChoice(bSegs[i], chosen, left, lid)
                 if (u != null) done.add(u)
-                left += bChosen[i]
+                left += chosen
                 r0 += bSegs[i].length
-                UnknownWordLearner.observe(bSegs[i], bChosen[i]) { r, s -> isKnownConversion(r, s) }
+                if (!nonLearning) UnknownWordLearner.observe(bSegs[i], chosen) { r, s -> isKnownConversion(r, s) }
             }
             host.saveUnknownWords()
         }

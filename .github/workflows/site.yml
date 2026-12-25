@@ -1,0 +1,35 @@
+# 公式サイト (site/) を GitHub Pages に出す
+name: site
+on:
+  push:
+    branches: [claude/harmonyos-japanese-ime-app-3OaxO]
+    paths: ['site/**', 'docs/**', '.github/workflows/site.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      # 前に docs/ から出していたページ (プライバシーポリシー・辞書パックの編集) も同じアドレスで出す。
+      # docs/ を前と同じ Jekyll で作り、その上に site/ を重ねる (トップは site/ の物)
+      - uses: actions/jekyll-build-pages@v1
+        with:
+          source: ./docs
+          destination: ./_out
+      - run: sudo chown -R "$(id -u)" _out && cp -r site/. _out/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _out
+      - id: deploy
+        uses: actions/deploy-pages@v4

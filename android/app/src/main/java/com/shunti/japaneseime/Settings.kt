@@ -97,6 +97,11 @@ class Settings(context: Context) {
         get() = p.getBoolean("liveDisplay", false)
         set(v) = p.edit().putBoolean("liveDisplay", v).apply()
 
+    /** 何も打っていない時の句読点 (、。！？…) を、すぐ確定せず入力中の文字にする (issue #88。Gboard・ATOK と同じ。既定はオン) */
+    var punctComposing: Boolean
+        get() = p.getBoolean("punctComposing", true)
+        set(v) = p.edit().putBoolean("punctComposing", v).apply()
+
     /** ライブ変換の遅延: 打つ手が止まってから変換する (PC 版の live_wait と同じ。2026-12-06) */
     var liveWait: Boolean
         get() = p.getBoolean("liveWait", false)

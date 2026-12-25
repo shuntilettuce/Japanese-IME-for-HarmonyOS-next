@@ -380,6 +380,37 @@ Copyright (c) 2018 綾木健一郎
 ソフトウェアは「現状のまま」で、明示であるか暗黙であるかを問わず、何らの保証もなく提供されます。ここでいう保証とは、商品性、特定の目的への適合性、および権利非侵害についての保証も含みますが、それに限定されるものではありません。 作者または著作権者は、契約行為、不法行為、またはそれ以外であろうと、ソフトウェアに起因または関連し、あるいはソフトウェアの使用またはその他の扱いによって生じる一切の請求、損害、その他の義務について何らの責任も負わないものとします。
 ```
 
+## TUINAZIK romaji table (file: `desktop/layouts/tuinazik.tsv`) — MIT
+
+Source: TuinazooKey (https://github.com/kisaragi-an/TuinazooKey),
+`crates/core/data/romaji_tables.tsv` section `#tuinazik` and
+`crates/core/data/tuinazik_pack.tsv`. TUINAZIK is an extension of AZIK by
+Kiyoshi Kimura (木村清). Copyright (c) 如月ついな (with 大辺璃 紗季).
+
+```
+MIT License
+
+Copyright (c) 如月ついな (with 大辺璃 紗季)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## FUTO Swipe dataset (training data for the glide key-probability network `glide_nn.bin` and word frequencies in `glide_en.tsv`; the network is trained by shuntilettuce, FUTO's weights are not used) — MIT
 
 https://swipe.futo.org/

@@ -33,6 +33,8 @@ export interface KeyboardSettings {
   voiceEnabled: boolean;
   // 声の入力の学習 (β、既定オフ)
   voiceLearn: boolean;
+  // 何も打っていない時の句読点を、すぐ確定せず入力中の文字にする (issue #88。Android 版の punctComposing と同じ、既定オン)
+  punctComposing: boolean;
   // キーを押したときに短く振動させるか。
   hapticEnabled: boolean;
   // 振動の強さ: 0 弱, 1 中, 2 強
@@ -128,6 +130,7 @@ const DEFAULTS: KeyboardSettings = {
   inferReadings: true,
   voiceEnabled: false,
   voiceLearn: false,
+  punctComposing: true,
   hapticEnabled: false,
   hapticStrength: 0,
   separateSuggest: true,
@@ -185,6 +188,7 @@ export class SettingsStore {
       const inferReadings = await prefs.get('inferReadings', DEFAULTS.inferReadings);
       const voiceEnabled = await prefs.get('voiceEnabled', DEFAULTS.voiceEnabled);
       const voiceLearn = await prefs.get('voiceLearn', DEFAULTS.voiceLearn);
+      const punctComposing = await prefs.get('punctComposing', DEFAULTS.punctComposing);
       const haptic = await prefs.get('hapticEnabled', DEFAULTS.hapticEnabled);
       const hapticStrength = await prefs.get('hapticStrength', DEFAULTS.hapticStrength);
       const separateSuggest = await prefs.get('separateSuggest', DEFAULTS.separateSuggest);
@@ -231,6 +235,7 @@ export class SettingsStore {
         inferReadings: inferReadings !== false,
         voiceEnabled: voiceEnabled === true,
         voiceLearn: voiceLearn === true,
+        punctComposing: punctComposing !== false,
         hapticEnabled: haptic === true,
         hapticStrength: Math.min(2, Math.max(0, Math.round(Number(hapticStrength)))),
         separateSuggest: separateSuggest !== false,
@@ -274,6 +279,7 @@ export class SettingsStore {
         inferReadings: DEFAULTS.inferReadings,
         voiceEnabled: DEFAULTS.voiceEnabled,
         voiceLearn: DEFAULTS.voiceLearn,
+        punctComposing: DEFAULTS.punctComposing,
         hapticEnabled: DEFAULTS.hapticEnabled,
         hapticStrength: DEFAULTS.hapticStrength,
         separateSuggest: DEFAULTS.separateSuggest,
@@ -401,6 +407,15 @@ export class SettingsStore {
     try {
       const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
       await prefs.put('voiceLearn', enabled);
+      await prefs.flush();
+    } catch (_e) {}
+  }
+
+  static async savePunctComposing(context: common.Context, enabled: boolean): Promise<void> {
+    InputLog.recordSetting('punctComposing', String(enabled));
+    try {
+      const prefs = await dataPreferences.getPreferences(context, SettingsStore.STORE);
+      await prefs.put('punctComposing', enabled);
       await prefs.flush();
     } catch (_e) {}
   }

@@ -27,7 +27,10 @@ struct State {
 };
 
 // 学ぶ速さ (v・W・網・初めの値へ引き戻す強さ・上乗せの上限)。PC 版と同じ
-inline void config(kkc_engine* e) { kkc_romance_config(e, 0.2f, 0.01f, 0.05f, 0.01f, 2.0f); }
+inline void config(kkc_engine* e) {
+    kkc_romance_config(e, 0.2f, 0.01f, 0.05f, 0.01f, 2.0f);
+    kkc_romance_table(e, 17, 1.0f);   // 表記ごとの点数 (12/25、PC と同じ)
+}
 
 inline long long mtime_of(const std::string& p) {
     struct stat st;
@@ -112,9 +115,36 @@ inline std::vector<std::string> model_files(const std::string& dir) {
     return out;
 }
 
+// 表記ごとの点数 (12/25)。鍵が表記なのでモデルに依らず、モデルを替えても持ち越す。PC と同じ形 ("SHW1" + 個数 + float)
+inline std::string words_path(const std::string& base) { return dir_of(base) + "/ai_words.bin"; }
+inline bool words_read(const std::string& p, kkc_engine* e) {
+    std::FILE* f = std::fopen(p.c_str(), "rb");
+    if (!f) return false;
+    char magic[4] = {};
+    int32_t n = 0;
+    std::vector<float> v(size_t(1) << 17);
+    bool ok = std::fread(magic, 1, 4, f) == 4 && std::string(magic, 4) == "SHW1" && std::fread(&n, 4, 1, f) == 1 && n == int32_t(v.size()) &&
+              std::fread(v.data(), 4, v.size(), f) == v.size();
+    std::fclose(f);
+    return ok && kkc_romance_table_set(e, v.data(), n) == n;
+}
+inline bool words_write(const std::string& p, kkc_engine* e) {
+    std::vector<float> v(size_t(1) << 17);
+    const int n = kkc_romance_table_get(e, v.data(), int(v.size()));
+    if (n <= 0) return false;
+    const std::string tmp = p + ".tmp";
+    std::FILE* f = std::fopen(tmp.c_str(), "wb");
+    if (!f) return false;
+    const int32_t n32 = n;
+    bool ok = std::fwrite("SHW1", 1, 4, f) == 4 && std::fwrite(&n32, 4, 1, f) == 1 && std::fwrite(v.data(), 4, size_t(n), f) == size_t(n);
+    ok = std::fclose(f) == 0 && ok;
+    return ok && std::rename(tmp.c_str(), p.c_str()) == 0;
+}
+
 // 学習のリセット: どのモデルの分も消す (base = …/ai_learn.bin)
 inline void forget_all(const std::string& base) {
     unlink(base.c_str());
+    unlink(words_path(base).c_str());
     for (const auto& p : model_files(dir_of(base))) unlink(p.c_str());
 }
 
@@ -131,7 +161,9 @@ inline void sync(State& s, kkc_engine* e) {
     if (s.path.empty()) return;
     const long long t = mtime_of(s.path);
     if (t == s.seen) return;
+    const bool first = s.seen == -2;
     if (t < 0 || !read(s.path, e)) kkc_romance_reset(e);
+    if (t >= 0 || first) words_read(words_path(s.base), e);   // 開いた直後 (モデルを替えた直後も) と、書き換わったとき
     s.seen = t;
 }
 
@@ -167,6 +199,7 @@ inline float learn(State& s, kkc_engine* e, const std::u16string& ctx, const std
     float loss = 0;
     if (kkc_romance_learn(e, p16(text), int(text.size()), &loss) != 1) return -1;
     if (write(s.path, e)) s.seen = mtime_of(s.path);
+    words_write(words_path(s.base), e);
     return loss;
 }
 

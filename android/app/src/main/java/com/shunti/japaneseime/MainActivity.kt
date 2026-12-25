@@ -132,15 +132,17 @@ class MainActivity : Activity() {
             settings.liveWait = it == 1
         })
         col.addView(text("遅延は、打つ手が止まってから変換します。", 12f, secondary = true))
+        col.addView(switch("句読点を入力中の文字にする", settings.punctComposing) { settings.punctComposing = it }, lp(top = 8))
+        col.addView(text("オンにすると、何も打っていない時の句読点 (、。！？…) もすぐには確定せず、続けて打った字と一緒に確定します。", 12f, secondary = true))
         col.addView(switch("グライド入力", settings.glideEnabled) { settings.glideEnabled = it }, lp(top = 8))
         col.addView(text("QWERTY のキーをなぞって入力する (ローマ字・英語)", 12f, secondary = true))
-        col.addView(switch("声の入力 (β)", settings.voiceEnabled) {
+        col.addView(switch("声の入力", settings.voiceEnabled) {
             settings.voiceEnabled = it
             if (it && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED)
                 requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_MIC)
         }, lp(top = 8))
         col.addView(text("何も入力していない時、候補バーの左端にマイクが出ます。押して話し、もう一度押すと変換します。声はこの端末の中だけで変換し、外には送りません。初めて使う時は準備に 30 秒ほどかかります", 12f, secondary = true))
-        col.addView(switch("声の入力の学習 (β)", settings.voiceLearn) { settings.voiceLearn = it }, lp(top = 8))
+        col.addView(switch("声の入力の学習", settings.voiceLearn) { settings.voiceLearn = it }, lp(top = 8))
         col.addView(text("文節の候補を選び直すと、その語と聞き間違いの癖を少しずつ覚えます", 12f, secondary = true))
         col.addView(button("声の学習をリセット") {
             AlertDialog.Builder(this)
@@ -244,6 +246,21 @@ class MainActivity : Activity() {
             }
         })
         col.addView(dictError)
+        // ファイルから取り込む・ファイルに書き出す (issue #87)。形は userdict.json・読み<TAB>単語<TAB>品詞・CSV (MS-IME・Google 日本語入力・PC 版の書き出しも)
+        val io = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        io.addView(button("ファイルから取り込む") {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_DICT_IMPORT)
+        })
+        io.addView(button("ファイルに書き出す") {
+            if (UserDict.get(this).list().isEmpty()) { dictError.text = "書き出す語がありません"; return@button }
+            startActivityForResult(
+                Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("text/plain")
+                    .putExtra(Intent.EXTRA_TITLE, "shunti-userdict.txt"),
+                REQ_DICT_EXPORT,
+            )
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = px(8) })
+        col.addView(io, lp(top = 8))
+        dictIoResult = dictError
         dictList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(dictList)
         refreshDict()
@@ -291,8 +308,8 @@ class MainActivity : Activity() {
                 .setPositiveButton("消す") { _, _ ->
                     Learning.get(this).apply { clear(); save() }
                     UnknownWordsStore.get(this).clear()
-                    // AI学習の中身も、どのモデルの分も (ai_learn.bin と ai_learn_<モデルの印>.bin。キーボードは次に開いたときに初めの値に戻る)
-                    filesDir.listFiles()?.filter { it.name.startsWith("ai_learn") && it.name.endsWith(".bin") }?.forEach { it.delete() }
+                    // AI学習の中身も、どのモデルの分も (ai_learn.bin・ai_learn_<モデルの印>.bin・表記ごとの点数 ai_words.bin。キーボードは次に開いたときに初めの値に戻る)
+                    filesDir.listFiles()?.filter { (it.name.startsWith("ai_learn") && it.name.endsWith(".bin")) || it.name == "ai_words.bin" }?.forEach { it.delete() }
                     SentenceFlow.init(this); SentenceFlow.clear()
                 }
                 .setNegativeButton("やめる", null)
@@ -348,6 +365,46 @@ class MainActivity : Activity() {
         }
     }
 
+    private var dictIoResult: TextView? = null
+
+    @Deprecated("Activity の結果 (この画面は androidx を使っていない)")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) return
+        val out = dictIoResult
+        when (requestCode) {
+            REQ_DICT_IMPORT -> {
+                val bytes = runCatching { contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+                if (bytes == null) { out?.text = "ファイルを読めませんでした"; return }
+                val (n, bad) = UserDict.get(this).importText(decodeText(bytes))
+                out?.text = buildString {
+                    append("$n 語を登録しました。")
+                    if (bad.isNotEmpty()) {
+                        append(" 登録できなかった行: ${bad.size}")
+                        for (b in bad.take(5)) append("\n").append(b)
+                        if (bad.size > 5) append("\n…")
+                    }
+                }
+                refreshDict()
+            }
+            REQ_DICT_EXPORT -> {
+                val dict = UserDict.get(this)
+                val ok = runCatching {
+                    contentResolver.openOutputStream(uri, "wt")?.use { it.write(dict.exportText().toByteArray(Charsets.UTF_8)) } != null
+                }.getOrDefault(false)
+                out?.text = if (ok) "${dict.list().size} 語を書き出しました。" else "書き出せませんでした"
+            }
+        }
+    }
+
+    /** 文字コードを見て読む: UTF-16 (BOM あり。MS-IME の一覧の出力) か UTF-8 */
+    private fun decodeText(b: ByteArray): String = when {
+        b.size >= 2 && b[0] == 0xFF.toByte() && b[1] == 0xFE.toByte() -> String(b, 2, b.size - 2, Charsets.UTF_16LE)
+        b.size >= 2 && b[0] == 0xFE.toByte() && b[1] == 0xFF.toByte() -> String(b, 2, b.size - 2, Charsets.UTF_16BE)
+        else -> String(b, Charsets.UTF_8)
+    }
+
     private fun refreshDict() {
         dictList.removeAllViews()
         val dict = UserDict.get(this)
@@ -358,9 +415,11 @@ class MainActivity : Activity() {
             }
             val posLabel = UserDict.POS_LABELS[e.pos] ?: "名詞"
             val g = if (e.pos == "verb") (if (e.group == "ichidan") "・一段" else "・五段") else ""
-            row.addView(text("${e.reading} → ${e.word}  ($posLabel$g)", 15f), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val pack = if (e.pack.isNotEmpty()) "  [${e.pack}]" else ""
+            row.addView(text("${e.reading} → ${e.word}  ($posLabel$g)$pack", 15f), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             row.addView(button("削除") {
                 dict.remove(e)
+                UnknownWordsStore.get(this).forget(e.reading, e.word)
                 refreshDict()
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             dictList.addView(row)
@@ -476,5 +535,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_MIC = 41
+        private const val REQ_DICT_IMPORT = 42
+        private const val REQ_DICT_EXPORT = 43
     }
 }
