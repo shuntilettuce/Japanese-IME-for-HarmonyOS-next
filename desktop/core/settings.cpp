@@ -254,6 +254,12 @@ bool load_settings(const fs::path& p, Settings& s) {
             for (auto& p : s.shortcuts) used |= p.first == "Ctrl+Shift+Space" || p.second == "voice_input";
             if (!used) s.shortcuts.push_back({"Ctrl+Shift+Space", "voice_input"});
         }
+        if (shortcuts_v <= 3) {   // 版 4: Ctrl 長押しで声の入力 (押している間だけ) を足す。同じキーが既にあれば足さない
+            const std::string long_ctrl = press_kind_key("Ctrl", PressKind::Long);
+            bool used = false;
+            for (auto& p : s.shortcuts) used |= p.first == long_ctrl;
+            if (!used) s.shortcuts.push_back({long_ctrl, "voice_input"});
+        }
     } else {
         auto defs = build_default_shortcuts(s.keymap, s.ctrl_keys, s.ctrl_space, s.muhenkan_off, s.reconvert);
         defs.insert(defs.end(), listed.begin(), listed.end());
@@ -313,7 +319,7 @@ std::string settings_json(const Settings& s) {
     o += std::string("  \"layout_continuous\": ") + b(s.layout_continuous) + ",\n";
     o += std::string("  \"layout_thumb_tap\": ") + b(s.layout_thumb_tap) + ",\n";
     o += std::string("  \"layout_repeat\": ") + b(s.layout_repeat) + ",\n";
-    o += "  \"shortcuts_v\": 3,\n";
+    o += "  \"shortcuts_v\": 4,\n";
     o += "  \"tree_v\": 1,\n";
     o += "  \"shortcuts\": [";
     for (size_t i = 0; i < s.shortcuts.size(); i++) {

@@ -6,6 +6,8 @@
 #include <utility>
 #include <vector>
 
+#include "shortcut.h"
+
 namespace shunti {
 
 // 型ごとの Ctrl+字 (ひらがな・カタカナ・半角カナ・全角英数・半角英数)
@@ -39,6 +41,7 @@ inline std::vector<std::pair<std::string, std::string>> build_default_shortcuts(
     out.push_back({"Ctrl+Backspace", "undo_commit"});
     out.push_back({"Ctrl+Shift+F10", "private_toggle"});
     out.push_back({"Ctrl+Shift+Space", "voice_input"});   // 声の入力 (12/09)
+    out.push_back({press_kind_key("Ctrl", PressKind::Long), "voice_input"});   // Ctrl 長押しで声の入力 (押している間だけ)
     if (ctrl_space) out.push_back({"Ctrl+Space", "ime_toggle"});
     out.push_back({"Henkan", "ime_on"});
     out.push_back({"Hiragana", "ime_on"});

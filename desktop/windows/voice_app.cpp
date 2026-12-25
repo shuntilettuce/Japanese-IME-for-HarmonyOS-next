@@ -44,6 +44,8 @@ namespace {
 constexpr UINT WM_LOADED = WM_APP + 1;   // 読み込みの結果 (wParam = 1 なら成功)
 constexpr UINT WM_FIT = WM_APP + 5;   // ミニの窓の高さを中身に合わせる
 constexpr UINT WM_TOGGLE = WM_APP + 4;   // 12/09 ショートカットキー「声の入力」: 開いている窓の録音の開始・停止
+constexpr UINT WM_HOLD_START = WM_APP + 7;   // 長押しの割り当てで押した: 押している間だけ録音する
+constexpr UINT WM_HOLD_END = WM_APP + 8;     // 長押しの割り当てを離した: 長押しで始めた録音だけ止める
 constexpr UINT WM_PREPARING = WM_APP + 3;   // 12/09 音素の辞書を作り始めた (初回だけ)
 constexpr UINT WM_RESULT = WM_APP + 2;   // 認識の結果 (lParam = new voice::Result*)
 constexpr UINT_PTR TIMER_LIMIT = 1;      // 録音の上限 (話し続けても 30 秒で止める)
@@ -94,6 +96,8 @@ int g_alt = 0;                  // 選んでいる文 (0 = 文節ツリーの文
 bool g_discard = false;         // 録音中の Esc: 変換の結果を捨てる
 bool g_keys = false;            // キーボードの操作 (RegisterHotKey) を取っているか
 bool g_autostart = false;       // ショートカットキーで開いた: 読み込みが済んだらすぐ録音する
+bool g_autostart_hold = false;  // 長押しで開いた: 読み込みが済んだら録音を始め、離すまで続ける
+bool g_hold = false;            // いまの録音は長押しで始めたもの (離したら止める)
 // 12/09 ミニの窓: ショートカットキーで開いたときは、枠だけの小さい窓を入力欄のすぐ下に出す。送るか取り消すと隠れて常駐する
 bool g_mini = false;
 RECT g_anchor{};                // 入力欄のカーソルの四角 (画面の座標)
@@ -723,6 +727,7 @@ void toggle() {
         SetTimer(g_wnd, TIMER_LIMIT, LIMIT_MS, nullptr);
         set_status(State::Recording, L"");
     } else if (g_state == State::Recording) {
+        g_hold = false;
         KillTimer(g_wnd, TIMER_LIMIT);
         set_status(State::Busy, T(239));
         stop_capture();
@@ -1449,10 +1454,45 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (g_state == State::Ready || g_state == State::Recording) toggle();
             update_keys();
             return 0;
+        case WM_HOLD_START:
+            if (g_editing) return 0;
+            if (g_mini && (wp || lp)) {
+                g_anchor = {GET_X_LPARAM(lp), short(LOWORD(wp)), GET_X_LPARAM(lp) + 1, GET_Y_LPARAM(lp)};
+                if (!IsWindowVisible(h)) { g_cands.clear(); clear_tree(); }
+                place_mini();
+                ShowWindow(h, SW_SHOWNOACTIVATE);
+            }
+            if (g_state == State::Ready) {
+                toggle();
+                if (g_state == State::Recording) g_hold = true;
+            } else if (g_state == State::Loading) {
+                g_autostart = true;
+                g_autostart_hold = true;
+            }
+            update_keys();
+            return 0;
+        case WM_HOLD_END:
+            g_autostart = false;
+            g_autostart_hold = false;
+            if (g_state == State::Recording && g_hold) {
+                g_hold = false;
+                toggle();
+            } else {
+                g_hold = false;
+            }
+            return 0;
         case WM_HOTKEY: on_hotkey(int(wp)); return 0;
         case WM_LOADED:
-            if (wp) { set_status(State::Ready, T(238)); if (g_autostart) { g_autostart = false; toggle(); } }
-            else set_status(State::Error, T(240));
+            if (wp) {
+                set_status(State::Ready, T(238));
+                if (g_autostart) {
+                    const bool hold = g_autostart_hold;
+                    g_autostart = false;
+                    g_autostart_hold = false;
+                    toggle();
+                    if (hold && g_state == State::Recording) g_hold = true;
+                }
+            } else set_status(State::Error, T(240));
             return 0;
         case WM_RESULT: {
             std::unique_ptr<Done> d(reinterpret_cast<Done*>(lp));
@@ -1525,12 +1565,23 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             const wchar_t* at = wcsstr(GetCommandLineW(), L"--at ");
             const bool has = at && swscanf_s(at + 5, L"%ld,%ld,%ld,%ld", &v[0], &v[1], &v[2], &v[3]) == 4;
             // 入力欄の四角は 16 ビットずつに詰めて送る (左・下を lParam、上を wParam)
+            const LPARAM rect_lp = has ? MAKELPARAM(WORD(short(v[0])), WORD(short(v[3]))) : 0;
+            const WPARAM rect_wp = has ? WPARAM(WORD(short(v[1]))) : 0;
             if (wcsstr(GetCommandLineW(), L"--toggle"))
-                PostMessageW(w, WM_TOGGLE, has ? WPARAM(WORD(short(v[1]))) : 0, has ? MAKELPARAM(WORD(short(v[0])), WORD(short(v[3]))) : 0);
+                PostMessageW(w, WM_TOGGLE, rect_wp, rect_lp);
+            else if (wcsstr(GetCommandLineW(), L"--hold-start"))
+                PostMessageW(w, WM_HOLD_START, rect_wp, rect_lp);
+            else if (wcsstr(GetCommandLineW(), L"--hold-end"))
+                PostMessageW(w, WM_HOLD_END, 0, 0);
         }
         return 0;
     }
-    g_autostart = wcsstr(GetCommandLineW(), L"--toggle") != nullptr;
+    if (wcsstr(GetCommandLineW(), L"--hold-end")) {   // 起動していない所へ「離した」だけが来た
+        if (mutex) CloseHandle(mutex);
+        return 0;
+    }
+    g_autostart = wcsstr(GetCommandLineW(), L"--toggle") != nullptr || wcsstr(GetCommandLineW(), L"--hold-start") != nullptr;
+    g_autostart_hold = wcsstr(GetCommandLineW(), L"--hold-start") != nullptr;
     if (const wchar_t* at = wcsstr(GetCommandLineW(), L"--at ")) {   // 入力欄のカーソルの四角 (左,上,右,下)
         long v[4] = {};
         if (swscanf_s(at + 5, L"%ld,%ld,%ld,%ld", &v[0], &v[1], &v[2], &v[3]) == 4) { g_mini = true; g_anchor = {v[0], v[1], v[2], v[3]}; }

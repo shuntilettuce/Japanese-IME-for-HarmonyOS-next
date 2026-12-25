@@ -540,8 +540,8 @@ void paint_theme_preview(HDC dc, const RECT& rc, const ThemeSet& set, bool dark,
             }
         }
         paint_window_panel(dc, cand_rc, st, st.bg);
-        const wchar_t* row_texts[CAND_ROWS] = {T(349), T(350), T(351), T(352), T(353)};
-        const wchar_t* row_notes[CAND_ROWS] = {L"", T(3), L"", L"", L""};
+        const wchar_t* row_texts[CAND_ROWS] = {T(349), T(350), T(351), T(352), L":-)"};
+        const wchar_t* row_notes[CAND_ROWS] = {L"", L"", L"", L"", T(3)};  // 注釈は顔文字の候補に付ける
         CandidateRowsPaint::Row rows_p[CAND_ROWS];
         for (int i = 0; i < CAND_ROWS; i++) {
             rows_p[i].text = row_texts[i];

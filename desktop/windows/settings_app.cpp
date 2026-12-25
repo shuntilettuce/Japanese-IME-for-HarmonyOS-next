@@ -7,6 +7,10 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <commdlg.h>
+#include <dwmapi.h>
+#include <uxtheme.h>
+#pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "uxtheme.lib")
 #include <fstream>
 #include <iterator>
 
@@ -63,6 +67,7 @@ HWND g_wnd = nullptr;
 HWND g_adv = nullptr;
 HFONT g_font = nullptr;
 UINT g_dpi = 96;
+bool g_dark = false;   // Windows のアプリのダークモード (設定の画面だけ。IME の見た目とは別)
 bool g_loading = false;
 int g_main_last_y = 849;
 int g_main_last_h = 25;
@@ -86,6 +91,222 @@ std::wstring W(const u16& s) { return std::wstring(s.begin(), s.end()); }
 u16 U(const std::wstring& s) { return u16(s.begin(), s.end()); }
 std::wstring W8(const std::string& s) { return W(from_utf8(s)); }
 
+constexpr COLORREF DARK_BG = RGB(32, 32, 32);
+constexpr COLORREF DARK_CTRL_BG = RGB(45, 45, 45);
+constexpr COLORREF DARK_LIST_BG = RGB(32, 32, 32);
+constexpr COLORREF DARK_HEADER_BG = RGB(45, 45, 45);
+constexpr COLORREF DARK_HOT_BG = RGB(58, 58, 58);
+constexpr COLORREF DARK_SEL_BG = RGB(0, 120, 215);
+constexpr COLORREF DARK_TEXT = RGB(255, 255, 255);
+constexpr COLORREF DARK_DISABLED = RGB(150, 150, 150);
+
+bool os_apps_dark() {
+    DWORD v = 1, n = sizeof v;
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme",
+                     RRF_RT_REG_DWORD, nullptr, &v, &n) != ERROR_SUCCESS) return false;
+    return v == 0;
+}
+
+HBRUSH dark_bg_brush() { static HBRUSH b = CreateSolidBrush(DARK_BG); return b; }
+HBRUSH dark_ctrl_brush() { static HBRUSH b = CreateSolidBrush(DARK_CTRL_BG); return b; }
+HBRUSH dark_list_brush() { static HBRUSH b = CreateSolidBrush(DARK_LIST_BG); return b; }
+HBRUSH dark_header_brush() { static HBRUSH b = CreateSolidBrush(DARK_HEADER_BG); return b; }
+
+bool has_prop(HWND h, const wchar_t* name) { return h && GetPropW(h, name) != nullptr; }
+void mark_prop(HWND h, const wchar_t* name) { if (h) SetPropW(h, name, reinterpret_cast<HANDLE>(1)); }
+
+LRESULT dark_header_customdraw(NMCUSTOMDRAW* cd) {
+    if (!cd) return CDRF_DODEFAULT;
+    switch (cd->dwDrawStage) {
+        case CDDS_PREPAINT:
+            if (cd->hdc) FillRect(cd->hdc, &cd->rc, dark_header_brush());
+            return CDRF_NOTIFYITEMDRAW;
+        case CDDS_ITEMPREPAINT:
+            if (cd->hdc) {
+                SetTextColor(cd->hdc, DARK_TEXT);
+                SetBkColor(cd->hdc, DARK_HEADER_BG);
+                SetBkMode(cd->hdc, TRANSPARENT);
+            }
+            return CDRF_NEWFONT;
+        default:
+            return CDRF_DODEFAULT;
+    }
+}
+
+LRESULT dark_listview_customdraw(NMLVCUSTOMDRAW* cd) {
+    if (!cd) return CDRF_DODEFAULT;
+    switch (cd->nmcd.dwDrawStage) {
+        case CDDS_PREPAINT:
+            return CDRF_NOTIFYITEMDRAW;
+        case CDDS_ITEMPREPAINT: {
+            const bool sel = (cd->nmcd.uItemState & CDIS_SELECTED) != 0;
+            const bool hot = (cd->nmcd.uItemState & CDIS_HOT) != 0;
+            cd->clrText = DARK_TEXT;
+            cd->clrTextBk = sel ? DARK_SEL_BG : hot ? DARK_HOT_BG : DARK_LIST_BG;
+            return CDRF_NOTIFYSUBITEMDRAW;
+        }
+        case CDDS_ITEMPREPAINT | CDDS_SUBITEM: {
+            const bool sel = (cd->nmcd.uItemState & CDIS_SELECTED) != 0;
+            const bool hot = (cd->nmcd.uItemState & CDIS_HOT) != 0;
+            cd->clrText = DARK_TEXT;
+            cd->clrTextBk = sel ? DARK_SEL_BG : hot ? DARK_HOT_BG : DARK_LIST_BG;
+            return CDRF_NEWFONT;
+        }
+        default:
+            return CDRF_DODEFAULT;
+    }
+}
+
+LRESULT CALLBACK dark_lv_sub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
+    if (m == WM_NCDESTROY) {
+        RemoveWindowSubclass(h, dark_lv_sub, id);
+        return DefSubclassProc(h, m, w, l);
+    }
+    if (m == WM_NOTIFY && g_dark) {
+        auto* nm = reinterpret_cast<NMHDR*>(l);
+        if (nm && nm->code == NM_CUSTOMDRAW) {
+            const HWND hdr = ListView_GetHeader(h);
+            if (hdr && nm->hwndFrom == hdr) return dark_header_customdraw(reinterpret_cast<NMCUSTOMDRAW*>(l));
+        }
+    }
+    return DefSubclassProc(h, m, w, l);
+}
+
+void apply_control_theme(HWND c) {
+    if (!c || !IsWindow(c)) return;
+    wchar_t cls[64] = {};
+    GetClassNameW(c, cls, 64);
+    if (!g_dark) {
+        if (!has_prop(c, L"shunti_dark_ctl")) return;
+        RemovePropW(c, L"shunti_dark_ctl");
+        if (!lstrcmpiW(cls, WC_LISTVIEWW)) {
+            if (HWND hdr = ListView_GetHeader(c)) SetWindowTheme(hdr, nullptr, nullptr);
+            ListView_SetBkColor(c, GetSysColor(COLOR_WINDOW));
+            ListView_SetTextBkColor(c, GetSysColor(COLOR_WINDOW));
+            ListView_SetTextColor(c, GetSysColor(COLOR_WINDOWTEXT));
+        }
+        SetWindowTheme(c, nullptr, nullptr);
+        InvalidateRect(c, nullptr, TRUE);
+        return;
+    }
+    bool themed = false;
+    if (!lstrcmpiW(cls, L"Button")) {
+        const DWORD t = DWORD(GetWindowLongPtrW(c, GWL_STYLE)) & BS_TYPEMASK;
+        if (t != BS_OWNERDRAW) {
+            if (t == BS_GROUPBOX || t == BS_CHECKBOX || t == BS_AUTOCHECKBOX || t == BS_RADIOBUTTON ||
+                t == BS_AUTORADIOBUTTON || t == BS_3STATE || t == BS_AUTO3STATE)
+                SetWindowTheme(c, L"", L"");
+            else
+                SetWindowTheme(c, L"DarkMode_Explorer", nullptr);
+            themed = true;
+        }
+    } else if (!lstrcmpiW(cls, L"Edit") || !lstrcmpiW(cls, WC_COMBOBOXW)) {
+        SetWindowTheme(c, L"DarkMode_CFD", nullptr);
+        themed = true;
+    } else if (!lstrcmpiW(cls, WC_LISTVIEWW)) {
+        SetWindowTheme(c, L"DarkMode_Explorer", nullptr);
+        if (HWND hdr = ListView_GetHeader(c)) SetWindowTheme(hdr, L"DarkMode_ItemsView", nullptr);
+        ListView_SetBkColor(c, DARK_LIST_BG);
+        ListView_SetTextBkColor(c, DARK_LIST_BG);
+        ListView_SetTextColor(c, DARK_TEXT);
+        if (!has_prop(c, L"shunti_lv_sub")) {
+            SetWindowSubclass(c, dark_lv_sub, 2, 0);
+            mark_prop(c, L"shunti_lv_sub");
+        }
+        themed = true;
+    } else if (!lstrcmpiW(cls, L"SysHeader32")) {
+        SetWindowTheme(c, L"DarkMode_ItemsView", nullptr);
+        themed = true;
+    } else if (!lstrcmpiW(cls, L"ListBox") || !lstrcmpiW(cls, L"SysTreeView32") || !lstrcmpiW(cls, L"ScrollBar")) {
+        SetWindowTheme(c, L"DarkMode_Explorer", nullptr);
+        themed = true;
+    }
+    if (themed) {
+        mark_prop(c, L"shunti_dark_ctl");
+        InvalidateRect(c, nullptr, TRUE);
+    }
+}
+
+BOOL CALLBACK apply_child_theme(HWND c, LPARAM) {
+    apply_control_theme(c);
+    return TRUE;
+}
+
+void apply_window_theme(HWND h) {
+    if (!h || !IsWindow(h)) return;
+    if (!g_dark) {
+        if (!has_prop(h, L"shunti_dark_win")) return;
+        RemovePropW(h, L"shunti_dark_win");
+        const BOOL on = FALSE;
+        DwmSetWindowAttribute(h, 20, &on, sizeof on);
+        SetWindowTheme(h, nullptr, nullptr);
+        EnumChildWindows(h, apply_child_theme, 0);
+        InvalidateRect(h, nullptr, TRUE);
+        RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
+        return;
+    }
+    mark_prop(h, L"shunti_dark_win");
+    const BOOL on = TRUE;
+    DwmSetWindowAttribute(h, 20, &on, sizeof on);
+    SetWindowTheme(h, L"DarkMode_Explorer", nullptr);
+    EnumChildWindows(h, apply_child_theme, 0);
+    InvalidateRect(h, nullptr, TRUE);
+    RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
+}
+
+LRESULT handle_ctl_color(HWND h, UINT m, WPARAM w, LPARAM l) {
+    HDC dc = reinterpret_cast<HDC>(w);
+    HWND ctl = reinterpret_cast<HWND>(l);
+    const bool enabled = !ctl || IsWindowEnabled(ctl);
+    switch (m) {
+        case WM_CTLCOLORDLG:
+            SetTextColor(dc, DARK_TEXT);
+            SetBkColor(dc, DARK_BG);
+            return LRESULT(dark_bg_brush());
+        case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLORBTN:
+            SetTextColor(dc, enabled ? DARK_TEXT : DARK_DISABLED);
+            SetBkColor(dc, DARK_BG);
+            return LRESULT(dark_bg_brush());
+        case WM_CTLCOLOREDIT:
+            SetTextColor(dc, enabled ? DARK_TEXT : DARK_DISABLED);
+            SetBkColor(dc, DARK_CTRL_BG);
+            return LRESULT(dark_ctrl_brush());
+        case WM_CTLCOLORLISTBOX:
+            SetTextColor(dc, DARK_TEXT);
+            SetBkColor(dc, DARK_LIST_BG);
+            return LRESULT(dark_list_brush());
+        default:
+            return DefWindowProcW(h, m, w, l);
+    }
+}
+
+bool dark_proc_message(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT& out) {
+    if (m == WM_SETTINGCHANGE) {
+        if (l && lstrcmpiW(reinterpret_cast<LPCWSTR>(l), L"ImmersiveColorSet") == 0) {
+            g_dark = os_apps_dark();
+            apply_window_theme(h);
+            out = 0;
+            return true;
+        }
+        return false;
+    }
+    if (m == WM_ERASEBKGND) {
+        if (!g_dark) return false;
+        RECT rc = {};
+        GetClientRect(h, &rc);
+        FillRect(reinterpret_cast<HDC>(w), &rc, dark_bg_brush());
+        out = 1;
+        return true;
+    }
+    if (m == WM_CTLCOLORDLG || m == WM_CTLCOLORSTATIC || m == WM_CTLCOLOREDIT || m == WM_CTLCOLORLISTBOX || m == WM_CTLCOLORBTN) {
+        if (!g_dark) return false;
+        out = handle_ctl_color(h, m, w, l);
+        return true;
+    }
+    return false;
+}
+
 std::wstring text_of(int id) {
     HWND h = GetDlgItem(g_wnd, id);
     int n = GetWindowTextLengthW(h);
@@ -105,6 +326,7 @@ HWND make(const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, in
                              reinterpret_cast<HMENU>(INT_PTR(id)), GetModuleHandleW(nullptr), nullptr);
     SendMessageW(c, WM_SETFONT, WPARAM(g_font), TRUE);
     SetWindowSubclass(c, wheel_sub, 1, 0);
+    apply_control_theme(c);
     return c;
 }
 
@@ -434,6 +656,8 @@ NamePrompt* g_np = nullptr;
 enum { NP_CHECK = 10, NP_EDIT = 11, NP_TRIM = 12 };   // 1・2 は IDOK・IDCANCEL と重なる (欄が選ばれた知らせで「やめる」になっていた)
 
 LRESULT CALLBACK np_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    LRESULT dark = 0;
+    if (dark_proc_message(h, m, w, l, dark)) return dark;
     if (m == WM_COMMAND && g_np) {
         const int id = LOWORD(w);
         if (id == NP_CHECK && HIWORD(w) == BN_CLICKED) {
@@ -498,6 +722,7 @@ bool ask_name(HWND owner, NamePrompt& p) {
     make(L"BUTTON", p.ok ? p.ok : T(273), BS_DEFPUSHBUTTON | WS_TABSTOP, 210, top + 54, 86, 25, IDOK);
     make(L"BUTTON", T(249), BS_PUSHBUTTON | WS_TABSTOP, 302, top + 54, 86, 25, IDCANCEL);
     g_wnd = keep;
+    apply_window_theme(h);
     EnableWindow(e, p.check);
     g_np = &p;
     p.done = p.accepted = false;
@@ -744,6 +969,8 @@ void dm_export() {
 void import_words(HWND owner);
 
 LRESULT CALLBACK dm_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    LRESULT dark = 0;
+    if (dark_proc_message(h, m, w, l, dark)) return dark;
     if (m == WM_COMMAND) {
         const int id = LOWORD(w), code = HIWORD(w);
         if (id == IDCANCEL) DestroyWindow(h);
@@ -778,6 +1005,8 @@ LRESULT CALLBACK dm_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     if (m == WM_NOTIFY) {
         auto* nm = reinterpret_cast<NMHDR*>(l);
+        if (g_dark && nm && nm->code == NM_CUSTOMDRAW && nm->hwndFrom == g_dm_list)
+            return dark_listview_customdraw(reinterpret_cast<NMLVCUSTOMDRAW*>(l));
         if (nm->idFrom == DM_LIST && nm->code == LVN_KEYDOWN && reinterpret_cast<NMLVKEYDOWN*>(l)->wVKey == VK_DELETE) dm_delete();
         if (nm->idFrom == DM_LIST && nm->code == LVN_ITEMCHANGED && (reinterpret_cast<NMLISTVIEW*>(l)->uChanged & LVIF_STATE)) dm_move_visibility();
         if (nm->idFrom == DM_LIST && nm->code == LVN_ODSTATECHANGED) dm_move_visibility();   // Shift で範囲を選んだとき
@@ -863,6 +1092,7 @@ void open_dict_manager() {
     g_dm_sel = 0;
     g_dm_target.clear();
     dm_refresh();
+    apply_window_theme(g_dm);
     EnableWindow(g_wnd, FALSE);
     ShowWindow(g_dm, SW_SHOW);
     SetFocus(GetDlgItem(g_dm, DM_READING));
@@ -929,7 +1159,7 @@ void import_words(HWND owner) {
 const wchar_t SYMS[] = L"!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
 enum { ADV_SYM0 = 500, ADV_NUMPAD = 600, ADV_PAGE, ADV_APPOPEN, ADV_PRIVATE, ADV_ROMAJI, ADV_EXPORT, ADV_CLOSE, ADV_TYPOLV, ADV_CTXL, ADV_CTXR,
        ADV_KEYMAP = 710, ADV_LAYOUT = 711, ADV_LAYOUT_NOTE = 712, ADV_LTHUMBS = 713, ADV_LCONT, ADV_LTAP, ADV_LREP, ADV_RLIST = 720, ADV_RKEY, ADV_RKANA, ADV_RADD, ADV_RDEL, ADV_ALIST = 730, ADV_ATOGGLE, ADV_ADEL, ADV_THEME = 740, ADV_ICON, ADV_STRIP, ADV_THEME_EDIT,
-       ADV_SLIST = 800, ADV_SKEY, ADV_SFUNC, ADV_SADD, ADV_SCHG, ADV_SDEL, ADV_SUP, ADV_SDOWN, ADV_SRESET };
+       ADV_SLIST = 800, ADV_SKEY, ADV_SFUNC, ADV_SADD, ADV_SCHG, ADV_SDEL, ADV_SUP, ADV_SDOWN, ADV_SRESET, ADV_SKIND };
 // キー割り当ての型 (Google 日本語入力 = Mozc の keymap と同じ字)
 struct Keymap { const char* id; const wchar_t* name; };
 const std::vector<Keymap>& keymaps() {
@@ -1285,13 +1515,41 @@ void romaji_del() {
 }
 
 // ---- ショートカットキー (既定も自分で追加も同じ一覧) ----
+int press_kind_index(shunti::PressKind k) {
+    switch (k) {
+        case shunti::PressKind::Double: return 1;
+        case shunti::PressKind::Triple: return 2;
+        case shunti::PressKind::Long: return 3;
+        default: return 0;
+    }
+}
+shunti::PressKind press_kind_from_index(int i) {
+    switch (i) {
+        case 1: return shunti::PressKind::Double;
+        case 2: return shunti::PressKind::Triple;
+        case 3: return shunti::PressKind::Long;
+        default: return shunti::PressKind::Single;
+    }
+}
+const wchar_t* press_kind_name(shunti::PressKind k) {
+    switch (k) {
+        case shunti::PressKind::Double: return T(356);
+        case shunti::PressKind::Triple: return T(357);
+        case shunti::PressKind::Long: return T(358);
+        default: return T(355);
+    }
+}
 std::wstring shortcut_line(const std::string& key, const std::string& func) {
     const wchar_t* n = shortcut_func_name(func);
     const std::wstring name = n && *n ? n : W8(func);
+    std::string base;
+    shunti::PressKind kind = shunti::PressKind::Single;
+    shunti::split_press_kind(key, base, kind);
     // 日本語キーボードのキーは日本語の名前で見せる (保存は英字の名前のまま)
-    std::wstring k = W8(key);
+    std::wstring k = W8(base);
     for (auto [en, ja] : {std::pair{L"Muhenkan", T(31)}, {L"Henkan", T(32)}, {L"Hiragana", T(33)}, {L"Kana", T(34)}})
         if (size_t i = k.rfind(en); i != std::wstring::npos && i + wcslen(en) == k.size()) { k = k.substr(0, i) + ja; break; }
+    if (kind != shunti::PressKind::Single) k += L" (" + std::wstring(press_kind_name(kind)) + L")";
     return k + L" → " + name;
 }
 
@@ -1309,6 +1567,8 @@ bool shortcut_fields(std::string& key, std::string& func) {
     if (!vk) return false;
     key = shortcut_key_string(vk, (HIBYTE(hot) & HOTKEYF_CONTROL) != 0, (HIBYTE(hot) & HOTKEYF_SHIFT) != 0,
                               (HIBYTE(hot) & HOTKEYF_ALT) != 0);
+    const int ki = int(SendDlgItemMessageW(g_adv, ADV_SKIND, CB_GETCURSEL, 0, 0));
+    key = shunti::press_kind_key(key, press_kind_from_index(ki));
     const int fi = int(SendDlgItemMessageW(g_adv, ADV_SFUNC, CB_GETCURSEL, 0, 0));
     if (fi < 0 || fi >= int(shortcut_funcs().size())) return false;
     func = shortcut_funcs()[size_t(fi)].id;
@@ -1324,6 +1584,7 @@ void shortcut_select() {
     if (k.ok) {
         const WORD mods = WORD((k.ctrl ? HOTKEYF_CONTROL : 0) | (k.shift ? HOTKEYF_SHIFT : 0) | (k.alt ? HOTKEYF_ALT : 0));
         SendMessageW(GetDlgItem(g_adv, ADV_SKEY), HKM_SETHOTKEY, MAKEWORD(k.vk, mods), 0);
+        SendDlgItemMessageW(g_adv, ADV_SKIND, CB_SETCURSEL, WPARAM(press_kind_index(k.press)), 0);
     }
     const std::string& func = g_s.shortcuts[size_t(i)].second;
     for (int f = 0; f < int(shortcut_funcs().size()); f++)
@@ -1427,6 +1688,8 @@ void sp_add() {
 }
 
 LRESULT CALLBACK sp_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    LRESULT dark = 0;
+    if (dark_proc_message(h, m, w, l, dark)) return dark;
     if (m == WM_COMMAND) {
         const int id = LOWORD(w);
         if (id == IDCANCEL) DestroyWindow(h);
@@ -1443,6 +1706,8 @@ LRESULT CALLBACK sp_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     if (m == WM_NOTIFY) {
         auto* nm = reinterpret_cast<NMHDR*>(l);
+        if (g_dark && nm && nm->code == NM_CUSTOMDRAW && nm->hwndFrom == g_sp_list)
+            return dark_listview_customdraw(reinterpret_cast<NMLVCUSTOMDRAW*>(l));
         if (nm->idFrom == SP_LIST && nm->code == LVN_KEYDOWN && reinterpret_cast<NMLVKEYDOWN*>(l)->wVKey == VK_DELETE) sp_restore();
         if (nm->idFrom == SP_LIST && nm->code == LVN_GETDISPINFOW) {
             auto* di = reinterpret_cast<NMLVDISPINFOW*>(l);
@@ -1511,11 +1776,19 @@ void open_suppressed() {
     g_wnd = keep;
     EnableWindow(GetDlgItem(g_sp, SP_RESTORE), FALSE);
     sp_refresh();
+    apply_window_theme(g_sp);
     EnableWindow(g_wnd, FALSE);
     ShowWindow(g_sp, SW_SHOW);
 }
 
 LRESULT CALLBACK adv_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    LRESULT dark = 0;
+    if (dark_proc_message(h, m, w, l, dark)) return dark;
+    if (m == WM_NOTIFY && g_dark) {
+        auto* nm = reinterpret_cast<NMHDR*>(l);
+        if (nm && nm->code == NM_CUSTOMDRAW && (nm->hwndFrom == g_rlist || nm->hwndFrom == g_alist))
+            return dark_listview_customdraw(reinterpret_cast<NMLVCUSTOMDRAW*>(l));
+    }
     if (m == WM_GETMINMAXINFO) {
         apply_min_size(h, reinterpret_cast<MINMAXINFO*>(l), ADV_CONTENT_W, ADV_STYLE);
         return 0;
@@ -1627,11 +1900,36 @@ void check_update(bool interactive) {
 
 // 12/09 Windows のキー入力欄 (HOTKEY_CLASS) は Space・Enter・Tab・Backspace・Delete・Esc を受け付けない。
 // Ctrl+Shift+Space (声の入力の既定) などを割り当てられるよう、これらは自分で HKM_SETHOTKEY する。Tab は修飾キーつきの時だけ (無ければ欄の移動)
+// 修飾キー単独 (Ctrl・Shift・Alt を押して離すだけ) も、ほかのキーを挟まずに離した時だけキーとして入れる
+UINT g_hotkey_mod = 0;
+bool g_hotkey_other = false;
+UINT hotkey_generic_mod(UINT vk) {
+    switch (vk) {
+        case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL: return VK_CONTROL;
+        case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT: return VK_SHIFT;
+        case VK_MENU: case VK_LMENU: case VK_RMENU: return VK_MENU;
+        default: return 0;
+    }
+}
 LRESULT CALLBACK hotkey_sub(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
     if (msg == WM_GETDLGCODE) return DLGC_WANTALLKEYS | DLGC_WANTCHARS;
+    if (msg == WM_KILLFOCUS) {
+        g_hotkey_mod = 0;
+        g_hotkey_other = false;
+        return DefSubclassProc(h, msg, wp, lp);
+    }
     if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
         const bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0, alt = GetKeyState(VK_MENU) < 0;
         const UINT vk = UINT(wp);
+        const UINT gmod = hotkey_generic_mod(vk);
+        if (gmod) {
+            if (!(lp & (1 << 30))) {   // 押しっぱなしの繰り返しは無視
+                if (!g_hotkey_mod) { g_hotkey_mod = vk; g_hotkey_other = false; }
+                else if (hotkey_generic_mod(g_hotkey_mod) != gmod) g_hotkey_other = true;
+            }
+            return DefSubclassProc(h, msg, wp, lp);
+        }
+        if (g_hotkey_mod) g_hotkey_other = true;
         const bool special = vk == VK_SPACE || vk == VK_RETURN || vk == VK_BACK || vk == VK_DELETE || vk == VK_ESCAPE || vk == VK_TAB;
         if (vk == VK_TAB && !ctrl && !shift && !alt) {   // 欄の移動
             SetFocus(GetNextDlgTabItem(GetParent(h), h, FALSE));
@@ -1643,6 +1941,22 @@ LRESULT CALLBACK hotkey_sub(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DW
             SendMessageW(h, HKM_SETHOTKEY, MAKEWORD(BYTE(vk), mods | (ext ? HOTKEYF_EXT : 0)), 0);
             SendMessageW(GetParent(h), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(h), EN_CHANGE), LPARAM(h));
             return 0;
+        }
+    }
+    if (msg == WM_KEYUP || msg == WM_SYSKEYUP) {
+        const UINT vk = UINT(wp);
+        if (g_hotkey_mod && hotkey_generic_mod(vk) == hotkey_generic_mod(g_hotkey_mod)) {
+            const bool alone = !g_hotkey_other;
+            g_hotkey_mod = 0;
+            g_hotkey_other = false;
+            const UINT gmod = hotkey_generic_mod(vk);
+            const bool others = (gmod != VK_CONTROL && GetKeyState(VK_CONTROL) < 0) || (gmod != VK_SHIFT && GetKeyState(VK_SHIFT) < 0) ||
+                                (gmod != VK_MENU && GetKeyState(VK_MENU) < 0);
+            if (alone && gmod && !others) {
+                SendMessageW(h, HKM_SETHOTKEY, MAKEWORD(BYTE(gmod), 0), 0);
+                SendMessageW(GetParent(h), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(h), EN_CHANGE), LPARAM(h));
+                return 0;
+            }
         }
     }
     if ((msg == WM_CHAR || msg == WM_SYSCHAR) && (wp == L' ' || wp == 13 || wp == 9 || wp == 8 || wp == 27)) return 0;
@@ -1713,13 +2027,19 @@ void create_advanced_controls() {
     }
     make(L"BUTTON", T(74), BS_PUSHBUTTON | WS_TABSTOP, 820, ry + 20, 114, 25, ADV_SRESET);
     // 既定も自分で追加も同じ一覧 (上から順に、使える状態のものが効く)
-    make(WC_LISTBOXW, L"", LBS_NOTIFY | WS_BORDER | WS_VSCROLL | WS_TABSTOP, 506, ry + 52, 428, 210, ADV_SLIST);
-    make(L"STATIC", T(75), 0, 506, ry + 270, 40, 20, 0);
-    SetWindowSubclass(make(HOTKEY_CLASSW, L"", WS_BORDER | WS_TABSTOP, 548, ry + 266, 130, 23, ADV_SKEY), hotkey_sub, 1, 0);
-    make(L"STATIC", T(76), 0, 686, ry + 270, 40, 20, 0);
+    make(WC_LISTBOXW, L"", LBS_NOTIFY | WS_BORDER | WS_VSCROLL | WS_TABSTOP, 506, ry + 52, 428, 182, ADV_SLIST);
+    make(L"STATIC", T(75), 0, 506, ry + 242, 40, 20, 0);
+    SetWindowSubclass(make(HOTKEY_CLASSW, L"", WS_BORDER | WS_TABSTOP, 548, ry + 238, 130, 23, ADV_SKEY), hotkey_sub, 1, 0);
+    make(L"STATIC", T(76), 0, 686, ry + 242, 40, 20, 0);
     {
-        HWND cb = make(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 728, ry + 266, 206, 300, ADV_SFUNC);
+        HWND cb = make(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 728, ry + 238, 206, 300, ADV_SFUNC);
         for (auto& f : shortcut_funcs()) SendMessageW(cb, CB_ADDSTRING, 0, LPARAM(f.name));
+        SendMessageW(cb, CB_SETCURSEL, 0, 0);
+    }
+    make(L"STATIC", T(354), 0, 506, ry + 270, 60, 20, 0);
+    {
+        HWND cb = make(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 568, ry + 266, 140, 200, ADV_SKIND);
+        for (const wchar_t* k : {T(355), T(356), T(357), T(358)}) SendMessageW(cb, CB_ADDSTRING, 0, LPARAM(k));
         SendMessageW(cb, CB_SETCURSEL, 0, 0);
     }
     make(L"BUTTON", T(77), BS_PUSHBUTTON | WS_TABSTOP, 506, ry + 296, 60, 25, ADV_SADD);
@@ -1817,13 +2137,6 @@ constexpr int TE_COLOR_N = int(sizeof(TE_COLORS) / sizeof(TE_COLORS[0]));
 
 ThemeSet& te_cur() { return g_te_set == 1 ? g_te_theme.dark : g_te_theme.light; }
 const ThemeSet& te_cur_const() { return g_te_set == 1 ? g_te_theme.dark : g_te_theme.light; }
-
-bool os_apps_dark() {
-    DWORD v = 1, n = sizeof v;
-    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme",
-                     RRF_RT_REG_DWORD, nullptr, &v, &n) != ERROR_SUCCESS) return false;
-    return v == 0;
-}
 
 LRESULT CALLBACK te_preview_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_PAINT) {
@@ -2015,6 +2328,7 @@ void te_rebuild_for_dpi(HWND h, UINT dpi) {
     g_te_loading = false;
     use_dpi(dpi);
     te_build_controls(h);
+    apply_window_theme(h);
 }
 
 void te_save(HWND h) {
@@ -2081,6 +2395,8 @@ void te_import(HWND h) {
 }
 
 LRESULT CALLBACK te_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    LRESULT dark = 0;
+    if (dark_proc_message(h, m, w, l, dark)) return dark;
     if (m == WM_GETMINMAXINFO) {
         UINT dpi = h ? GetDpiForWindow(h) : 0;
         if (!dpi) dpi = g_dpi ? g_dpi : 96;
@@ -2188,7 +2504,9 @@ void open_theme_editor() {
         RegisterClassExW(&wc);
         reg = true;
     }
-    g_te_theme = g_s.theme_custom;
+    // 開いた時は、いま実際に使っている見た目から始める。自分の見た目 (custom) を使っていない時は
+    // 前に保存した値ではなく既定 (いつもの候補の窓と同じ色) を出す
+    g_te_theme = g_s.theme == "custom" ? g_s.theme_custom : ThemeCustom{};
     g_te_set = (g_s.theme == "dark" || ((g_s.theme == "auto" || g_s.theme == "custom") && os_apps_dark())) ? 1 : 0;
     RECT r = {0, 0, S(TE_CONTENT_W), S(TE_CONTENT_H)};
     AdjustWindowRectExForDpi(&r, TE_STYLE, FALSE, 0, g_dpi);
@@ -2198,6 +2516,7 @@ void open_theme_editor() {
     if (!g_te) return;
     if (GetDpiForWindow(g_te) != g_dpi) use_dpi(GetDpiForWindow(g_te));
     te_build_controls(g_te);
+    apply_window_theme(g_te);
     EnableWindow(g_te_owner, FALSE);
     ShowWindow(g_te, SW_SHOW);
     SetForegroundWindow(g_te);
@@ -2219,7 +2538,7 @@ void open_advanced() {
     g_adv_content_h = ADV_RIGHT_BOTTOM + 45;
     RECT r = {0, 0, S(960), S(g_adv_content_h)};
     AdjustWindowRectExForDpi(&r, ADV_STYLE, FALSE, 0, g_dpi);
-    g_adv = CreateWindowExW(WS_EX_COMPOSITED, L"ShuntiImeAdvanced", T(48), ADV_STYLE,
+    g_adv = CreateWindowExW(0, L"ShuntiImeAdvanced", T(48), ADV_STYLE,
                             CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, g_wnd, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!g_adv) return;   // 窓を作れなかった: 設定の窓を使えないままにしない
     if (GetDpiForWindow(g_adv) != g_dpi) use_dpi(GetDpiForWindow(g_adv));
@@ -2229,6 +2548,7 @@ void open_advanced() {
     g_wnd = g_adv;
     create_advanced_controls();
     g_wnd = keep;
+    apply_window_theme(g_adv);
     EnableWindow(g_wnd, FALSE);
     ShowWindow(g_adv, SW_SHOW);
 }
@@ -2243,6 +2563,7 @@ void rebuild_advanced_for_dpi(UINT dpi) {
     g_wnd = g_adv;
     create_advanced_controls();
     g_wnd = keep;
+    apply_window_theme(g_adv);
 }
 
 // 「学習をリセット」は無くした (2026-11-06 ユーザー)。全部消すのは、期間の「全期間」で「左の期間の学習を消去」
@@ -2427,9 +2748,12 @@ void rebuild_main_for_dpi(UINT dpi) {
     g_main_scroll = {};
     build();
     fit_main_window();
+    apply_window_theme(g_wnd);
 }
 
 LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    LRESULT dark = 0;
+    if (dark_proc_message(h, m, w, l, dark)) return dark;
     if (m == WM_VSCROLL) { scroll_vscroll(h, g_main_scroll, w); return 0; }
     if (m == WM_MOUSEWHEEL) { scroll_wheel(h, g_main_scroll, w); return 0; }
     switch (m) {
@@ -2517,6 +2841,7 @@ void ask_consent() {
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    g_dark = os_apps_dark();
     // ショートカットキー「ユーザー辞書を開く」: --dict なら起動後にユーザー辞書の欄に移る
     const bool open_dict = cmd && wcsstr(cmd, L"--dict") != nullptr;
     // 2 つ目は開かずに、開いている窓を前に出す
@@ -2551,12 +2876,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
     g_dpi = GetDpiForSystem();
     RECT rc = {0, 0, S(480), S(816)};
     AdjustWindowRectExForDpi(&rc, MAIN_STYLE, FALSE, 0, g_dpi);
-    g_wnd = CreateWindowExW(WS_EX_COMPOSITED, wc.lpszClassName, T(129), MAIN_STYLE,
+    g_wnd = CreateWindowExW(0, wc.lpszClassName, T(129), MAIN_STYLE,
                             CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, inst, nullptr);
     use_dpi(GetDpiForWindow(g_wnd));
     build();
     g_main_scroll = {};
     fit_main_window();
+    apply_window_theme(g_wnd);
     ShowWindow(g_wnd, show);
     PostMessageW(g_wnd, WM_APP + 7, 0, 0);   // 開いた後に更新を確かめる (1 日 1 回まで)
     if (open_dict) open_dict_manager();   // ショートカット「ユーザー辞書を開く」: 辞書の管理の新規登録の読みの欄へ

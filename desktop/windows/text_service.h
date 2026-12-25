@@ -5,12 +5,14 @@
 #include <msctf.h>
 #include <wrl/client.h>
 
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <memory>
 
 #include "../core/composer.h"
 #include "../core/layout.h"
+#include "../core/shortcut.h"
 #include <set>
 #include "cand_window.h"
 #include "composer_api.h"
@@ -86,7 +88,7 @@ public:
 
 private:
     enum class Action { None, Compose, Open, Close, Toggle, Private, Reconvert, RomajiReconvert, Undo, Layout, OpenSettings, ClearAll,
-                        SpaceFull, SpaceHalf, OpenDict, ModelToggle, ClipHistory, VoiceInput };
+                        SpaceFull, SpaceHalf, OpenDict, ModelToggle, ClipHistory, VoiceInput, PressManaged };
     // キー配列 (大西・Dvorak・JIS かな・NICOLA・薙刀式。core/layout.h)
     shunti::Layout layout_;
     std::string layout_name_;              // 読み込んだ配列 (設定の値)
@@ -120,7 +122,26 @@ private:
     void layout_stop();
     bool is_secure_field(TfEditCookie ec, ITfContext* ctx);   // パスワードの欄か (打った文を残さない)
     Action classify(WPARAM vk, LPARAM lp, KeyEvent& ev, ITfContext* ctx);
+    bool resolve_shortcut(const std::string& func, bool open, bool composing, ITfContext* ctx, KeyEvent& ev, Action& out);
     bool to_key_event(WPARAM vk, LPARAM lp, KeyEvent& ev);
+    // ショートカットの押し方 (2 回・3 回・長押し・修飾キー単独。core/shortcut.h)
+    shunti::PressDetector press_;
+    std::string press_sig_;
+    bool press_synced_ = false;
+    UINT_PTR press_timer_ = 0;
+    Microsoft::WRL::ComPtr<ITfContext> press_ctx_;
+    std::set<uint32_t> press_eaten_keys_;
+    bool voice_hold_active_ = false;
+    void press_sync();
+    void press_arm_timer();
+    void press_stop_timer();
+    void press_reset();
+    void press_tick();
+    static void CALLBACK press_timer_proc(HWND, UINT, UINT_PTR, DWORD);
+    bool shortcut_trigger_action(const shunti::PressKey& key, shunti::PressKind kind, ITfContext* ctx, KeyEvent& ev, Action& out);
+    void run_press_triggers(const std::vector<shunti::PressDetector::Trigger>& trigs, ITfContext* ctx);
+    void execute_action(Action a, ITfContext* ctx, KeyEvent ev, WPARAM wp, LPARAM lp, std::chrono::steady_clock::time_point perf_t0);
+    void run_voice_input(ITfContext* ctx, int mode);   // 0 = 切替、1 = 長押しで開始、2 = 長押しを離して停止
     HRESULT edit(ITfContext* ctx, DWORD flags, std::function<void(TfEditCookie)> fn);
     void apply(TfEditCookie ec, ITfContext* ctx);
     u16 read_left_context(TfEditCookie ec, ITfContext* ctx);

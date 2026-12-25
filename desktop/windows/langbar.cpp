@@ -50,6 +50,12 @@ void open_voice(bool toggle, const RECT* at) {
     if (at) args += L" --at " + std::to_wstring(at->left) + L"," + std::to_wstring(at->top) + L"," + std::to_wstring(at->right) + L"," + std::to_wstring(at->bottom);
     ShellExecuteW(nullptr, L"open", exe.c_str(), args.empty() ? nullptr : args.c_str(), nullptr, SW_SHOWNOACTIVATE);
 }
+void open_voice_hold(bool start, const RECT* at) {
+    std::wstring exe = (module_dir() / L"shunti_voice.exe").wstring();
+    std::wstring args = start ? L"--hold-start" : L"--hold-end";
+    if (start && at) args += L" --at " + std::to_wstring(at->left) + L"," + std::to_wstring(at->top) + L"," + std::to_wstring(at->right) + L"," + std::to_wstring(at->bottom);
+    ShellExecuteW(nullptr, L"open", exe.c_str(), args.c_str(), nullptr, SW_SHOWNOACTIVATE);
+}
 namespace {
 }  // namespace
 

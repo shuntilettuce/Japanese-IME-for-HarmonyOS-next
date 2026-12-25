@@ -7,13 +7,16 @@
 #include <string>
 #include <vector>
 
+#include "../core/shortcut.h"
+
 namespace shunti {
 namespace win {
 
-// キー文字列の分解。読めない文字列は ok = false
+// キー文字列の分解。読めない文字列は ok = false。press は後ろの @2 / @3 / @long (無ければ 1 回)
 struct ShortcutKey {
     UINT vk = 0;
     bool ctrl = false, shift = false, alt = false;
+    shunti::PressKind press = shunti::PressKind::Single;
     bool ok = false;
 };
 
@@ -26,6 +29,7 @@ const KeyName KEY_NAMES[] = {
     {"Escape", VK_ESCAPE}, {"Left", VK_LEFT}, {"Right", VK_RIGHT}, {"Up", VK_UP}, {"Down", VK_DOWN},
     {"Home", VK_HOME}, {"End", VK_END}, {"PageUp", VK_PRIOR}, {"PageDown", VK_NEXT},
     {"Henkan", VK_CONVERT}, {"Muhenkan", VK_NONCONVERT}, {"Kana", VK_KANA}, {"Hiragana", 0xF2 /* VK_DBE_HIRAGANA */},
+    {"Ctrl", VK_CONTROL}, {"Control", VK_CONTROL}, {"Shift", VK_SHIFT}, {"Alt", VK_MENU},
 };
 
 UINT vk_from_name(const std::string& name) {
@@ -78,7 +82,8 @@ std::string name_from_vk(UINT vk) {
 
 inline ShortcutKey parse_shortcut_key(const std::string& s) {
     ShortcutKey k;
-    std::string rest = s;
+    std::string rest;
+    shunti::split_press_kind(s, rest, k.press);
     auto take = [&](const char* mod) {
         const std::string m(mod);
         if (rest.compare(0, m.size(), m) == 0) { rest.erase(0, m.size()); return true; }
@@ -105,7 +110,7 @@ inline std::string shortcut_key_string(UINT vk, bool ctrl, bool shift, bool alt)
 }
 
 inline std::string shortcut_key_string(const ShortcutKey& k) {
-    return shortcut_key_string(k.vk, k.ctrl, k.shift, k.alt);
+    return shunti::press_kind_key(shortcut_key_string(k.vk, k.ctrl, k.shift, k.alt), k.press);
 }
 
 // 機能 (id は settings.json に書く値)。composing_only: 入力中 (読みがあるとき) だけ効く

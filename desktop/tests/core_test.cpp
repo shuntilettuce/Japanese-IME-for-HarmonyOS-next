@@ -21,6 +21,7 @@
 #include "../core/pos_classes.h"
 #include "../core/romaji.h"
 #include "../core/settings.h"
+#include "../core/shortcut.h"
 #include "../core/text.h"
 #include "../core/unknown_words.h"
 
@@ -692,6 +693,168 @@ int main(int argc, char** argv) {
             };
             if (pick_hira(false) == "ime_on" && pick_hira(true).empty()) printf("ok   shortcut Hiragana ime_on off only\n");
             else { printf("FAIL shortcut Hiragana ime_on off only\n"); failures++; }
+        }
+        expect_shortcut("shortcut default Ctrl long voice", msime, press_kind_key("Ctrl", PressKind::Long), "voice_input", true);
+        expect_shortcut("shortcut default Ctrl+Shift+Space voice", msime, "Ctrl+Shift+Space", "voice_input", true);
+    }
+
+    // ---- ショートカットの押し方 (1回・2回・3回・長押し) の保存形式と判定 (2026-12-25)
+    {
+        auto ok_line = [&](const char* name, bool ok) {
+            if (ok) printf("ok   %s\n", name);
+            else { printf("FAIL %s\n", name); failures++; }
+        };
+        ShortcutBinding b;
+        ok_line("press kind parse long",
+                parse_shortcut_binding("Ctrl@long=voice_input", b) && b.key == "Ctrl" && b.press == PressKind::Long &&
+                    b.func == "voice_input" && format_shortcut_binding(b) == "Ctrl@long=voice_input");
+        ok_line("press kind parse single (old format)",
+                parse_shortcut_binding("Ctrl+Shift+Space=voice_input", b) && b.key == "Ctrl+Shift+Space" && b.press == PressKind::Single &&
+                    format_shortcut_binding(b) == "Ctrl+Shift+Space=voice_input");
+        ok_line("press kind parse triple",
+                parse_shortcut_binding("F6@3=convert", b) && b.key == "F6" && b.press == PressKind::Triple && b.func == "convert");
+        ok_line("press kind parse double",
+                parse_shortcut_binding("Shift@2=ime_toggle", b) && b.key == "Shift" && b.press == PressKind::Double && b.func == "ime_toggle");
+        ok_line("press kind parse Ctrl+@ stays single",
+                parse_shortcut_binding("Ctrl+@=han_alpha", b) && b.key == "Ctrl+@" && b.press == PressKind::Single);
+        ok_line("press kind parse rejects broken", !parse_shortcut_binding("Ctrl@long", b) && !parse_shortcut_binding("=voice_input", b) &&
+                                                     !parse_shortcut_binding("Ctrl@long=", b));
+        const std::vector<std::pair<std::string, std::string>> kinds = {
+            {"Shift@2", "ime_toggle"}, {"F6@3", "convert"}, {"Ctrl@long", "voice_input"}, {"Ctrl+U", "hiragana"}};
+        Settings sa;
+        sa.shortcuts = kinds;
+        save_settings(work / "shortcut_kind_settings.json", sa);
+        Settings sb;
+        const bool loaded = load_settings(work / "shortcut_kind_settings.json", sb);
+        ok_line("press kind settings roundtrip", loaded && sb.shortcuts == kinds);
+        // 古い設定 (shortcuts_v 3) は元の割り当てをそのまま読み、Ctrl 長押しの既定だけを 1 回足す
+        {
+            std::ofstream f(work / "shortcut_old_settings.json");
+            f << "{\"keymap\":\"msime\",\"shortcuts_v\":3,\"shortcuts\":[\"Ctrl+U=hiragana\",\"Ctrl+Shift+Space=voice_input\"]}\n";
+        }
+        Settings old;
+        const bool old_loaded = load_settings(work / "shortcut_old_settings.json", old);
+        const bool old_ok = old_loaded && old.shortcuts.size() == 3 && old.shortcuts[0].first == "Ctrl+U" &&
+                            old.shortcuts[0].second == "hiragana" && old.shortcuts[1].first == "Ctrl+Shift+Space" &&
+                            old.shortcuts[2].first == press_kind_key("Ctrl", PressKind::Long) && old.shortcuts[2].second == "voice_input";
+        ok_line("press kind old settings keep entries and add default", old_ok);
+        save_settings(work / "shortcut_old_settings.json", old);
+        Settings old2;
+        load_settings(work / "shortcut_old_settings.json", old2);
+        ok_line("press kind old settings migration runs once", old2.shortcuts == old.shortcuts);
+        std::string saved_text;
+        if (std::ifstream f(work / "shortcut_old_settings.json", std::ios::binary); f) saved_text.assign(std::istreambuf_iterator<char>(f), {});
+        ok_line("press kind settings writes v4", saved_text.find("\"shortcuts_v\": 4") != std::string::npos);
+
+        const PressKey ctrl{SC_VK_CONTROL, false, false, false};
+        const PressKey shift{SC_VK_SHIFT, false, false, false};
+        const PressKey k_ctrl{'K', true, false, false};
+        auto has_trig = [](const std::vector<PressDetector::Trigger>& v, const PressKey& key, PressKind kind, bool release) {
+            for (auto& t : v) if (t.key == key && t.kind == kind && t.release == release) return true;
+            return false;
+        };
+        auto feed = [](PressDetector& d, uint32_t vk, bool down, uint64_t t) { return d.feed({vk, down, t}); };
+        {
+            PressDetector d;
+            d.add_binding(ctrl, PressKind::Long);
+            ok_line("detector only manages registered keys", d.manages(ctrl) && !d.manages(shift));
+            auto t0 = feed(d, SC_VK_CONTROL, true, 1000);
+            auto t1 = d.tick(1399);
+            auto t2 = d.tick(1400);
+            auto t3 = feed(d, SC_VK_CONTROL, false, 1450);
+            auto t4 = d.tick(1600);
+            ok_line("detector Ctrl long fires at 400ms",
+                    t0.empty() && t1.empty() && has_trig(t2, ctrl, PressKind::Long, false) && !has_trig(t2, ctrl, PressKind::Long, true) &&
+                        has_trig(t3, ctrl, PressKind::Long, true) && t4.empty());
+        }
+        {
+            PressDetector d;
+            d.add_binding(ctrl, PressKind::Long);
+            feed(d, SC_VK_CONTROL, true, 2000);
+            feed(d, 'C', true, 2100);
+            feed(d, 'C', false, 2120);
+            feed(d, SC_VK_CONTROL, false, 2200);
+            auto late = d.tick(2600);
+            ok_line("detector Ctrl+C cancels Ctrl long", late.empty());
+        }
+        {
+            PressDetector e;
+            e.add_binding(ctrl, PressKind::Single);
+            e.add_binding(ctrl, PressKind::Long);
+            feed(e, SC_VK_CONTROL, true, 3000);
+            feed(e, 'A', true, 3040);
+            auto a_up = feed(e, 'A', false, 3050);
+            auto c_up = feed(e, SC_VK_CONTROL, false, 3100);
+            auto e_out = e.tick(3500);
+            PressDetector f;
+            f.add_binding(ctrl, PressKind::Single);
+            f.add_binding(ctrl, PressKind::Long);
+            feed(f, SC_VK_CONTROL, true, 3000);
+            auto tap = feed(f, SC_VK_CONTROL, false, 3030);
+            ok_line("detector Ctrl used with another key is not a press",
+                    a_up.empty() && c_up.empty() && e_out.empty() && has_trig(tap, ctrl, PressKind::Single, false));
+        }
+        {
+            PressDetector d;
+            d.add_binding(ctrl, PressKind::Double);
+            auto a = feed(d, SC_VK_CONTROL, true, 0);
+            auto b1 = feed(d, SC_VK_CONTROL, false, 40);
+            auto c = feed(d, SC_VK_CONTROL, true, 150);
+            auto e = feed(d, SC_VK_CONTROL, false, 180);
+            ok_line("detector Ctrl double press (alone)", a.empty() && b1.empty() && c.empty() && has_trig(e, ctrl, PressKind::Double, false));
+            feed(d, SC_VK_CONTROL, true, 1000);
+            feed(d, SC_VK_CONTROL, false, 1030);
+            feed(d, 'A', true, 1100);
+            feed(d, 'A', false, 1120);
+            feed(d, SC_VK_CONTROL, true, 1200);
+            feed(d, SC_VK_CONTROL, false, 1230);
+            auto none = d.tick(1600);
+            ok_line("detector Ctrl double resets when another key is between", none.empty());
+        }
+        {
+            PressDetector d;
+            d.add_binding(k_ctrl, PressKind::Single);
+            d.add_binding(k_ctrl, PressKind::Double);
+            auto t0 = feed(d, SC_VK_CONTROL, true, 0);
+            auto t1 = feed(d, 'K', true, 10);
+            auto t2 = feed(d, 'K', false, 30);
+            auto single = d.tick(30 + PRESS_MULTI_WINDOW_MS - 1);
+            auto single2 = d.tick(30 + PRESS_MULTI_WINDOW_MS);
+            ok_line("detector single waits only for keys with double binding",
+                    t0.empty() && t1.empty() && t2.empty() && single.empty() && has_trig(single2, k_ctrl, PressKind::Single, false));
+            PressDetector e;
+            e.add_binding(k_ctrl, PressKind::Single);
+            e.add_binding(k_ctrl, PressKind::Double);
+            feed(e, SC_VK_CONTROL, true, 500);
+            feed(e, 'K', true, 510);
+            feed(e, 'K', false, 530);
+            feed(e, SC_VK_CONTROL, false, 540);
+            feed(e, SC_VK_CONTROL, true, 600);
+            feed(e, 'K', true, 610);
+            auto dbl = feed(e, 'K', false, 630);
+            ok_line("detector Ctrl+K double press", has_trig(dbl, k_ctrl, PressKind::Double, false));
+        }
+        {
+            PressDetector d;
+            d.add_binding(ctrl, PressKind::Triple);
+            feed(d, SC_VK_CONTROL, true, 0);
+            feed(d, SC_VK_CONTROL, false, 30);
+            feed(d, SC_VK_CONTROL, true, 100);
+            feed(d, SC_VK_CONTROL, false, 130);
+            feed(d, SC_VK_CONTROL, true, 200);
+            auto third = feed(d, SC_VK_CONTROL, false, 230);
+            ok_line("detector Ctrl triple press", has_trig(third, ctrl, PressKind::Triple, false));
+        }
+        {
+            PressDetector d;
+            d.add_binding(k_ctrl, PressKind::Long);
+            feed(d, SC_VK_CONTROL, true, 0);
+            feed(d, 'K', true, 10);
+            auto before = d.tick(409);
+            auto at = d.tick(410);
+            auto rel = feed(d, 'K', false, 450);
+            ok_line("detector Ctrl+K long press", before.empty() && has_trig(at, k_ctrl, PressKind::Long, false) &&
+                                                 has_trig(rel, k_ctrl, PressKind::Long, true));
         }
     }
 
