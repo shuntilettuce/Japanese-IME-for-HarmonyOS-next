@@ -45,7 +45,7 @@ namespace {
 std::string key_name(const KeyEvent& ev) {
     if (ev.key == Key::Char) return to_utf8(u16(1, ev.ch));
     static const char* names[] = {"", "sp", "enter", "bs", "del", "esc", "left", "right", "up", "down", "home", "end", "tab",
-                                  "pgup", "pgdn", "f6", "f7", "f8", "f9", "f10", "henkan", "muhenkan"};
+                                  "pgup", "pgdn", "f6", "f7", "f8", "f9", "f10", "henkan", "muhenkan", "eisu"};
     return std::string("{") + (ev.shift ? "S-" : "") + names[int(ev.key)] + "}";
 }
 
@@ -91,6 +91,7 @@ public:
     bool remote() const override { return false; }
     bool composing() const override { return c_.composing(); }
     bool converting() const override { return c_.converting(); }
+    bool pending_unconverted() const override { return c_.pending_unconverted(); }
     bool live_waiting() const override { return c_.live_waiting(); }
     const View& view() const override { return c_.view(); }
     const std::pair<u16, u16>& undoable() const override { return c_.undoable(); }
@@ -232,6 +233,7 @@ public:
     bool remote() const override { return !fb_; }
     bool composing() const override { return fb_ ? fb_->composing() : state_ != 0; }
     bool converting() const override { return fb_ ? fb_->converting() : state_ == 2; }
+    bool pending_unconverted() const override { return fb_ ? fb_->pending_unconverted() : state_ == 1 && !view_.text.empty(); }
     bool live_waiting() const override { return fb_ ? fb_->live_waiting() : live_wait_; }
     const View& view() const override { return fb_ ? fb_->view() : view_; }
     const std::pair<u16, u16>& undoable() const override { return fb_ ? fb_->undoable() : undo_; }

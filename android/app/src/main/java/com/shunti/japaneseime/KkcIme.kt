@@ -283,15 +283,18 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
                     leftMargin = if (side == "left") w else 0
                 })
             }
-            // 画面下のナビゲーションバー (キーボードを隠す・切り替えるボタン) にキーが重ならないよう、下を空ける。
-            // 端末によっては知らせてくる高さより大きいボタンを出す (Galaxy で確定キーと隠すボタンが重なった) ので、
-            // 少なくとも 48dp (標準のナビゲーションバーの高さ) は空け、設定の「キーボードの下の余白」を足す。
-            // 作り直した画面には余白の知らせが来ないことがあるので、最後に分かった値を先に当てておく
+            // 画面下のナビゲーションバー (キーボードを隠す・切り替えるボタン) にキーが重ならないよう、窓がバーに重なる分だけ下を空ける。
+            // 窓に届く insets は「バーが窓に重なっている量」なので、窓がもとからバーの上に置かれる端末 (Android 14 以前の多く) では 0 になり、
+            // 何も空けない。決め打ちの最低値は置かない (Xperia 1 II でバーの上に 2 重の空白ができた)。
+            // ボタンの当たる範囲 (tappableElement) がバーの高さより大きく知らされる端末もあるので、大きい方を使う。
+            // 設定の「キーボードの下の余白」はその上に足す。作り直した画面には知らせが来ないことがあるので、最後に分かった値を先に当てておく
             val extra = (settings.bottomExtraDp * dp).toInt()
-            fun pad(nav: Int) = maxOf(nav, (48 * dp).toInt()) + extra
+            fun pad(nav: Int) = nav + extra
             r.setPadding(0, 0, 0, pad(navInset))
             r.setOnApplyWindowInsetsListener { v, insets ->
-                val bottom = if (android.os.Build.VERSION.SDK_INT >= 30) insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom
+                val bottom = if (android.os.Build.VERSION.SDK_INT >= 30) maxOf(
+                    insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom,
+                    insets.getInsets(android.view.WindowInsets.Type.tappableElement()).bottom)
                 else @Suppress("DEPRECATION") insets.systemWindowInsetBottom
                 navInset = bottom
                 v.setPadding(0, 0, 0, pad(bottom))
@@ -459,6 +462,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         Suppressed.load(this)   // 設定の画面で戻した候補を読み直す
         UnknownWordLearner.learn = settings.learnUnknownWords
         UnknownWordLearner.infer = settings.inferReadings
+        if (settings.learnUnknownWords) UnknownWordLearner.registerLearnedWords()
         if (!settings.learnUnknownWords) UnknownWordLearner.abandonRun()
         if ((!settings.learnUnknownWords || !settings.inferReadings) && (input.pendingInferred != null || input.pendingEditActive)) input.cancelPendingInferred()
         if (settings.voiceEnabled && hasMic()) voice?.prepare()   // 声の部品を前もって開く (初回は音素の辞書を作る)
@@ -877,9 +881,12 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         b.addView(TextView(this).apply {
             text = inferredNotice(p.surface, p.reading)
             typeface = JpFont.get(context)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTextColor(theme.getValue("textPrimary"))
-            maxLines = 1
+            maxLines = 2
+            setSingleLine(false)
+            ellipsize = null
+            setMaxWidth((resources.displayMetrics.widthPixels * 0.8f).toInt())
             gravity = Gravity.CENTER_VERTICAL
             setPadding((8 * dp).toInt(), 0, (8 * dp).toInt(), 0)
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (44 * dp).toInt()))

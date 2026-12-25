@@ -110,7 +110,41 @@ bool Converter::save_index(const std::filesystem::path& path) const {
 // モデルを替えて個数が合わなければ初めから育て直す
 namespace {
 // 学ぶ速さ (v・W・網・初めの値へ引き戻す強さ・上乗せの上限)。確定の記録で 1 位が最もよく、文の確率の損失も下がった組
-void ai_config(kkc_engine* e) { kkc_romance_config(e, 0.2f, 0.01f, 0.05f, 0.01f, 2.0f); }
+void ai_config(kkc_engine* e) {
+    kkc_romance_config(e, 0.2f, 0.01f, 0.05f, 0.01f, 2.0f);
+    // 表記ごとの点数の表 (12/25)。PC の確定の記録で AI学習 +11.9 点 → +14.0 点 (時刻の順に変換→学習、6,451 文)
+    if (kkc_romance_table(e, 17, 1.0f) <= 0) return;
+}
+// 表記ごとの点数は鍵が表記なのでモデルに依らない。モデルを替えても持ち越す (ai_words.bin)
+std::filesystem::path ai_words_path(const std::filesystem::path& model_path) { return model_path.parent_path() / L"ai_words.bin"; }
+bool ai_words_read(const std::filesystem::path& p, kkc_engine* e) {
+    std::ifstream f(p, std::ios::binary);
+    char magic[4] = {};
+    int32_t n = 0;
+    std::vector<float> v(size_t(1) << 17);
+    if (!f.read(magic, 4) || std::string(magic, 4) != "SHW1" || !f.read(reinterpret_cast<char*>(&n), 4) || n != int32_t(v.size())) return false;
+    if (!f.read(reinterpret_cast<char*>(v.data()), std::streamsize(v.size() * 4))) return false;
+    return kkc_romance_table_set(e, v.data(), n) == n;
+}
+bool ai_words_write(const std::filesystem::path& p, kkc_engine* e) {
+    std::vector<float> v(size_t(1) << 17);
+    const int n = kkc_romance_table_get(e, v.data(), int(v.size()));
+    if (n <= 0) return false;
+    std::filesystem::path tmp = p;
+    tmp += ".tmp";
+    bool ok;
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        const int32_t n32 = n;
+        f.write("SHW1", 4);
+        f.write(reinterpret_cast<const char*>(&n32), 4);
+        f.write(reinterpret_cast<const char*>(v.data()), std::streamsize(size_t(n) * 4));
+        ok = bool(f);
+    }
+    std::error_code ec;
+    if (ok) std::filesystem::rename(tmp, p, ec);
+    return ok && !ec;
+}
 
 long long unix_now() {
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -243,6 +277,14 @@ void ai_adopt_and_prune(const std::filesystem::path& base, const std::filesystem
 
 void Converter::set_ai_learn(const std::filesystem::path& base) {
     if (ai_ready_ && base == ai_base_) return;
+    if (!base.empty()) {   // 前の版が AI学習のために残した確定した文 (C 行) を、更新のあと 1 度だけ消す (12/25 から文は残さない)
+        const std::filesystem::path mark = base.parent_path() / L"commit_log_removed";
+        std::error_code mc;
+        if (!std::filesystem::exists(mark, mc)) {
+            recent_drop(base.parent_path(), "C");
+            if (std::FILE* mf = open_new(mark)) std::fclose(mf);
+        }
+    }
     const std::filesystem::path path = ai_model_path(base, e_);
     ai_stop_bulk();
     ai_ready_ = e_ != nullptr;
@@ -267,6 +309,7 @@ void Converter::ai_sync() {
     const auto t = std::filesystem::last_write_time(ai_path_, ec);
     if (ec) {   // 無い: 消された (学習の全消去) なら初めの値に戻す
         if (ai_seen_ != std::filesystem::file_time_type{}) kkc_romance_reset(e_);
+        if (ai_seen_ == std::filesystem::file_time_type{}) ai_words_read(ai_words_path(ai_path_), e_);   // モデルを替えた直後も表記の点数は持ち越す
         ai_seen_ = {};
         ai_until_ = ai_bytes_ = 0;
         return;
@@ -274,6 +317,7 @@ void Converter::ai_sync() {
     if (t == ai_seen_) return;
     ai_seen_ = t;
     if (!ai_read(ai_path_, e_, ai_until_, ai_bytes_)) { kkc_romance_reset(e_); ai_until_ = ai_bytes_ = 0; }
+    ai_words_read(ai_words_path(ai_path_), e_);
 }
 
 void Converter::ai_save() {
@@ -281,6 +325,7 @@ void Converter::ai_save() {
     ai_bytes_ = log_bytes(ai_path_.parent_path());
     std::error_code ec;
     if (ai_write(ai_path_, e_, ai_until_, ai_bytes_)) ai_seen_ = std::filesystem::last_write_time(ai_path_, ec);
+    ai_words_write(ai_words_path(ai_path_), e_);
 }
 
 // オンにしたとき、まだ学んでいない確定した文の記録 (設定の「学習を始める」で残した分) を裏でまとめて学ぶ。
@@ -310,6 +355,7 @@ void Converter::ai_start_bulk() {
             kkc_romance_enable(b, 1);
             ai_config(b);
             if (!init.empty()) kkc_romance_set(b, init.data(), int(init.size()));
+            ai_words_read(ai_words_path(path), b);
             long long u = until, bytes = 0;
             int learned = 0;
             for (int pass = 0; pass < 4 && !ai_stop_; pass++) {   // 学んでいる間に増えた分も
@@ -318,7 +364,7 @@ void Converter::ai_start_bulk() {
                 if (nu == u) break;
                 u = nu;
             }
-            if (!ai_stop_) ai_write(path, b, u, bytes);
+            if (!ai_stop_) { ai_write(path, b, u, bytes); ai_words_write(ai_words_path(path), b); }
             ai_bulk_learned_ = learned;
             kkc_close(b);
         }

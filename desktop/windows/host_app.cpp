@@ -18,6 +18,11 @@
 #include "globals.h"
 #include "host_proto.h"
 #include "input_log.h"
+#include "shortcut_key.h"
+#include "voice_target.h"
+
+#include <chrono>
+#include <filesystem>
 
 using namespace shunti;
 using namespace shunti::win;
@@ -305,6 +310,84 @@ void listen_on(const std::wstring& name, int legacy_proto) {
     }
 }
 
+// ---- 声の入力の長押し (12/25)。キーボード全体を見て、設定で「声の入力」に割り当てた長押しを数え、
+// 今フォーカスのあるアプリの IME に知らせる (voice_target.h)。IME の中だけでは Ctrl だけの押下が届かないアプリがあった
+struct VoiceHook {
+    PressDetector det;
+    std::filesystem::file_time_type seen{};
+    bool any = false;
+    HWND started = nullptr;   // 長押しで知らせた先 (離したときも同じ所へ)
+} g_vh;
+
+void vh_reload() {
+    std::error_code ec;
+    const auto p = user_dir() / L"settings.json";
+    const auto t = std::filesystem::last_write_time(p, ec);
+    if (ec || t == g_vh.seen) return;
+    g_vh.seen = t;
+    Settings st;
+    load_settings(p, st);
+    g_vh.det.clear();
+    g_vh.any = false;
+    for (const auto& sc : st.shortcuts) {
+        if (sc.second != "voice_input") continue;
+        const ShortcutKey k = parse_shortcut_key(sc.first);
+        if (!k.ok || k.press != PressKind::Long) continue;
+        g_vh.det.add_binding(PressKey{normalize_shortcut_vk(k.vk), k.ctrl, k.shift, k.alt}, PressKind::Long);
+        g_vh.any = true;
+    }
+}
+
+void vh_fire(const std::vector<PressDetector::Trigger>& trigs) {
+    for (const auto& t : trigs) {
+        if (t.kind != PressKind::Long) continue;
+        if (t.release) {
+            if (g_vh.started) PostMessageW(g_vh.started, voice_target::kMsgHold, 0, 0);
+            g_vh.started = nullptr;
+            continue;
+        }
+        const voice_target::Target* vt = voice_target::view();
+        if (!vt || !vt->inbox) continue;
+        DWORD fpid = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), &fpid);
+        if (fpid != vt->pid) continue;   // 前に出ているアプリで shunti IME が使われていない
+        HWND inbox = reinterpret_cast<HWND>(uintptr_t(vt->inbox));
+        if (!IsWindow(inbox)) continue;
+        g_vh.started = inbox;
+        PostMessageW(inbox, voice_target::kMsgHold, 1, 0);
+    }
+}
+
+uint64_t vh_now() { return uint64_t(GetTickCount64()); }
+
+LRESULT CALLBACK vh_proc(int code, WPARAM w, LPARAM l) {
+    if (code == HC_ACTION && g_vh.any) {
+        const auto* k = reinterpret_cast<const KBDLLHOOKSTRUCT*>(l);
+        if (!(k->flags & LLKHF_INJECTED)) {
+            const bool down = w == WM_KEYDOWN || w == WM_SYSKEYDOWN;
+            vh_fire(g_vh.det.feed({k->vkCode, down, vh_now()}));
+        }
+    }
+    return CallNextHookEx(nullptr, code, w, l);
+}
+
+void voice_hook_thread() {
+    vh_reload();
+    HHOOK hk = SetWindowsHookExW(WH_KEYBOARD_LL, vh_proc, GetModuleHandleW(nullptr), 0);
+    if (!hk) return;
+    SetTimer(nullptr, 0, 15, nullptr);
+    MSG m;
+    int n = 0;
+    while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+        if (m.message == WM_TIMER) {
+            vh_fire(g_vh.det.tick(vh_now()));
+            if (++n % 130 == 0) vh_reload();   // 約 2 秒ごとに設定を見る
+        }
+        DispatchMessageW(&m);
+    }
+    UnhookWindowsHookEx(hk);
+}
+
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
@@ -318,6 +401,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         std::lock_guard<std::mutex> lock(g_core_mu);
         refresh_engine();
     }).detach();
+    std::thread(voice_hook_thread).detach();
     // 版つきの名前のパイプ (すでに入っている古い DLL 用): その版の形で話す
     for (int v = host::MIN_PROTO; v <= host::PROTO; v++)
         std::thread([v] { listen_on(host::legacy_pipe_name(v), v); }).detach();

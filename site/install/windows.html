@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Windows 版の導入手順 — shunti IME</title>
+<meta name="description" content="shunti IME の Windows 版（Windows 10 / 11、64 ビット）のインストール手順です。zip を展開して install.bat を実行します。">
+<link rel="icon" href="../img/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="../img/apple-touch-icon.png" sizes="180x180">
+<link rel="stylesheet" href="../fonts/lineseed.css?v=6">
+<link rel="stylesheet" href="../style.css?v=6">
+<script src="../app.js?v=6" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">本文へ進む</a>
+<header class="site-header">
+  <div class="inner">
+    <a class="brand" href="../index.html"><img class="mascot" src="../img/zori-chan.png" alt="" width="28" height="28">shunti IME</a>
+    <nav class="site-nav" aria-label="サイト内の移動">
+      <a href="../index.html">ダウンロード</a>
+      <a href="windows.html" aria-current="page">Windows</a>
+      <a href="android.html">Android</a>
+      <a href="../privacy.html">プライバシー</a>
+      <a href="https://github.com/shuntilettuce/Japanese-IME-for-HarmonyOS-next">GitHub</a>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <div class="wrap">
+    <nav class="crumb" aria-label="現在の場所"><a href="../index.html">ホーム</a> / Windows 版の入れ方</nav>
+    <div class="page-head">
+      <h1>Windows 版の入れ方</h1>
+      <p class="lead">Windows 10 / 11（64 ビット）で利用可能です。zipを展開して <code>install.bat</code> を実行することでインストールできます。</p>
+    </div>
+
+    <div class="download-box">
+      <div class="download-main">
+        <a class="btn btn-primary btn-lg" href="https://github.com/shuntilettuce/Japanese-IME-for-HarmonyOS-next/releases" data-download="windows">
+          <span>Windows 版をダウンロード</span>
+          <span class="btn-version" data-version="windows" hidden></span>
+        </a>
+      </div>
+      <p class="hint">ダウンロードにGitHubのアカウントは必要ありません。ボタンを押すとzipファイルの保存が始まります。</p>
+    </div>
+
+    <section class="section" aria-labelledby="steps-title">
+      <h2 class="section-label" id="steps-title">インストールの手順</h2>
+      <ol class="steps group">
+        <li>
+          <h3>zipファイルをダウンロードする</h3>
+          <p>上のボタンからダウンロードします。ファイルは「ダウンロード」フォルダに保存されます。</p>
+          <figure class="shot" data-file="img/win-1.png">
+            <img src="img/win-1.png?v=2" alt="ダウンロードした zip ファイルを選んでいるところ" width="680" height="196" loading="lazy">
+            <figcaption>ダウンロードしたzipファイル (赤い枠) を見つけます。</figcaption>
+          </figure>
+        </li>
+        <li>
+          <h3>zipのプロパティで「許可する」にチェックを入れる</h3>
+          <p>zip ファイルを右クリックして「プロパティ」を開きます。「全般」タブの下にある「セキュリティ」欄で「許可する」にチェックを入れ、「OK」を押します。古いWindowでは「ブロックの解除」と表示されます。</p>
+          <div class="callout">
+            <p>インターネットからダウンロードしたファイルには、Windowsが「ブロック」の印を付けることがあります。ここでチェックを入れておくと展開したファイルをそのまま使えます。チェック欄がない場合はそのままで大丈夫です。</p>
+          </div>
+          <figure class="shot" data-file="img/win-2.png">
+            <img src="img/win-2.png?v=2" alt="zip ファイルのプロパティ画面で「許可する」にチェックを入れているところ" width="467" height="574" loading="lazy">
+            <figcaption>プロパティの「セキュリティ」欄の「許可する」(赤い枠) にチェックを入れます。</figcaption>
+          </figure>
+        </li>
+        <li>
+          <h3>zip を展開する</h3>
+          <p>zip ファイルを右クリックして「すべて展開」を選び、「展開」を押します。同じ名前の解答済みフォルダができ、表示されます。</p>
+          <figure class="shot" data-file="img/win-3.png">
+            <img src="img/win-3.png?v=2" alt="zip ファイルを選ぶと上に出る「すべて展開」" width="680" height="196" loading="lazy">
+            <figcaption>zip ファイルを選ぶと、上に「すべて展開」(赤い枠) が出ます。</figcaption>
+          </figure>
+        </li>
+        <li>
+          <h3>install.bat をダブルクリックする</h3>
+          <p>展開したフォルダを開き、中の <code>install.bat</code> をダブルクリックします。</p>
+          <figure class="shot" data-file="img/win-4.png">
+            <img src="img/win-4.png?v=2" alt="展開したフォルダの中にある install.bat" width="680" height="210" loading="lazy">
+            <figcaption>展開したフォルダの <code>install.bat</code> (赤い枠) をダブルクリックします。</figcaption>
+          </figure>
+        </li>
+        <li>
+          <h3>「Windows によって PC が保護されました」と出たら「詳細情報」→「実行」</h3>
+          <p>青い画面で「Windows によって PC が保護されました」と表示されたら、「詳細情報」を押し、小さい文字で書かれている「実行」(このプログラムを信頼して実行）ボタンを押します。</p>
+          <div class="callout">
+            <p>この画面はWindowsの martScreenという仕組みが出しています。shunti IMEのプログラムにはMicrosoftのコード署名が付いていないため、初回にこの画面が出ることがあります。ウイルスが見つかったという意味ではありません。このサイト、または GitHub のリリースページからダウンロードしたファイルであれば、そのまま「実行」に進んで大丈夫です。心配な場合は「実行しない」を選んでファイルを削除してください。</p>
+          </div>
+          <figure class="shot" data-file="img/win-5.png">
+            <img src="img/win-5.png?v=2" alt="「Windows によって PC が保護されました」の画面。「詳細情報」を赤い枠で囲んでいる" width="400" height="375" loading="lazy">
+            <figcaption>「詳細情報」(赤い枠) を押すと「実行」ボタンが出ます。</figcaption>
+          </figure>
+          <p class="hint">「このファイルは開けません」と出る場合や、ウイルス対策ソフトの警告が出る場合は、手順2に戻って zip の「許可する」を確認してから、もう一度展開してください。</p>
+        </li>
+        <li>
+          <h3>「shunti IME を入れました。」と出たら完了</h3>
+          <p>「このアプリがデバイスに変更を加えることを許可しますか?」と出たら「はい」を押します。黒い画面に「shunti IME を入れています…」と表示され、そのあと「shunti IME を入れました。」と出ます。何かキーを押して画面を閉じます。</p>
+          <figure class="shot" data-file="img/win-6.png">
+            <img src="img/win-6.png?v=2" alt="install.bat の実行が終わり「shunti IME を入れました。」と表示された画面" width="700" height="190" loading="lazy">
+            <figcaption>「shunti IME を入れました。」と出ればインストールは完了です。</figcaption>
+          </figure>
+        </li>
+        <li>
+          <h3>Windows キー + スペースで「shunti IME」に切り替える</h3>
+          <p><kbd>Windows</kbd> + <kbd>スペース</kbd> を押すと、入力ソフトの一覧が出ます。「shunti IME」を選びます。すでに開いていたアプリでは、アプリを開き直すと使えるようになります。</p>
+          <figure class="shot" data-file="img/win-7.png">
+            <img src="img/win-7.png?v=3" alt="Windows キー + スペースで出た一覧から shunti IME を選んでいるところ" width="366" height="150" loading="lazy">
+            <figcaption>一覧から「shunti IME」を選びます。</figcaption>
+          </figure>
+        </li>
+      </ol>
+    </section>
+
+    <section class="section" aria-labelledby="usage-title">
+      <h2 class="section-label" id="usage-title">使い方のメモ</h2>
+      <div class="group">
+        <ul class="plain-list">
+          <li>ローマ字で打つと変換の候補が出ます。候補は <kbd>Tab</kbd> か <kbd>↓</kbd> で選び、<kbd>Enter</kbd> で確定します。</li>
+          <li><kbd>スペース</kbd> で変換し、<kbd>スペース</kbd>・<kbd>↓</kbd>・<kbd>↑</kbd> で候補を選びます。<kbd>←</kbd> <kbd>→</kbd> で文節を選び、<kbd>Shift</kbd> + <kbd>←</kbd> <kbd>→</kbd> で文節の長さを変えられます。</li>
+          <li><kbd>半角/全角</kbd> キー（または <kbd>Alt</kbd> + <kbd>`</kbd>）で日本語入力のオン・オフを切り替えます。</li>
+          <li><kbd>無変換</kbd> キーで、カタカナ → 半角カタカナ → ひらがな の順に切り替わります。</li>
+          <li>設定やユーザー辞書は、タスクバーのアイコン（キャラクター）を右クリックするか、スタートメニューの「shunti IME の設定」から開けます。</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="help-title">
+      <h2 class="section-label" id="help-title">うまくいかないとき</h2>
+      <div class="group help-card">
+        <div class="group-row">
+          <h3>一覧に「shunti IME」が出ない</h3>
+          <p>設定 → 時刻と言語 → 言語と地域 → 日本語の「…」→ 言語のオプション → キーボードの追加 で「shunti IME」を選んでください。</p>
+        </div>
+        <div class="group-row">
+          <h3>最新版に更新したい</h3>
+          <p>タスクバーのアイコン（キャラクター）を右クリックして「設定・ユーザー辞書」を開き、「更新を確認」を押すと、GitHub にある最新の Windows 版を調べられます。このページの手順でもう一度入れ直すこともできます。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="uninstall" aria-labelledby="uninstall-title">
+      <h2 class="section-label" id="uninstall-title">アンインストール</h2>
+      <ol class="steps group">
+        <li>
+          <h3>uninstall.bat を実行する</h3>
+          <p>展開したフォルダに残っている <code>uninstall.bat</code> をダブルクリックします。管理者の許可を求める画面が出たら「はい」を押します。</p>
+          <p class="hint">展開したフォルダをすでに消している場合は、Windows の設定 → アプリ → インストールされているアプリ（Windows 10 では「アプリと機能」）で「shunti IME」を選び、「アンインストール」を押します。管理者の許可を求める画面が出たら「はい」を押します。</p>
+        </li>
+        <li>
+          <h3>残ったデータを消す（必要なら）</h3>
+          <p>学習とユーザー辞書は <code>%APPDATA%\shunti IME</code> に残ります。消したい場合は、エクスプローラーのアドレス欄に <code>%APPDATA%\shunti IME</code> と入力して開き、フォルダごと削除してください。使い終わったアプリを閉じるか、パソコンを再起動すると、残りのファイルも消えます。</p>
+        </li>
+      </ol>
+    </section>
+  </div>
+</main>
+<footer class="site-footer">
+  <div class="inner">
+    <img class="mascot footer-mascot" src="../img/zori-chan-off.png" alt="" width="64" height="64" loading="lazy">
+    <nav class="footer-links" aria-label="フッター">
+      <a href="https://github.com/shuntilettuce/Japanese-IME-for-HarmonyOS-next">GitHub リポジトリ</a>
+      <a href="https://github.com/shuntilettuce/Japanese-IME-for-HarmonyOS-next/releases">リリース一覧</a>
+      <a href="https://github.com/shuntilettuce/Japanese-IME-for-HarmonyOS-next/blob/HEAD/LICENSE">ライセンス（MIT）</a>
+      <a href="../privacy.html">プライバシー</a>
+      <a href="https://github.com/shuntilettuce/Japanese-IME-for-HarmonyOS-next/issues">不具合・要望</a>
+    </nav>
+    <p>shunti IMEは個人開発のオープンソース日本語入力ソフトです。コードはMITライセンス、辞書は別ライセンス（CC BY-SA 4.0等）のデータを含みます。</p>
+  </div>
+</footer>
+</body>
+</html>

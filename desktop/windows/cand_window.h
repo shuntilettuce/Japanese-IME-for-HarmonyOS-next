@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "../core/converter.h"
+#include "../core/settings.h"
 #include "../core/text.h"
 
 namespace shunti {
@@ -41,7 +42,8 @@ public:
     std::function<void()> on_notice_edit;     // 新語追加の「編集」
     std::function<void()> on_notice_timeout;  // 知らせの時間切れ (キャンセルと同じ扱い)
     std::wstring label;                        // 下の行の頭の字 (空なら「提案 Shift+↓」。文の流れの続きでは「続き Tab」)
-    std::string theme = "auto";          // auto (Windows に合わせる)・light・dark
+    std::string theme = "auto";          // auto (Windows に合わせる)・light・dark・custom
+    ThemeCustom custom_theme;            // theme = custom のときに使う見た目
 
 private:
     static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l);
@@ -68,6 +70,10 @@ private:
     std::vector<u16> sugg_;
     std::wstring notice_;             // 新語追加の確認の本文 (窓の下に 10 秒ほど、または操作まで)
     ULONGLONG notice_until_ = 0;
+    int notice_lines_ = 0;            // 画面に収まらないときは 2 行に折り返す
+    int notice_body_h_ = 0;
+    std::wstring notice_l1_, notice_l2_;
+    int work_w_ = 0;                  // 親のモニタの作業領域の幅 (窓の上限を決める)
     RECT notice_title_rc_ = {}, notice_body_rc_ = {};
     RECT notice_cancel_rc_ = {}, notice_add_rc_ = {}, notice_edit_rc_ = {};
     std::vector<std::pair<int, int>> sugg_x_;   // 提案の札の左右 (当たり判定)
@@ -94,6 +100,8 @@ private:
     int tree_w_ = 0, tree_h_ = 0, list_x_ = 0, lw_ = 0, lh_ = 0;   // lw_・lh_ = 候補の一覧の幅と高さ      // 帯の幅と高さ、候補の一覧の左 (選んでいる文節の下)
     HFONT tfont_ = nullptr, tsmall_ = nullptr, talt_ = nullptr;
     int row_h_ = 0, pad_ = 0, num_w_ = 0, width_ = 0, height_ = 0, footer_h_ = 0, notice_h_ = 0;
+    std::wstring face_;                  // 今のフォント (テーマ・DPI が変わったら作り直す)
+    int font_scale_ = 0;
 };
 
 // 打った綴りの帯 (入力中の字のすぐ上に小さく 1 行。ユーザー 2026-10-26「打ってるものと訂正後の両方をコンパクトに」)。
@@ -109,6 +117,7 @@ public:
     void hide();
     void destroy();
     std::string theme = "auto";
+    ThemeCustom custom_theme;
 
 private:
     static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l);
@@ -116,6 +125,8 @@ private:
     HWND hwnd_ = nullptr;
     HFONT font_ = nullptr;
     UINT dpi_ = 0;
+    std::wstring face_;
+    int font_scale_ = 0;
     u16 text_;
     bool fixed_ = false;
     std::vector<bool> mark_;

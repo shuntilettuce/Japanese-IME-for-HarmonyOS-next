@@ -319,6 +319,9 @@ Composer::Composer(Converter* conv, Learning* learning, UserDict* dict, std::fil
         notice_id_ = next_notice_id();
     };
     unknown_.has_word = [this](const u16& r, const u16& s) { return conv_ && conv_->has_word(r, s); };
+    unknown_.on_register = [this](const std::vector<std::pair<u16, u16>>& items) {
+        if (dict_) dict_->add_missing(items, UNKNOWN_WORD_PACK, "noun");
+    };
 }
 
 bool Composer::unknown_known(const u16& reading, const u16& surface) {
@@ -835,6 +838,10 @@ bool Composer::press_input(const KeyEvent& ev) {
             first_via_ = "fkey";
             transform(ev.key);
             return true;
+        case Key::Eisu:
+            flush_romaji();
+            alpha_run_ = !alpha_run_;
+            return true;
         default:   // ↑・PageUp/Down: 入力中は入力欄に渡さない
             return true;
     }
@@ -1031,7 +1038,11 @@ bool Composer::press_convert(const KeyEvent& ev) {
                 if (x == s.reading || x == to_katakana(s.reading)) return true;
                 if (!quiet()) {
                     if (learning_) learning_->hide(s.reading, x, !options.private_mode);
-                    if (unknown_.enabled() && unknown_.forget(s.reading, x)) unknown_save();
+                    if (unknown_.enabled()) {
+                        const bool forgot = unknown_.forget(s.reading, x);
+                        if (dict_) dict_->remove_from_pack(s.reading, x, UNKNOWN_WORD_PACK);
+                        if (forgot) unknown_save();
+                    }
                 }
                 log({"hide", s.reading, x, left_context(focus_), s.cands, s.sel});
                 const size_t at = size_t(std::find(s.cands.begin(), s.cands.end(), x) - s.cands.begin());
@@ -1062,6 +1073,11 @@ bool Composer::press_convert(const KeyEvent& ev) {
         case Key::F6: case Key::F7: case Key::F8: case Key::F9: case Key::F10: case Key::Muhenkan:
             transform(ev.key);
             return true;
+        case Key::Eisu:
+            back_to_input();
+            flush_romaji();
+            alpha_run_ = !alpha_run_;
+            return true;
         default:
             return true;
     }
@@ -1089,14 +1105,195 @@ u16 Composer::sugg_note(const u16& x) const {
     return u"記号";
 }
 
-void Composer::add_datetime(const u16& reading, std::vector<u16>& list) {
+void Composer::add_datetime(const u16& reading, std::vector<u16>& list, const u16& suffix, bool mark_existing) {
     std::vector<u16> ds = datetime_predict(reading, std::time(nullptr));
     for (auto& d : ds) {
-        if (contains(list, d)) continue;
-        list.push_back(d);
-        date_cands_.push_back(d);
-        sugg_set_.push_back(d);
+        const u16 x = d + suffix;
+        if (contains(list, x)) {
+            if (!mark_existing) continue;
+            if (!contains(date_cands_, x)) date_cands_.push_back(x);
+            if (!contains(sugg_set_, x)) sugg_set_.push_back(x);
+            continue;
+        }
+        list.push_back(x);
+        date_cands_.push_back(x);
+        sugg_set_.push_back(x);
     }
+}
+
+void Composer::stow_sugg(Seg& s) {
+    s.sugg = live_sugg_;
+    s.sugg_kinds = live_sugg_kinds_;
+    s.sugg_typo = sugg_typo_;
+    s.sugg_set = sugg_set_;
+    s.date_cands = date_cands_;
+    s.proof_notes = proof_notes_;
+    s.typo_top = typo_top_;
+    s.quasi = live_quasi_;
+}
+
+void Composer::activate_sugg(const Seg& s) {
+    live_sugg_ = s.sugg;
+    live_sugg_kinds_ = s.sugg_kinds;
+    sugg_typo_ = s.sugg_typo;
+    sugg_set_ = s.sugg_set;
+    date_cands_ = s.date_cands;
+    proof_notes_ = s.proof_notes;
+    typo_top_ = s.typo_top;
+    live_quasi_ = s.quasi;
+    after_emoji_.clear();
+}
+
+void Composer::clear_sugg() {
+    live_sugg_.clear();
+    live_sugg_kinds_.clear();
+    sugg_typo_.clear();
+    sugg_set_.clear();
+    date_cands_.clear();
+    proof_notes_.clear();
+    typo_top_.clear();
+    live_quasi_.clear();
+    after_emoji_.clear();
+}
+
+void Composer::sort_sugg_flow() {
+    // 選んだことのある提案を、同じ種類の中で前に (スマホ版と同じ。2026-10-14)
+    if (!flow || live_sugg_.size() <= 1) return;
+    std::vector<size_t> ord(live_sugg_.size());
+    for (size_t i = 0; i < ord.size(); i++) ord[i] = i;
+    auto first_of = [&](int k) { return size_t(std::find(live_sugg_kinds_.begin(), live_sugg_kinds_.end(), k) - live_sugg_kinds_.begin()); };
+    std::stable_sort(ord.begin(), ord.end(), [&](size_t x, size_t y) {
+        const size_t gx = first_of(live_sugg_kinds_[x]), gy = first_of(live_sugg_kinds_[y]);
+        if (gx != gy) return gx < gy;
+        return flow->suggest_use(live_sugg_[x]) > flow->suggest_use(live_sugg_[y]);
+    });
+    std::vector<u16> s2;
+    std::vector<int> k2;
+    for (size_t i : ord) { s2.push_back(live_sugg_[i]); k2.push_back(live_sugg_kinds_[i]); }
+    live_sugg_.swap(s2);
+    live_sugg_kinds_.swap(k2);
+}
+
+void Composer::mix_sugg_cands(const u16& reading, std::vector<u16>& cands) {
+    size_t delay_last = 0;
+    u16 delay_anchor;
+    const bool delay_extras = is_kana_reading16(reading) && !cands.empty();
+    if (delay_extras) {
+        const size_t lim = std::min<size_t>(cands.size(), 20);
+        for (size_t i = 1; i < lim; i++) {
+            if (is_extra_surface16(cands[i])) continue;
+            if (is_variant_of_top16(reading, cands[0], cands[i], conv_)) {
+                delay_last = i;
+                delay_anchor = cands[i];
+            }
+        }
+    }
+    size_t at = 2;
+    std::vector<size_t> delayed;
+    for (size_t si = 0; si < live_sugg_.size(); si++) {
+        const u16& s = live_sugg_[si];
+        if (contains(cands, s)) continue;
+        if (delay_last > 0 && is_extra_suggestion_kind(live_sugg_kinds_[si])) {
+            delayed.push_back(si);
+            continue;
+        }
+        if (live_sugg_kinds_[si] == 1) sugg_typo_.push_back(s);
+        if (at > cands.size()) at = cands.size();
+        cands.insert(cands.begin() + long(at), s);
+        at += 2;
+        sugg_set_.push_back(s);
+    }
+    if (!delayed.empty() && !delay_anchor.empty()) {
+        auto it = std::find(cands.begin(), cands.end(), delay_anchor);
+        size_t pos = it != cands.end() ? size_t(it - cands.begin()) + 1 : std::min<size_t>(cands.size(), delay_last + 1);
+        for (size_t si : delayed) {
+            const u16& s = live_sugg_[si];
+            if (contains(cands, s)) continue;
+            cands.insert(cands.begin() + long(pos++), s);
+            sugg_set_.push_back(s);
+        }
+    }
+}
+
+void Composer::add_proof_fixes(std::vector<u16>& cands) {
+    // 校正 (2026-11-28): 1 位の文に二重敬語・慣用句の誤り・重言があれば、直した文を 1 位の直後に。1 位は変えない・選んでも学習しない
+    if (proof_ && options.proofread && !cands.empty()) {
+        size_t pat = 1;
+        for (auto& f : proof_->check(cands[0])) {
+            if (contains(cands, f.text)) continue;
+            cands.insert(cands.begin() + long(std::min(pat++, cands.size())), f.text);
+            proof_notes_.push_back({f.text, f.reason});
+            sugg_set_.push_back(f.text);
+        }
+    }
+}
+
+void Composer::append_seg_sugg(const Conversion& c, const u16& suffix, bool clear_first) {
+    if (clear_first) {
+        live_sugg_.clear();
+        live_sugg_kinds_.clear();
+        typo_top_.clear();
+        after_emoji_.clear();
+    }
+    for (size_t i = 0; i < c.sugg.size(); i++) {
+        const int kind = i < c.sugg_kinds.size() ? c.sugg_kinds[i] : 0;
+        if (kind == 8) { typo_top_ = c.sugg[i] + suffix; continue; }   // 1 位にした打ち間違いの直し
+        if (kind == 9) continue;   // 確定の後に出す絵文字は PC 版では出さない
+        if (!c.cands.empty() && c.sugg[i] == c.cands[0]) continue;
+        live_sugg_.push_back(c.sugg[i] + suffix);
+        live_sugg_kinds_.push_back(kind);
+    }
+    sort_sugg_flow();
+}
+
+void Composer::add_latin_hint(const u16& reading, const u16& typed, const u16& suffix, std::vector<u16>& cands,
+                              std::vector<u16>& fixed_extras, bool keep_first) {
+    if (!dict_ || typed.empty()) return;
+    const u16 k = latin_key(typed);
+    u16 hit;
+    bool keep_hit = false;
+    if (k.size() >= 2) {
+        hit = dict_->latin_find(k);
+        keep_hit = !hit.empty();
+    }
+    if (hit.empty() && k.size() >= 2 && conv_) {
+        u16 w = conv_->latin_word(k);
+        // 記号を含む語 (Node.js・C++・user_id。12/06) も。打ったキーに記号があるので日本語の読みとはぶつからない
+        if (camel(w) || w.find_first_of(u"/*@:;,\\_|!\"#$%&'.-+・･") != u16::npos) hit = w;
+        // 小文字だけの英単語 (banana・openai など綴りが全部かなに読める語) も、読みのカタカナが辞書に語として無ければ 2 番目に
+        if (hit.empty() && !w.empty() && k.size() >= 4 && !reading.empty() &&
+            std::none_of(reading.begin(), reading.end(), [](char16_t c) { return c < 0x80; }) && !conv_->has_word(reading, to_katakana(reading)))
+            hit = w;
+        // 大文字を混ぜて打った語 (Revolution・GitHub) は、辞書にある英単語なら打った大文字小文字のまま 2 番目に
+        if (!w.empty() && std::any_of(typed.begin(), typed.end(), [](char16_t c) { return c >= u'A' && c <= u'Z'; }) &&
+            std::any_of(typed.begin(), typed.end(), [](char16_t c) { return c >= u'a' && c <= u'z'; })) {
+            u16 t, keys;
+            for (char16_t c : typed) if (c != u' ') keys += c;
+            size_t ki = 0;
+            for (char16_t c : w) {
+                if (c == u' ') { t += c; continue; }
+                const char16_t kc = ki < keys.size() ? keys[ki++] : c;
+                const bool letter = (c >= u'a' && c <= u'z') || (c >= u'A' && c <= u'Z');
+                t += letter && ((kc >= u'a' && kc <= u'z') || (kc >= u'A' && kc <= u'Z')) ? kc : c;
+            }
+            hit = t;
+            keep_hit = true;
+        }
+    }
+    if (hit.empty()) return;
+    const u16 x = hit + suffix;
+    if (keep_first && !cands.empty() && cands[0] == x) return;
+    auto it = std::find(cands.begin(), cands.end(), x);
+    if (it != cands.end()) cands.erase(it);
+    u16 keys;
+    for (char16_t c : typed) if (c != u' ') keys += c;
+    u16 bare;
+    for (char16_t c : hit) if (c != u' ') bare += c;
+    const bool exact = keys == bare && std::any_of(keys.begin(), keys.end(), [](char16_t c) { return c >= u'A' && c <= u'Z'; });
+    const size_t at = keep_first ? 1 : (exact ? 0 : 1);
+    cands.insert(cands.begin() + long(std::min(at, cands.size())), x);
+    if (exact && !keep_first) live_top_ = hit;
+    if (keep_hit) fixed_extras.push_back(x);
 }
 
 void Composer::select_suggestion(int index) {
@@ -1327,22 +1524,7 @@ void Composer::update_live() {
         live_sugg_.push_back(c.sugg[i]);
         live_sugg_kinds_.push_back(i < c.sugg_kinds.size() ? c.sugg_kinds[i] : 0);
     }
-    // 選んだことのある提案を、同じ種類の中で前に (スマホ版と同じ。2026-10-14)
-    if (flow && live_sugg_.size() > 1) {
-        std::vector<size_t> ord(live_sugg_.size());
-        for (size_t i = 0; i < ord.size(); i++) ord[i] = i;
-        auto first_of = [&](int k) { return size_t(std::find(live_sugg_kinds_.begin(), live_sugg_kinds_.end(), k) - live_sugg_kinds_.begin()); };
-        std::stable_sort(ord.begin(), ord.end(), [&](size_t x, size_t y) {
-            const size_t gx = first_of(live_sugg_kinds_[x]), gy = first_of(live_sugg_kinds_[y]);
-            if (gx != gy) return gx < gy;
-            return flow->suggest_use(live_sugg_[x]) > flow->suggest_use(live_sugg_[y]);
-        });
-        std::vector<u16> s2;
-        std::vector<int> k2;
-        for (size_t i : ord) { s2.push_back(live_sugg_[i]); k2.push_back(live_sugg_kinds_[i]); }
-        live_sugg_.swap(s2);
-        live_sugg_kinds_.swap(k2);
-    }
+    sort_sugg_flow();
     std::vector<u16> cands = c.cands;
     std::vector<u16> fixed_extras;
     if (unknown_.enabled()) {
@@ -1357,12 +1539,15 @@ void Composer::update_live() {
     prefer_greetings(kana_, cands);
     // 短縮よみ (よ → よろしくお願いします) は打っている途中の 1 位にしない (「よろこんで」の「よ」で一瞬出た。ブログの報告 2026-10-24)。
     // 候補には残し、空白で変換したときは 1 位 (単発で変換したときだけ出る)
-    if (dict_ && cands.size() > 1)
-        for (auto& e : dict_->entries())
-            if (e.pos == "abbrev" && e.reading == kana_ && cands[0] == e.word) {
-                std::rotate(cands.begin(), cands.begin() + 1, cands.begin() + 2);
-                break;
-            }
+    if (dict_ && cands.size() > 1) {
+        auto abbrev_top = [&](const std::vector<UserDict::Entry>& es) {
+            for (auto& e : es)
+                if (e.pos == "abbrev" && e.reading == kana_ && cands[0] == e.word) return true;
+            return false;
+        };
+        if (abbrev_top(dict_->entries()) || abbrev_top(dict_->extra_entries()))   // 追加の辞書 (userdict.d) の短縮よみも
+            std::rotate(cands.begin(), cands.begin() + 1, cands.begin() + 2);
+    }
     live_top_ = cands.empty() ? kana_ : cands[0];
     // 予測 (スマホ版と同じ置き方): 決まり文句は先頭に、読みの続く語 (学習した語・辞書の語) は 1 位の直後に 3 つまで
     const Phrase2* phrase = nullptr;
@@ -1408,109 +1593,14 @@ void Composer::update_live() {
     sugg_typo_.clear();
     date_cands_.clear();
     proof_notes_.clear();
-    size_t delay_last = 0;
-    u16 delay_anchor;
-    const bool delay_extras = is_kana_reading16(kana_) && !cands.empty();
-    if (delay_extras) {
-        const size_t lim = std::min<size_t>(cands.size(), 20);
-        for (size_t i = 1; i < lim; i++) {
-            if (is_extra_surface16(cands[i])) continue;
-            if (is_variant_of_top16(kana_, cands[0], cands[i], conv_)) {
-                delay_last = i;
-                delay_anchor = cands[i];
-            }
-        }
-    }
-    size_t at = 2;
-    std::vector<size_t> delayed;
-    for (size_t si = 0; si < live_sugg_.size(); si++) {
-        const u16& s = live_sugg_[si];
-        if (contains(cands, s)) continue;
-        if (delay_last > 0 && is_extra_suggestion_kind(live_sugg_kinds_[si])) {
-            delayed.push_back(si);
-            continue;
-        }
-        if (live_sugg_kinds_[si] == 1) sugg_typo_.push_back(s);
-        if (at > cands.size()) at = cands.size();
-        cands.insert(cands.begin() + long(at), s);
-        at += 2;
-        sugg_set_.push_back(s);
-    }
-    if (!delayed.empty() && !delay_anchor.empty()) {
-        auto it = std::find(cands.begin(), cands.end(), delay_anchor);
-        size_t pos = it != cands.end() ? size_t(it - cands.begin()) + 1 : std::min<size_t>(cands.size(), delay_last + 1);
-        for (size_t si : delayed) {
-            const u16& s = live_sugg_[si];
-            if (contains(cands, s)) continue;
-            cands.insert(cands.begin() + long(pos++), s);
-            sugg_set_.push_back(s);
-        }
-    }
+    mix_sugg_cands(kana_, cands);
     // 校正 (2026-11-28): 1 位の文に二重敬語・慣用句の誤り・重言があれば、直した文を 1 位の直後に。1 位は変えない・選んでも学習しない
-    if (proof_ && options.proofread && !cands.empty()) {
-        size_t pat = 1;
-        for (auto& f : proof_->check(cands[0])) {
-            if (contains(cands, f.text)) continue;
-            cands.insert(cands.begin() + long(std::min(pat++, cands.size())), f.text);
-            proof_notes_.push_back({f.text, f.reason});
-            sugg_set_.push_back(f.text);
-        }
-    }
+    add_proof_fixes(cands);
     add_datetime(kana_, cands);   // 日付・時刻の候補は最後の方に (きょう→今日 は 1 位のまま)
     // ユーザー辞書の英字の語: 打ったキー (小文字・空白なし) が綴りと同じなら 2 番目に (sakura → さくら・Sakura。2026-10-23)。
     // 綴りが全部かなに読めると (sakura・shuntilettuce) 英字の辺ができないので、ここで出す
-    if (dict_ && raw_valid_ && !raw_.empty() && frozen_.empty()) {
-        const u16 k = latin_key(raw_);
-        u16 hit;
-        bool keep_hit = false;
-        if (k.size() >= 2) {
-            hit = dict_->latin_find(k);
-            keep_hit = !hit.empty();
-        }
-        // 辞書の英字の語も、2 字目以降に大文字があり小文字も混ざる書き方 (OpenAI・YouTube・iPhone) なら同じく 2 番目に。
-        // 全部小文字 (same)・頭だけ大文字 (Radon)・全部大文字 (ZETTON・AKASHI) は日本語の読みとぶつかって誤爆した (camel)
-        if (hit.empty() && k.size() >= 2 && conv_) {
-            u16 w = conv_->latin_word(k);
-            // 記号を含む語 (Node.js・C++・user_id。12/06) も。打ったキーに記号があるので日本語の読みとはぶつからない
-            if (camel(w) || w.find_first_of(u"/*@:;,\\_|!\"#$%&'.-+・･") != u16::npos) hit = w;
-            // 小文字だけの英単語 (banana・openai など綴りが全部かなに読める語) も、読みのカタカナが辞書に語として無ければ 2 番目に
-            // (neko -> ネコ・banana -> バナナ は辞書にあるので出さない。12/15 ユーザー「読み方がカタカナと被る単語を除外すればいい」)
-            if (hit.empty() && !w.empty() && k.size() >= 4 && !kana_.empty() &&
-                std::none_of(kana_.begin(), kana_.end(), [](char16_t c) { return c < 0x80; }) && !conv_->has_word(kana_, to_katakana(kana_)))
-                hit = w;
-            // 大文字を混ぜて打った語 (Revolution・GitHub) は、辞書にある英単語なら打った大文字小文字のまま 2 番目に (12/06 ユーザー
-            // 「大文字小文字の情報は引き継ぐようにして」)。大文字を打つのは英語のつもりの印なので、日本語の読みとはぶつからない
-            if (!w.empty() && std::any_of(raw_.begin(), raw_.end(), [](char16_t c) { return c >= u'A' && c <= u'Z'; }) &&
-                std::any_of(raw_.begin(), raw_.end(), [](char16_t c) { return c >= u'a' && c <= u'z'; })) {
-                // 辞書の書き方 (中点・空白はそのまま) に、打ったキーの大文字小文字だけを写す (T/M/Revolution → T・M・Revolution)
-                u16 typed, keys;
-                for (char16_t c : raw_) if (c != u' ') keys += c;
-                size_t ki = 0;
-                for (char16_t c : w) {
-                    if (c == u' ') { typed += c; continue; }
-                    const char16_t kc = ki < keys.size() ? keys[ki++] : c;
-                    const bool letter = (c >= u'a' && c <= u'z') || (c >= u'A' && c <= u'Z');
-                    typed += letter && ((kc >= u'a' && kc <= u'z') || (kc >= u'A' && kc <= u'Z')) ? kc : c;
-                }
-                hit = typed;
-                keep_hit = true;
-            }
-        }
-        if (!hit.empty()) {
-            // もう候補の下の方にあれば引き上げる (OpenAI がエンジンの英字のエッジから 5 番目に出ていて、2 番目に上がらなかった。12/15)
-            auto it = std::find(cands.begin(), cands.end(), hit);
-            if (it != cands.end()) cands.erase(it);
-            // 大文字を混ぜて打ち、辞書の語と大文字小文字まで同じ (OpenAI と打った) なら 1 番に。英語のつもりの印がいちばん強い
-            u16 keys;
-            for (char16_t c : raw_) if (c != u' ') keys += c;
-            u16 bare;
-            for (char16_t c : hit) if (c != u' ') bare += c;
-            const bool exact = keys == bare && std::any_of(keys.begin(), keys.end(), [](char16_t c) { return c >= u'A' && c <= u'Z'; });
-            cands.insert(cands.begin() + long(std::min<size_t>(exact ? 0 : 1, cands.size())), hit);
-            if (exact) live_top_ = hit;   // リアルタイム変換の見え方も
-            if (keep_hit) fixed_extras.push_back(hit);
-        }
-    }
+    if (dict_ && raw_valid_ && !raw_.empty() && frozen_.empty())
+        add_latin_hint(kana_, raw_, u16(), cands, fixed_extras, false);
     live_quasi_.clear();
     if (unknown_.enabled()) {
         live_quasi_ = unknown_.quasi_candidates(kana_);
@@ -1979,6 +2069,59 @@ void Composer::sync_user_dict() {
     }
 }
 
+// 辞書にある長い複合語 (自然言語処理・誤検知・日本語入力システム) を、辞書の語の組み合わせで文節に分ける。
+// AI はこれらを 1 語として選ぶので、そのままでは空白の変換で 1 つの文節になり、一部だけ選び直せなかった (ユーザー 2026-12-25)。
+// 表記はそのまま (つないだ表記が元と同じになる分け方だけ) で、区切りだけ細かくする。順位は変えない。
+// 対象: 表記が漢字・カタカナだけで、読みが 4 字以上の語。ユーザー辞書の語は分けない。
+// 分け方: 欠片の表記はどれも 2 字以上 (新幹線 を 新|幹線、国際 を 国|際 にしない)、カタカナの続きの途中では切らない
+// (システム を シス|テム にしない)。その中で欠片が多いほどよい (自然言語処理 → 自然|言語|処理、日本語入力システム → 日本語|入力|システム)
+std::vector<Word> Composer::split_compounds(const std::vector<Word>& words) const {
+    if (!conv_) return words;
+    auto kata = [](char16_t c) { return (c >= 0x30A1 && c <= 0x30FA) || c == 0x30FC; };
+    auto plain = [](const u16& s) {
+        for (char16_t c : s)
+            if (!is_kanji_cp16(c) && !(c >= 0x30A1 && c <= 0x30FA) && c != 0x30FC) return false;
+        return !s.empty();
+    };
+    std::vector<Word> out;
+    for (const Word& w : words) {
+        const size_t R = w.reading.size(), S = w.surface.size();
+        bool user = false;
+        if (dict_) for (auto& x : dict_->lookup(w.reading)) user = user || x == w.surface;
+        if (R < 4 || R > 24 || S < 2 || S > 16 || user || w.pass || !plain(w.surface)) { out.push_back(w); continue; }
+        // best[i][j]: 読み i 字・表記 j 字までの最良 (0, -欠片の数)。届かなければ INF。from で戻る
+        constexpr int INF = 1 << 20;
+        std::vector<std::vector<std::pair<int, int>>> best(R + 1, std::vector<std::pair<int, int>>(S + 1, {INF, 0}));
+        std::vector<std::vector<std::pair<int, int>>> from(R + 1, std::vector<std::pair<int, int>>(S + 1, {-1, -1}));
+        best[0][0] = {0, 0};
+        for (size_t i = 0; i < R; i++)
+            for (size_t j = 0; j < S; j++) {
+                if (best[i][j].first >= INF) continue;
+                for (size_t i2 = i + 1; i2 <= R && i2 - i <= 8; i2++)
+                    for (size_t j2 = j + 2; j2 <= S && j2 - j <= 6; j2++) {
+                        if (i == 0 && i2 == R && j2 == S) continue;   // 分けない形 (元の語) は数えない
+                        if (j2 < S && kata(w.surface[j2 - 1]) && kata(w.surface[j2])) continue;
+                        if (!conv_->has_word(w.reading.substr(i, i2 - i), w.surface.substr(j, j2 - j))) continue;
+                        std::pair<int, int> v{0, best[i][j].second - 1};
+                        if (v < best[i2][j2]) { best[i2][j2] = v; from[i2][j2] = {int(i), int(j)}; }
+                    }
+            }
+        if (best[R][S].first >= INF) { out.push_back(w); continue; }
+        std::vector<Word> parts;
+        for (int i = int(R), j = int(S); i > 0;) {
+            const auto f = from[size_t(i)][size_t(j)];
+            parts.push_back(Word{w.reading.substr(size_t(f.first), size_t(i - f.first)), w.surface.substr(size_t(f.second), size_t(j - f.second)), w.lid, w.lid, false});
+            i = f.first;
+            j = f.second;
+        }
+        std::reverse(parts.begin(), parts.end());
+        parts.front().lid = w.lid;
+        parts.back().rid = w.rid;   // 後ろの付属語のつき方は元の語のまま
+        out.insert(out.end(), parts.begin(), parts.end());
+    }
+    return out;
+}
+
 std::vector<Composer::Seg> Composer::convert_phrases(const u16& ctx, const u16& reading, std::vector<u16>* whole) {
     std::vector<Seg> out;
     if (conv_) prime_keys(reading);
@@ -1988,7 +2131,7 @@ std::vector<Composer::Seg> Composer::convert_phrases(const u16& ctx, const u16& 
         *whole = c.cands;
         prefer_greetings(reading, *whole);
     }
-    std::vector<Word> words = c.words;
+    std::vector<Word> words = split_compounds(c.words);
     if (words.empty()) words.push_back({reading, c.cands.empty() ? reading : c.cands[0]});
     u16 left = ctx;
     size_t wi = 0;
@@ -2066,6 +2209,7 @@ void Composer::convert_all() {
                 if (!segs_[i].cands.empty() && segs_[i].cands[0].empty()) segs_[i].cands.erase(segs_[i].cands.begin());
                 segs_[i].surface = segs_[i].cands.empty() ? segs_[i].reading : segs_[i].cands[0];
                 segs_[i].sel = 0;
+                segs_[i].loaded = false;
             }
     first_cands_ = whole_;
     if (!segs_.empty() && segs_.size() > rest.size()) {   // 記録用の文全体の候補にも固定した表記をつなぐ
@@ -2091,6 +2235,7 @@ void Composer::enter_single(const u16& surface, std::vector<u16> cands, int sel)
         s.loaded = true;
         s.sel = sel;
         cand_open_ = true;
+        stow_sugg(s);
     } else {
         cand_open_ = false;
     }
@@ -2117,13 +2262,24 @@ void Composer::load_cands(size_t i) {
     if (dict_) for (auto& w : dict_->lookup(s.reading)) push_unique(list, w);
     if (unknown_.enabled() && s.tail_r.empty())
         for (auto& w : unknown_.candidates(s.reading)) push_unique(list, w);
-    if (segs_.size() == 1 && !whole_.empty()) {
+    const u16 head = s.reading.substr(0, s.reading.size() - s.tail_r.size());
+    const bool base_only = s.surface.empty();
+    const bool single_whole = segs_.size() == 1 && !whole_.empty();
+    const bool snapshot = single_whole && !base_only && !live_cands_.empty() && live_key_ == live_key_now();
+    bool have_conv = false;
+    Conversion ch;
+    if (single_whole) {
         for (auto& c : whole_) push_unique(list, c);
+        if (conv_ && (!snapshot || !s.tail_r.empty())) {
+            ch = conv_->convert(left_context(i), head, kCandidates);
+            have_conv = true;
+        }
     } else if (conv_) {
         // 自立語だけを変換して付属語をつなぐ (がくせい|です → 学生です・楽聖です・学制です)。
         // 付属語が無い文節 (または分けられない文節) は文節ごと変換する
-        u16 head = s.reading.substr(0, s.reading.size() - s.tail_r.size());
-        for (auto& c : conv_->convert(left_context(i), head, kCandidates).cands) push_unique(list, c + s.tail_s);
+        ch = conv_->convert(left_context(i), head, kCandidates);
+        have_conv = true;
+        for (auto& c : ch.cands) push_unique(list, c + s.tail_s);
         if (!s.tail_r.empty()) push_unique(list, head + s.tail_s);
         // 付属語まで含めて文節ごと変換した上位も足す (付属語に見えた所が別の語のことがある: せいでしたが → せいで下が。
         // 自立語だけの変換では付属語が固定で出せなかった。ユーザー 2026-10-27)
@@ -2138,6 +2294,25 @@ void Composer::load_cands(size_t i) {
     list.insert(list.begin(), s.surface);
     push_unique(list, s.reading);
     push_unique(list, to_katakana(s.reading));
+    if (!base_only) {
+        // 単一の文節で打っている間の一覧をそのまま使うときは、その提案・日付をそのまま文節のものにする
+        if (!(snapshot && s.tail_r.empty())) {
+            std::vector<u16> fixed_extras;
+            if (!snapshot) clear_sugg();
+            if (have_conv) append_seg_sugg(ch, s.tail_s, false);
+            if (!live_sugg_.empty()) mix_sugg_cands(s.reading, list);
+            add_proof_fixes(list);
+            add_datetime(head, list, s.tail_s, true);
+            if (dict_ && raw_valid_ && !raw_.empty() && frozen_.empty()) {
+                u16 typed;
+                if (segs_.size() == 1 && s.tail_r.empty() && s.reading == kana_) typed = raw_;
+                else typed = romaji_.to_romaji(head);
+                if (!typed.empty()) add_latin_hint(head, typed, s.tail_s, list, fixed_extras, true);
+            }
+            order_kana_extras16(s.reading, list, conv_, &fixed_extras);
+        }
+        stow_sugg(s);
+    }
     // 言い換え (2026-11-28): 自立語を類義語に替え、付属語はそのまま (宛先に → 送り先に)。2 ページ目の頭に (1 ページ目の候補には混ぜない。
     // 最後に置くと同音の語の後ろの 4 ページ目になって見えなかった)。選んでも学習しない
     s.rephr.clear();
@@ -2298,6 +2473,7 @@ void Composer::back_to_input() {
     pred_tab_.clear();
     live_key_.clear();
     prev_segs_.clear();
+    clear_sugg();
 }
 
 // 読みの続く語と決まり文句は、打った読みとは読みが違うので、その読みでは覚えない
@@ -2341,8 +2517,9 @@ void Composer::learn_picked_words(const u16& picked) {
     }
 }
 
-void Composer::confirm_learned(const u16& reading, const u16& surface, const u16& left, int lid) {
-    if (learning_ && !quiet() && !contains(sugg_set_, surface) && !is_completion(reading, surface)) new_learn_.push_back(learning_->confirm(reading, surface, left, lid));
+void Composer::confirm_learned(const u16& reading, const u16& surface, const u16& left, int lid, const std::vector<u16>* extra_sugg) {
+    if (learning_ && !quiet() && !contains(sugg_set_, surface) && !(extra_sugg && contains(*extra_sugg, surface)) && !is_completion(reading, surface))
+        new_learn_.push_back(learning_->confirm(reading, surface, left, lid));
 }
 
 u16 Composer::confirm_frozen() {
@@ -2390,13 +2567,13 @@ void Composer::commit_all() {
         segs.push_back(s.surface);
         if (s.changed) {
             changed++;
-            if (learning_ && !quiet() && !contains(sugg_set_, s.surface) && !contains(s.rephr, s.surface) && !is_completion(s.reading, s.surface)) new_learn_.push_back(learning_->record(s.reading, s.surface, 2, left, lid));
-            if (flow && !quiet() && contains(sugg_set_, s.surface)) flow->record_suggest(s.surface);
+            if (learning_ && !quiet() && !contains(s.sugg_set, s.surface) && !contains(s.rephr, s.surface) && !is_completion(s.reading, s.surface)) new_learn_.push_back(learning_->record(s.reading, s.surface, 2, left, lid));
+            if (flow && !quiet() && contains(s.sugg_set, s.surface)) flow->record_suggest(s.surface);
             log({"bseg", s.reading, s.surface, u16(), s.cands, s.sel});
         } else {
-            confirm_learned(s.reading, s.surface, left, lid);
+            confirm_learned(s.reading, s.surface, left, lid, &s.sugg_set);
         }
-        if (unknown_eligible(s.reading, s.surface) && !contains(sugg_set_, s.surface) && !contains(s.rephr, s.surface) &&
+        if (unknown_eligible(s.reading, s.surface) && !contains(s.sugg_set, s.surface) && !contains(s.rephr, s.surface) &&
             !is_completion(s.reading, s.surface))
             unknown_observe_segment(s.reading, s.surface);
     }
@@ -2666,7 +2843,7 @@ void Composer::to_idle() {
     live_sugg_kinds_.clear();
     prev_segs_.clear();
     frozen_.clear();
-    date_cands_.clear();
+    clear_sugg();
 }
 
 void Composer::finish() {
@@ -2794,6 +2971,7 @@ void Composer::rebuild_view() {
             v.cand_sel = -1;
         }
     } else if (state_ == State::Convert) {
+        activate_sugg(segs_[focus_]);
         for (size_t i = 0; i < segs_.size(); i++) {
             int st = int(v.text.size());
             v.text += segs_[i].surface;
@@ -2805,8 +2983,7 @@ void Composer::rebuild_view() {
             v.cand_open = true;
             v.cands = segs_[focus_].cands;
             const Seg& fs = segs_[focus_];
-            if (segs_.size() == 1 || !fs.rephr.empty())
-                for (auto& x : v.cands) v.cand_notes.push_back(contains(fs.rephr, x) ? u16(u"言い換え") : segs_.size() == 1 ? sugg_note(x) : u16());
+            for (auto& x : v.cands) v.cand_notes.push_back(contains(fs.rephr, x) ? u16(u"言い換え") : sugg_note(x));
             v.cand_inferred = unknown_.enabled() ? unknown_.inferred_flags(fs.reading, v.cands) : std::vector<bool>(v.cands.size(), false);
             v.cand_sel = segs_[focus_].sel;
             v.cand_short = segs_[focus_].tree_k;

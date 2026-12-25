@@ -17,6 +17,7 @@
 #include "langbar.h"
 #include "shortcut_key.h"
 #include "strings.h"
+#include "voice_target.h"
 
 #ifdef SHUNTI_INPUT_LOG
 // 試験用 (デバッグ版だけ): 設定のフォルダに layout_trace.on があるときだけ、配列が受け取ったキーと時刻を layout_trace.txt に書く
@@ -49,6 +50,7 @@ namespace win {
 
 namespace {
 constexpr LONG CTX_CHARS = CTX_LIMIT;   // 変換の文脈に読むカーソルの左の字数 (詳細設定の字数の上限。使う字数は Composer が切る)
+constexpr ULONGLONG CARRY_MS = 500;
 
 const wchar_t* W(const u16& s) { return reinterpret_cast<const wchar_t*>(s.c_str()); }
 
@@ -327,6 +329,8 @@ STDMETHODIMP TextService::ActivateEx(ITfThreadMgr* tm, TfClientId cid, DWORD) {
     langbar_ = new LangBarButton(this);
     ComPtr<ITfLangBarItemMgr> lbm;
     if (SUCCEEDED(tm_->QueryInterface(IID_PPV_ARGS(&lbm)))) lbm->AddItem(langbar_);
+    create_voice_inbox();
+    preload_voice();
 
     // このソフトで前に使ったときの状態 (終了時・切り替え時に覚える)。初めてのソフトは設定 (初めて使うソフト: オン/オフ)
     Settings st;   // Core はまだ作らない (起動を軽く) ので、設定は直接読む
@@ -476,7 +480,17 @@ STDMETHODIMP TextService::Deactivate() {
     finish_composition(TF_ES_SYNC);   // 後回しにすると下の composer_.reset() の後に動いて確定できない
     live_stop();
     layout_stop();
+    press_reset();
     pos_stop();
+    voice_target::withdraw(voice_inbox_);
+    if (voice_.active) {
+        ComPtr<ITfContext> vctx(comp_ctx_);
+        if (vctx) voice_cancel(vctx.Get());
+        else voice_drop_state(true);
+    }
+    voice_target_ctx_.Reset();
+    voice_target_root_ = nullptr;
+    destroy_voice_inbox();
     cand_.destroy();
     strip_.destroy();
     if (langbar_) {
@@ -707,7 +721,9 @@ void TextService::apply_settings() {
         if (rebuild) composer_->set_romaji(ext, ext && layout_.romaji_base_empty(), pairs);
     }
     cand_.theme = s.theme;
+    cand_.custom_theme = s.theme_custom;
     strip_.theme = s.theme;
+    strip_.custom_theme = s.theme_custom;
 }
 
 bool TextService::to_key_event(WPARAM vk, LPARAM lp, KeyEvent& ev) {
@@ -740,6 +756,17 @@ bool TextService::to_key_event(WPARAM vk, LPARAM lp, KeyEvent& ev) {
         case VK_F10: ev.key = Key::F10; return true;
         case VK_CONVERT: ev.key = Key::Henkan; return true;
         case VK_NONCONVERT: ev.key = Key::Muhenkan; return true;
+        case VK_KANA:
+        case 0xF1:
+        case 0xF2:
+            if (!composer_ || !composer_->composing() || ev.ctrl || ev.alt) return false;
+            ev.key = Key::F7;
+            return true;
+        case VK_CAPITAL:
+        case VK_OEM_ATTN:
+            if (ev.shift || ev.ctrl || ev.alt || !composer_ || !composer_->composing()) return false;
+            ev.key = Key::Eisu;
+            return true;
         case VK_MULTIPLY: ev.ch = u'*'; break;
         case VK_ADD: ev.ch = u'+'; break;
         case VK_SUBTRACT: ev.ch = u'-'; break;
@@ -832,15 +859,134 @@ bool TextService::undo_matches(ITfContext* ctx) {
     return ok;
 }
 
+HWND TextService::context_root(ITfContext* ctx) {
+    if (!ctx) return nullptr;
+    ComPtr<ITfContextView> view;
+    HWND hwnd = nullptr;
+    if (SUCCEEDED(ctx->GetActiveView(&view)) && view) view->GetWnd(&hwnd);
+    if (!hwnd) hwnd = GetFocus();
+    return hwnd ? GetAncestor(hwnd, GA_ROOT) : nullptr;
+}
+
+bool TextService::context_carry_ok(ITfContext* ctx, HWND old_root) {
+    if (!composer_ || !composer_->pending_unconverted()) return false;
+    if (!last_key_tick_ || GetTickCount64() - last_key_tick_ > CARRY_MS) return false;
+    if (!old_root) old_root = last_key_root_;
+    const HWND nr = context_root(ctx);
+    return old_root && nr && old_root == nr;
+}
+
+void TextService::carry_log(const char* where, bool ok, ULONGLONG age_ms) {
+    if constexpr (INPUT_LOG_ENABLED) {
+        std::string x = std::string("where=") + where + " ok=" + (ok ? "1" : "0") + " age_ms=" + std::to_string(age_ms);
+        if (composer_ && !composer_->options.secure_field && !composer_->options.private_mode) {
+            const u16 t = composer_->view().text;
+            if (!t.empty()) x += " pending=" + to_utf8(t);
+        }
+        input_log_simple("carry", x);
+    }
+}
+
+void TextService::expire_carry(ITfContext* ctx) {
+    if (!carry_pending_) return;
+    const ULONGLONG now = GetTickCount64();
+    const ULONGLONG age = last_key_tick_ ? now - last_key_tick_ : 0;
+    bool bad = !last_key_tick_ || age > CARRY_MS;
+    if (!bad && ctx && carry_root_) {
+        const HWND r = context_root(ctx);
+        if (r && r != carry_root_) bad = true;
+    }
+    if (!bad) return;
+    carry_pending_ = false;
+    if (composer_) composer_->cancel();
+    cand_.hide();
+    strip_.hide();
+    carry_log("expire", false, age);
+}
+
+void TextService::drop_composition(bool clear_text) {
+    if (!comp_) {
+        if (comp_ctx_) { comp_ctx_->Release(); comp_ctx_ = nullptr; }
+        return;
+    }
+    ComPtr<ITfComposition> oldcomp;
+    oldcomp.Attach(comp_);
+    comp_ = nullptr;
+    ComPtr<ITfContext> oldctx;
+    oldctx.Attach(comp_ctx_);
+    comp_ctx_ = nullptr;
+    if (!oldcomp || !oldctx) return;
+    edit(oldctx.Get(), TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, [oldcomp, clear_text](TfEditCookie ec) {
+        if (clear_text) {
+            ComPtr<ITfRange> r;
+            if (SUCCEEDED(oldcomp->GetRange(&r)) && r) r->SetText(ec, 0, L"", 0);
+        }
+        oldcomp->EndComposition(ec);
+    });
+}
+
+bool TextService::resolve_shortcut(const std::string& func, bool open, bool composing, ITfContext* ctx, KeyEvent& ev, Action& out) {
+    KeyEvent cev;
+    if (shortcut_compose_event(func, cev)) {   // 入力中だけ効く機能: KeyEvent にして composer に渡す
+        if (!composing || !composer_->will_handle(cev)) return false;
+        // 文節の伸び縮みは変換中だけ (入力中の Ctrl+K/L は元のキーのまま。今までと同じ)
+        if ((func == "seg_shrink" || func == "seg_grow") && !composer_->converting()) return false;
+        ev = cev;
+        out = Action::Compose;
+        return true;
+    }
+    if (func == "ime_toggle") { out = Action::Toggle; return true; }
+    if (func == "ime_on") { out = Action::Open; return true; }
+    if (func == "ime_off") { out = Action::Close; return true; }
+    if (func == "private_toggle") { out = Action::Private; return true; }
+    if (func == "undo_commit") {   // 確定した直後だけ (Ctrl+Backspace と同じ)
+        if (!composing && open && !composer_->undoable().first.empty() && !read_only_context(ctx) && undo_matches(ctx)) { out = Action::Undo; return true; }
+        return false;
+    }
+    if (func == "reconvert") {   // 選んだ文字を読みに戻せるときだけ
+        if (!composing && open && ctx && !read_only_context(ctx) && !reconvert_reading(ctx).empty()) { out = Action::Reconvert; return true; }
+        return false;
+    }
+    if (func == "romaji_reconvert") {   // 選んだ英字をローマ字として読めるときだけ
+        if (!composing && open && ctx && !read_only_context(ctx) && !reconvert_reading(ctx, true).empty()) { out = Action::RomajiReconvert; return true; }
+        return false;
+    }
+    if (func == "open_settings") { out = Action::OpenSettings; return true; }
+    if (func == "clear_all") {   // 入力中のものを全部消す (読みが空になるまで Escape)
+        if (!composing) return false;
+        out = Action::ClearAll;
+        return true;
+    }
+    if (func == "space_full" || func == "space_half") {   // 何も打っていないとき・日本語入力オンで
+        if (composing || !open) return false;
+        out = func == "space_full" ? Action::SpaceFull : Action::SpaceHalf;
+        return true;
+    }
+    if (func == "open_dict") { out = Action::OpenDict; return true; }
+    if (func == "model_toggle") { out = Action::ModelToggle; return true; }
+    if (func == "clip_history") { out = Action::ClipHistory; return true; }
+    if (func == "voice_input") { if (!voice_available()) return false; out = Action::VoiceInput; return true; }
+    return false;
+}
+
 TextService::Action TextService::classify(WPARAM vk, LPARAM lp, KeyEvent& ev, ITfContext* ctx) {
     if (no_shortcuts_ && !composer_ && !is_open()) return Action::None;   // 常にオフのソフト: 辞書を読まない
     if (!ensure_composer()) return Action::None;
+    if (voice_.active) {
+        if (shunti::is_modifier_vk(shunti::normalize_shortcut_vk(UINT(vk)))) return Action::None;
+        return Action::VoiceConvert;
+    }
     // 手書き入力の窓 (shunti_hand.exe) などが SendInput で送ってくる字 (VK_PACKET) はアプリへ素通し。入力中なら OnKeyDown で先に確定する
     if (vk == VK_PACKET) return Action::None;
+    expire_carry(ctx);
     bool composing = composer_->composing();
     if (!composing) apply_settings();   // 設定画面で変えた分 (ファイルの更新を見るだけなので軽い)
+    press_sync();
     const bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0, alt = GetKeyState(VK_MENU) < 0;
     const bool open = is_open();
+    const shunti::PressKey pk{shunti::normalize_shortcut_vk(UINT(vk)), ctrl, shift, alt};
+    const bool managed_key = press_.manages(pk);
+    bool managed_active = false;
     // ショートカットキー (既定も自分で追加も同じ一覧)。ほかの判定より先に、押したキーと修飾が合うかを見る。
     // 使えない状態 (入力中だけの機能を打っていないとき など) なら一致しなかったことにして、今までどおりに進む
     for (const auto& sc : user_settings().get().shortcuts) {
@@ -848,44 +994,19 @@ TextService::Action TextService::classify(WPARAM vk, LPARAM lp, KeyEvent& ev, IT
         if (no_shortcuts_ && !composing) break;
         const ShortcutKey k = parse_shortcut_key(sc.first);
         if (!k.ok || k.vk != vk || k.ctrl != ctrl || k.shift != shift || k.alt != alt) continue;
-        KeyEvent cev;
-        if (shortcut_compose_event(sc.second, cev)) {   // 入力中だけ効く機能: KeyEvent にして composer に渡す
-            if (!composing || !composer_->will_handle(cev)) continue;
-            // 文節の伸び縮みは変換中だけ (入力中の Ctrl+K/L は元のキーのまま。今までと同じ)
-            if ((sc.second == "seg_shrink" || sc.second == "seg_grow") && !composer_->converting()) continue;
-            ev = cev;
-            return Action::Compose;
-        }
-        if (sc.second == "ime_toggle") return Action::Toggle;
-        if (sc.second == "ime_on") { if (!open) return Action::Open; continue; }
-        if (sc.second == "ime_off") { if (open && !composing) return Action::Close; continue; }
-        if (sc.second == "private_toggle") return Action::Private;
-        if (sc.second == "undo_commit") {   // 確定した直後だけ (Ctrl+Backspace と同じ)
-            if (!composing && open && !composer_->undoable().first.empty() && !read_only_context(ctx) && undo_matches(ctx)) return Action::Undo;
+        if (!shortcut_active(sc.second, open, composing)) continue;
+        if (managed_key) {   // 2 回・3 回・長押し・修飾キー単独: 押し方の判定 (PressDetector) が決めてから動かす
+            KeyEvent tmp;
+            Action tmpa = Action::None;
+            if (resolve_shortcut(sc.second, open, composing, ctx, tmp, tmpa)) managed_active = true;
             continue;
         }
-        if (sc.second == "reconvert") {   // 選んだ文字を読みに戻せるときだけ
-            if (!composing && open && ctx && !read_only_context(ctx) && !reconvert_reading(ctx).empty()) return Action::Reconvert;
-            continue;
-        }
-        if (sc.second == "romaji_reconvert") {   // 選んだ英字をローマ字として読めるときだけ
-            if (!composing && open && ctx && !read_only_context(ctx) && !reconvert_reading(ctx, true).empty()) return Action::RomajiReconvert;
-            continue;
-        }
-        if (sc.second == "open_settings") return Action::OpenSettings;
-        if (sc.second == "clear_all") {   // 入力中のものを全部消す (読みが空になるまで Escape)
-            if (!composing) continue;
-            return Action::ClearAll;
-        }
-        if (sc.second == "space_full" || sc.second == "space_half") {   // 何も打っていないとき・日本語入力オンで
-            if (composing || !open) continue;
-            return sc.second == "space_full" ? Action::SpaceFull : Action::SpaceHalf;
-        }
-        if (sc.second == "open_dict") return Action::OpenDict;
-        if (sc.second == "model_toggle") return Action::ModelToggle;
-        if (sc.second == "clip_history") return Action::ClipHistory;
-        if (sc.second == "voice_input") { if (voice_available()) return Action::VoiceInput; continue; }
+        if (shunti::is_modifier_vk(shunti::normalize_shortcut_vk(k.vk))) continue;   // 修飾キー単独は食べない
+        if (k.press != shunti::PressKind::Single) continue;
+        Action out = Action::None;
+        if (resolve_shortcut(sc.second, open, composing, ctx, ev, out)) return out;
     }
+    if (managed_active && !shunti::is_modifier_vk(shunti::normalize_shortcut_vk(UINT(vk)))) return Action::PressManaged;
     if (!composing && (!ctx || keyboard_disabled(ctx))) return Action::None;
     if (open && layout_.loaded() && !ctrl && !alt && !read_only_context(ctx)) {
         const std::string k = layout_key(lp);
@@ -897,43 +1018,193 @@ TextService::Action TextService::classify(WPARAM vk, LPARAM lp, KeyEvent& ev, IT
     return composer_->will_handle(ev) ? Action::Compose : Action::None;
 }
 
-STDMETHODIMP TextService::OnTestKeyDown(ITfContext* ctx, WPARAM wp, LPARAM lp, BOOL* eaten) {
-    PerfScope perf("test_keydown");
-    KeyEvent ev;
-    *eaten = classify(wp, lp, ev, ctx) != Action::None;
-    return S_OK;
+void TextService::press_sync() {
+    const auto& scs = user_settings().get().shortcuts;
+    std::string sig;
+    for (const auto& sc : scs) {
+        sig += sc.first;
+        sig.push_back('\x1f');
+        sig += sc.second;
+        sig.push_back('\x1e');
+    }
+    if (press_synced_ && sig == press_sig_) return;
+    press_synced_ = true;
+    press_sig_ = std::move(sig);
+    press_.clear();
+    press_stop_timer();
+    press_eaten_keys_.clear();
+    if (voice_hold_active_) {
+        voice_hold_active_ = false;
+        open_voice_hold(false, nullptr);
+    }
+    struct Entry { shunti::PressKey key; shunti::PressKind kind; };
+    std::vector<Entry> es;
+    for (const auto& sc : scs) {
+        const ShortcutKey k = parse_shortcut_key(sc.first);
+        if (!k.ok) continue;
+        const shunti::PressKey key{shunti::normalize_shortcut_vk(k.vk), k.ctrl, k.shift, k.alt};
+        es.push_back({key, k.press});
+    }
+    for (const auto& e : es)
+        if (e.kind != shunti::PressKind::Single || shunti::is_modifier_vk(e.key.vk)) press_.add_binding(e.key, e.kind);
+    for (const auto& e : es)
+        if (e.kind == shunti::PressKind::Single && press_.manages(e.key)) press_.add_binding(e.key, e.kind);
 }
 
-STDMETHODIMP TextService::OnKeyDown(ITfContext* ctx, WPARAM wp, LPARAM lp, BOOL* eaten) {
-    KeyEvent ev;
-    const auto perf_t0 = std::chrono::steady_clock::now();   // 遅さの計測 (デバッグ用のビルドだけ書き出す。12/06)
+bool TextService::shortcut_trigger_action(const shunti::PressKey& key, shunti::PressKind kind, ITfContext* ctx, KeyEvent& ev, Action& out) {
+    if (!composer_) return false;
+    const bool composing = composer_->composing();
+    if (no_shortcuts_ && !composing) return false;   // ショートカットを使わないソフト
+    const bool open = is_open();
+    for (const auto& sc : user_settings().get().shortcuts) {
+        const ShortcutKey k = parse_shortcut_key(sc.first);
+        if (!k.ok) continue;
+        const shunti::PressKey pk{shunti::normalize_shortcut_vk(k.vk), k.ctrl, k.shift, k.alt};
+        if (!(pk == key) || k.press != kind) continue;
+        if (!shortcut_active(sc.second, open, composing)) continue;
+        if (resolve_shortcut(sc.second, open, composing, ctx, ev, out)) return true;
+    }
+    return false;
+}
+
+void TextService::run_press_triggers(const std::vector<shunti::PressDetector::Trigger>& trigs, ITfContext* ctx) {
+    if (trigs.empty()) return;
+    user_settings().refresh();
+    const bool voice_toggle = user_settings().get().voice_hold_mode == "toggle";
+    ITfContext* use = ctx ? ctx : press_ctx_.Get();
+    for (const auto& t : trigs) {
+        if (t.release) {
+            if (t.kind == shunti::PressKind::Long && voice_hold_active_ && !voice_toggle) {
+                voice_hold_active_ = false;
+                run_voice_input(use, 2);   // 長押しを離した: 長押しで始めた録音を止める
+            }
+            continue;
+        }
+        KeyEvent ev;
+        Action a = Action::None;
+        if (!shortcut_trigger_action(t.key, t.kind, use, ev, a)) continue;
+        if (t.kind == shunti::PressKind::Long && a == Action::VoiceInput) {
+            if (GetTickCount64() - voice_long_tick_ < 1500) continue;   // 常駐のプロセスの知らせで始めたばかり
+            voice_long_tick_ = GetTickCount64();
+            if (!voice_toggle) voice_hold_active_ = true;
+            run_voice_input(use, 1);   // 長押し: hold は押している間だけ、toggle は押すたびに開始・停止 (voice_app が切り替える)
+            continue;
+        }
+        execute_action(a, use, ev, 0, 0, std::chrono::steady_clock::now());
+    }
+}
+
+static thread_local TextService* g_press_owner = nullptr;
+
+void TextService::press_arm_timer() {
+    g_press_owner = this;
+    if (!press_timer_) press_timer_ = SetTimer(nullptr, press_timer_, 15, press_timer_proc);
+}
+
+void TextService::press_stop_timer() {
+    if (press_timer_) KillTimer(nullptr, press_timer_);
+    press_timer_ = 0;
+    if (g_press_owner == this) g_press_owner = nullptr;
+}
+
+void CALLBACK TextService::press_timer_proc(HWND, UINT, UINT_PTR id, DWORD) {
+    KillTimer(nullptr, id);
+    TextService* self = g_press_owner;
+    if (!self) return;
+    self->press_timer_ = 0;
+    self->press_tick();
+}
+
+static bool press_key_physically_down(uint32_t vk) {
+    switch (vk) {
+        case shunti::SC_VK_CONTROL:
+            return GetAsyncKeyState(VK_LCONTROL) < 0 || GetAsyncKeyState(VK_RCONTROL) < 0 || GetAsyncKeyState(VK_CONTROL) < 0;
+        case shunti::SC_VK_SHIFT:
+            return GetAsyncKeyState(VK_LSHIFT) < 0 || GetAsyncKeyState(VK_RSHIFT) < 0 || GetAsyncKeyState(VK_SHIFT) < 0;
+        case shunti::SC_VK_MENU:
+            return GetAsyncKeyState(VK_LMENU) < 0 || GetAsyncKeyState(VK_RMENU) < 0 || GetAsyncKeyState(VK_MENU) < 0;
+        default:
+            return GetAsyncKeyState(int(vk)) < 0;
+    }
+}
+
+void TextService::press_tick() {
+    const uint64_t now = layout_now_ms();
+    for (const auto& k : press_.held_keys()) {   // フォーカスが移って離した通知が届かなかった時
+        if (!press_key_physically_down(k.vk)) {
+            auto trigs = press_.feed({k.vk, false, now});
+            if (!trigs.empty()) run_press_triggers(trigs, press_ctx_.Get());
+        }
+    }
+    auto trigs = press_.tick(now);
+    if (!trigs.empty()) run_press_triggers(trigs, press_ctx_.Get());
+    if (press_.has_pending()) press_arm_timer();
+    else press_stop_timer();
+}
+
+void TextService::press_reset() {
+    press_stop_timer();
+    press_.clear();
+    press_eaten_keys_.clear();
+    if (voice_hold_active_) {
+        voice_hold_active_ = false;
+        open_voice_hold(false, nullptr);
+    }
+}
+
+void TextService::run_voice_input(ITfContext* ctx, int mode) {
+    if (mode == 2) {   // 長押しを離した: 長押しで始めた録音だけ止める (voice_app が覚えている)
+        open_voice_hold(false, nullptr);
+        return;
+    }
+    // 入力欄のカーソルのすぐ下に小さい窓を出す (mode 0 = 開く・録音の開始と停止、1 = 長押しで録音を始める)
+    RECT rc = {};
+    HWND hwnd = nullptr;
+    bool ok = false;
+    if (ctx) edit(ctx, TF_ES_SYNC | TF_ES_READ, [&](TfEditCookie ec) {
+        ComPtr<ITfContextView> view;
+        TF_SELECTION sel = {};
+        ULONG n = 0;
+        BOOL clipped = FALSE;
+        if (SUCCEEDED(ctx->GetActiveView(&view)) && SUCCEEDED(ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &n)) && n == 1) {
+            ok = view->GetTextExt(ec, sel.range, &rc, &clipped) == S_OK && (rc.right > rc.left || rc.bottom > rc.top);
+            view->GetWnd(&hwnd);
+            sel.range->Release();
+        }
+    });
+    if (!hwnd) hwnd = GetFocus();
+    place_fallback(ok, rc, hwnd);
+    HWND root = hwnd ? GetAncestor(hwnd, GA_ROOT) : nullptr;
+    voice_target_ctx_.Reset();
+    voice_target_root_ = nullptr;
+    if (voice_inbox_ && ctx) {
+        voice_target_ctx_ = ctx;
+        voice_target_root_ = root;
+    }
+    if (mode == 1) open_voice_hold(true, &rc, voice_inbox_);
+    else open_voice(true, &rc, voice_inbox_);
+}
+
+void TextService::execute_action(Action a, ITfContext* ctx, KeyEvent ev, WPARAM wp, LPARAM lp, std::chrono::steady_clock::time_point perf_t0) {
     auto perf_ms = [](std::chrono::steady_clock::time_point a) {
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
     };
-    if (wp == VK_PACKET && composer_ && composer_->composing()) finish_composition(TF_ES_SYNC);   // 送られた字を、入力中の文の後ろに置く
-    Action a = classify(wp, lp, ev, ctx);
-    // 確定したあとの Backspace (直したしるし。消した中身は記録しない)
-    if (INPUT_LOG_ENABLED && a == Action::None && wp == VK_BACK && composer_ && !composer_->composing() && !secure_ && !composer_->options.private_mode && is_open())
-        composer_->log_simple("delchar", "IDLE");
-    *eaten = a != Action::None;
-    // 何も打っていないときにアプリへ渡したキー (Backspace・Enter・矢印): 文の流れに知らせ、続きの窓を消す
-    if (a == Action::None && composer_ && !composer_->composing() && is_open() && to_key_event(wp, lp, ev) && ev.key != Key::Char) {
-        composer_->passthrough(ev);
-        if (composer_->view().post.empty()) cand_.hide();
-    }
     switch (a) {
         case Action::Open: set_open(true); remember_app_open(true); show_mode_tip(ctx); break;
         case Action::Close: set_open(false); remember_app_open(false); show_mode_tip(ctx); break;
         case Action::Toggle: set_open(!is_open()); remember_app_open(is_open()); show_mode_tip(ctx); break;
         case Action::Compose: {
             if (ctx && composer_ && !composer_->composing()) cache_caret(ctx);   // 入力が始まる前のキャレットの位置を覚える
+            last_key_tick_ = GetTickCount64();
+            last_key_root_ = context_root(ctx);
+            const bool moved = carry_pending_ || (composer_ && composer_->composing() && !comp_ctx_);
             ComPtr<ITfContext> keep(ctx);
             perf_log("classify", perf_ms(perf_t0));
-            edit(ctx, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, [this, keep, ev, perf_t0, perf_ms](TfEditCookie ec) {
+            edit(ctx, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, [this, keep, ev, perf_t0, perf_ms, moved](TfEditCookie ec) {
                 if (!composer_) return;
                 perf_log("key_wait", perf_ms(perf_t0));   // キーを受けてから編集が始まるまで
                 const auto perf_t1 = std::chrono::steady_clock::now();
-                if (!composer_->composing()) { begin_input(ec, keep.Get()); layout_units_.clear(); layout_units_ok_ = false; }
+                if (!composer_->composing() || moved) { begin_input(ec, keep.Get()); layout_units_.clear(); layout_units_ok_ = false; carry_pending_ = false; }
                 // 配列で受け持たないキー: Backspace は配列の記録も 1 つ戻す。字は記録に無い字が混ざるので記録を使わない
                 if (ev.key == Key::Backspace && !layout_units_.empty()) layout_units_.pop_back();
                 else if (ev.key == Key::Char) layout_units_ok_ = false;
@@ -988,6 +1259,7 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* ctx, WPARAM wp, LPARAM lp, BOOL*
             break;
         }
         case Action::Layout: {
+            if (!lp) break;   // 遅れて動くショートカットからは来ない
             const std::string k = layout_key(lp);
             layout_down_.insert(k);
             layout_ctx_ = ctx;
@@ -1059,25 +1331,10 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* ctx, WPARAM wp, LPARAM lp, BOOL*
             break;
         case Action::VoiceInput:
             // ショートカットキー「声の入力」: 入力欄のカーソルのすぐ下に小さい窓を出す。開いていれば録音の開始・停止
-            {
-                RECT rc = {};
-                HWND hwnd = nullptr;
-                bool ok = false;
-                if (ctx) edit(ctx, TF_ES_SYNC | TF_ES_READ, [&](TfEditCookie ec) {
-                    ComPtr<ITfContextView> view;
-                    TF_SELECTION sel = {};
-                    ULONG n = 0;
-                    BOOL clipped = FALSE;
-                    if (SUCCEEDED(ctx->GetActiveView(&view)) && SUCCEEDED(ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &n)) && n == 1) {
-                        ok = view->GetTextExt(ec, sel.range, &rc, &clipped) == S_OK && (rc.right > rc.left || rc.bottom > rc.top);
-                        view->GetWnd(&hwnd);
-                        sel.range->Release();
-                    }
-                });
-                if (!hwnd) hwnd = GetFocus();
-                place_fallback(ok, rc, hwnd);
-                open_voice(true, &rc);
-            }
+            run_voice_input(ctx, 0);
+            break;
+        case Action::VoiceConvert:
+            voice_handle_key(ctx, wp, lp);
             break;
         case Action::OpenDict: {
             // ショートカットキー「ユーザー辞書を開く」: 設定を --dict で起動し、辞書の欄を開く
@@ -1095,8 +1352,78 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* ctx, WPARAM wp, LPARAM lp, BOOL*
             MessageBeep(MB_OK);
             break;
         }
+        case Action::PressManaged:
         case Action::None: break;
     }
+}
+
+STDMETHODIMP TextService::OnTestKeyDown(ITfContext* ctx, WPARAM wp, LPARAM lp, BOOL* eaten) {
+    PerfScope perf("test_keydown");
+    KeyEvent ev;
+    *eaten = classify(wp, lp, ev, ctx) != Action::None;
+    return S_OK;
+}
+
+STDMETHODIMP TextService::OnKeyDown(ITfContext* ctx, WPARAM wp, LPARAM lp, BOOL* eaten) {
+    KeyEvent ev;
+    const auto perf_t0 = std::chrono::steady_clock::now();   // 遅さの計測 (デバッグ用のビルドだけ書き出す。12/06)
+    if (voice_.active) {
+        const int cmd = voice_key_command(wp, lp);
+        if (cmd == 0 && !shunti::is_modifier_vk(shunti::normalize_shortcut_vk(UINT(wp)))) {
+            // 文字などのキー: いまの文を確定してから、そのキーを普通に処理する
+            ComPtr<ITfContext> vctx(comp_ctx_);
+            if (vctx) voice_commit(vctx.Get());
+            else voice_drop_state(true);
+        }
+    }
+    if (wp == VK_PACKET && composer_ && composer_->composing()) finish_composition(TF_ES_SYNC);   // 送られた字を、入力中の文の後ろに置く
+    if (composer_ && composer_->composing() && comp_ctx_ && ctx && comp_ctx_ != ctx) {
+        const HWND old_root = context_root(comp_ctx_);
+        if (context_carry_ok(ctx, old_root)) {
+            carry_pending_ = true;
+            carry_root_ = old_root ? old_root : last_key_root_;
+            drop_composition(true);
+            const ULONGLONG age = last_key_tick_ ? GetTickCount64() - last_key_tick_ : 0;
+            carry_log("key_context", true, age);
+        } else {
+            carry_pending_ = false;
+            finish_composition(TF_ES_SYNC);
+            if (composer_ && composer_->composing() && comp_ctx_ && comp_ctx_ != ctx) {
+                drop_composition(true);
+                composer_->cancel();
+                cand_.hide();
+                strip_.hide();
+            }
+        }
+    }
+    Action a = classify(wp, lp, ev, ctx);
+    if (wp != VK_PACKET) {
+        if (ctx) press_ctx_ = ctx;
+        voice_target::publish(voice_inbox_, ctx ? context_root(ctx) : nullptr);
+        // 離した通知が届かずに「押したまま」と覚えたキーを捨てる。Ctrl+S・Ctrl+L などで画面が替わると、Ctrl を離した通知が
+        // IME に来ないことがあり、次の Ctrl が押しっぱなしの繰り返しと見なされて長押しが反応しなかった (12/25 ブラウザ・メモ帳)
+        for (uint32_t k : press_.down_keys()) {
+            // 今のキー自身は、繰り返しでない新しい押下 (lParam の 30 ビット目 = 前は離れていた) なら古い分を捨てる
+            if (k == shunti::normalize_shortcut_vk(UINT(wp)) ? (lp & (LPARAM(1) << 30)) != 0 : press_key_physically_down(k)) continue;
+            auto rt = press_.feed({k, false, layout_now_ms()});
+            if (!rt.empty()) run_press_triggers(rt, ctx ? ctx : press_ctx_.Get());
+        }
+        auto trigs = press_.feed({UINT(wp), true, layout_now_ms()});
+        if (!trigs.empty()) run_press_triggers(trigs, ctx ? ctx : press_ctx_.Get());
+        if (press_.has_pending()) press_arm_timer();
+        else press_stop_timer();
+    }
+    if (a == Action::PressManaged) press_eaten_keys_.insert(shunti::normalize_shortcut_vk(UINT(wp)));
+    // 確定したあとの Backspace (直したしるし。消した中身は記録しない)
+    if (INPUT_LOG_ENABLED && a == Action::None && wp == VK_BACK && composer_ && !composer_->composing() && !secure_ && !composer_->options.private_mode && is_open())
+        composer_->log_simple("delchar", "IDLE");
+    *eaten = a != Action::None;
+    // 何も打っていないときにアプリへ渡したキー (Backspace・Enter・矢印): 文の流れに知らせ、続きの窓を消す
+    if (a == Action::None && composer_ && !composer_->composing() && is_open() && to_key_event(wp, lp, ev) && ev.key != Key::Char) {
+        composer_->passthrough(ev);
+        if (composer_->view().post.empty()) cand_.hide();
+    }
+    execute_action(a, ctx, ev, wp, lp, perf_t0);
     return S_OK;
 }
 
@@ -1119,15 +1446,25 @@ void TextService::layout_load(const std::string& name) {
     }
 }
 
-STDMETHODIMP TextService::OnTestKeyUp(ITfContext*, WPARAM, LPARAM lp, BOOL* eaten) {
-    *eaten = layout_down_.count(layout_key(lp)) ? TRUE : FALSE;
+STDMETHODIMP TextService::OnTestKeyUp(ITfContext*, WPARAM wp, LPARAM lp, BOOL* eaten) {
+    *eaten = (layout_down_.count(layout_key(lp)) || press_eaten_keys_.count(shunti::normalize_shortcut_vk(UINT(wp)))) ? TRUE : FALSE;
     return S_OK;
 }
 
-STDMETHODIMP TextService::OnKeyUp(ITfContext* ctx, WPARAM, LPARAM lp, BOOL* eaten) {
+STDMETHODIMP TextService::OnKeyUp(ITfContext* ctx, WPARAM wp, LPARAM lp, BOOL* eaten) {
     const std::string k = layout_key(lp);
     *eaten = FALSE;
-    if (!layout_down_.count(k)) return S_OK;
+    press_sync();
+    if (ctx) press_ctx_ = ctx;
+    auto trigs = press_.feed({UINT(wp), false, layout_now_ms()});
+    if (!trigs.empty()) run_press_triggers(trigs, ctx ? ctx : press_ctx_.Get());
+    if (press_.has_pending()) press_arm_timer();
+    else press_stop_timer();
+    const bool press_eaten = press_eaten_keys_.erase(shunti::normalize_shortcut_vk(UINT(wp))) > 0;
+    if (!layout_down_.count(k)) {
+        if (press_eaten) *eaten = TRUE;
+        return S_OK;
+    }
     layout_down_.erase(k);
     *eaten = TRUE;
     const uint64_t now = layout_now_ms();
@@ -1335,15 +1672,16 @@ void TextService::set_attributes(TfEditCookie ec, ITfContext* ctx, ITfRange* com
 
 void TextService::end_composition(TfEditCookie ec, ITfContext* ctx) {
     if (!comp_) return;
+    ITfComposition* old = comp_;
+    comp_ = nullptr;
+    if (comp_ctx_) { comp_ctx_->Release(); comp_ctx_ = nullptr; }
     ComPtr<ITfRange> r;
-    if (SUCCEEDED(comp_->GetRange(&r))) {
+    if (SUCCEEDED(old->GetRange(&r))) {
         ComPtr<ITfProperty> prop;
         if (SUCCEEDED(ctx->GetProperty(GUID_PROP_ATTRIBUTE, &prop))) prop->Clear(ec, r.Get());
     }
-    comp_->EndComposition(ec);
-    comp_->Release();
-    comp_ = nullptr;
-    if (comp_ctx_) { comp_ctx_->Release(); comp_ctx_ = nullptr; }
+    old->EndComposition(ec);
+    old->Release();
 }
 
 void TextService::apply(TfEditCookie ec, ITfContext* ctx) {
@@ -1883,7 +2221,438 @@ void TextService::update_candidates(TfEditCookie ec, ITfContext* ctx, const View
     }
 }
 
+// ---------------------------------------------------------------- 声の入力 (ショートカットから・IME の中で変換)
+
+bool TextService::create_voice_inbox() {
+    if (voice_inbox_) return true;
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = voice_inbox_proc;
+    wc.hInstance = g_inst;
+    wc.lpszClassName = L"shunti_ime_voice_inbox";
+    RegisterClassW(&wc);
+    voice_inbox_ = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, g_inst, this);
+    return voice_inbox_ != nullptr;
+}
+
+void TextService::destroy_voice_inbox() {
+    if (voice_inbox_) {
+        DestroyWindow(voice_inbox_);
+        voice_inbox_ = nullptr;
+    }
+}
+
+LRESULT CALLBACK TextService::voice_inbox_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<const CREATESTRUCTW*>(l);
+        SetWindowLongPtrW(h, GWLP_USERDATA, LONG_PTR(cs ? cs->lpCreateParams : nullptr));
+        return TRUE;
+    }
+    auto* self = reinterpret_cast<TextService*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    if (m == WM_COPYDATA) {
+        auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(l);
+        if (!self || !cds || cds->dwData != voice_inline::kCopyDataResult || !cds->lpData || cds->cbData == 0) return 0;
+        voice_inline::Result r;
+        if (!voice_inline::decode_result(static_cast<const uint8_t*>(cds->lpData), cds->cbData, r)) return 0;
+        self->on_voice_result(r);
+        return 1;
+    }
+    if (m == voice_target::kMsgHold && self) {   // 常駐のプロセスが数えた長押し
+        self->on_hook_hold(w != 0);
+        return 0;
+    }
+    (void)w;
+    return DefWindowProcW(h, m, w, l);
+}
+
+void TextService::on_hook_hold(bool start) {
+    user_settings().refresh();
+    const bool toggle = user_settings().get().voice_hold_mode == "toggle";
+    ITfContext* use = focus_ctx_ ? focus_ctx_.Get() : press_ctx_.Get();
+    if (start) {
+        if (!voice_available() || GetTickCount64() - voice_long_tick_ < 1500) return;   // IME の中でも数えて始めたばかり
+        voice_long_tick_ = GetTickCount64();
+        if (!toggle) voice_hold_active_ = true;
+        run_voice_input(use, 1);
+    } else if (voice_hold_active_ && !toggle) {
+        voice_hold_active_ = false;
+        run_voice_input(use, 2);
+    }
+}
+
+void TextService::voice_fallback_send(const u16& text) {
+    if (text.empty()) return;
+    std::vector<INPUT> v;
+    for (char16_t c : text) {
+        INPUT d{};
+        d.type = INPUT_KEYBOARD;
+        d.ki.wScan = c;
+        d.ki.dwFlags = KEYEVENTF_UNICODE;
+        v.push_back(d);
+        d.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+        v.push_back(d);
+    }
+    if (!v.empty()) SendInput(UINT(v.size()), v.data(), sizeof(INPUT));
+}
+
+void TextService::voice_send_feedback(uint32_t request_id, voice_inline::FeedbackKind kind, const std::vector<uint32_t>& chosen,
+                                      const u16& text) {
+    HWND fw = FindWindowW(L"shunti_voice", nullptr);
+    if (!fw) return;
+    voice_inline::Feedback fb;
+    fb.request_id = request_id;
+    fb.kind = kind;
+    fb.chosen = chosen;
+    fb.text = text;
+    std::vector<uint8_t> buf = voice_inline::encode_feedback(fb);
+    COPYDATASTRUCT cds{};
+    cds.dwData = voice_inline::kCopyDataFeedback;
+    cds.cbData = DWORD(buf.size());
+    cds.lpData = buf.data();
+    DWORD_PTR res = 0;
+    SendMessageTimeoutW(fw, WM_COPYDATA, WPARAM(voice_inbox_ ? voice_inbox_ : 0), LPARAM(&cds), SMTO_ABORTIFHUNG | SMTO_BLOCK, 1000, &res);
+}
+
+void TextService::voice_drop_state(bool send_cancel) {
+    const bool was = voice_.active;
+    const uint32_t req = voice_.request_id;
+    voice_.active = false;
+    voice_.request_id = 0;
+    voice_.segs.clear();
+    voice_.focused = 0;
+    cand_.hide();
+    strip_.hide();
+    if (send_cancel && was) voice_send_feedback(req, voice_inline::FeedbackKind::Cancel, {}, u16());
+}
+
+bool TextService::voice_apply(TfEditCookie ec, ITfContext* ctx) {
+    if (!ctx || voice_.segs.empty()) return false;
+    u16 full;
+    for (const auto& sg : voice_.segs) full += sg.text;
+    if (full.empty()) return false;
+    if (!comp_) {
+        ComPtr<ITfInsertAtSelection> ins;
+        ComPtr<ITfRange> r;
+        ComPtr<ITfContextComposition> cc;
+        if (FAILED(ctx->QueryInterface(IID_PPV_ARGS(&ins))) ||
+            FAILED(ins->InsertTextAtSelection(ec, TF_IAS_QUERYONLY, nullptr, 0, &r)) || !r ||
+            FAILED(ctx->QueryInterface(IID_PPV_ARGS(&cc))) ||
+            FAILED(cc->StartComposition(ec, r.Get(), static_cast<ITfCompositionSink*>(this), &comp_)) || !comp_) {
+            comp_ = nullptr;
+            return false;
+        }
+        if (comp_ctx_) comp_ctx_->Release();
+        comp_ctx_ = ctx;
+        comp_ctx_->AddRef();
+    }
+    ComPtr<ITfRange> r;
+    if (FAILED(comp_->GetRange(&r))) return false;
+    r->SetText(ec, 0, W(full), LONG(full.size()));
+    ComPtr<ITfProperty> prop;
+    if (SUCCEEDED(ctx->GetProperty(GUID_PROP_ATTRIBUTE, &prop))) {
+        prop->Clear(ec, r.Get());
+        LONG start = 0;
+        for (int i = 0; i < int(voice_.segs.size()); i++) {
+            const auto& sg = voice_.segs[size_t(i)];
+            const LONG len = LONG(sg.text.size());
+            if (len > 0) {
+                const TfGuidAtom atom = i == voice_.focused ? atom_focused_ : atom_converted_;
+                if (atom != TF_INVALID_GUIDATOM) {
+                    ComPtr<ITfRange> a;
+                    if (SUCCEEDED(r->Clone(&a))) {
+                        LONG moved = 0;
+                        a->Collapse(ec, TF_ANCHOR_START);
+                        a->ShiftEnd(ec, start + len, &moved, nullptr);
+                        a->ShiftStart(ec, start, &moved, nullptr);
+                        VARIANT var;
+                        VariantInit(&var);
+                        var.vt = VT_I4;
+                        var.lVal = LONG(atom);
+                        prop->SetValue(ec, a.Get(), &var);
+                    }
+                }
+            }
+            start += len;
+        }
+    }
+    LONG caret = 0;
+    for (int i = 0; i <= voice_.focused && i < int(voice_.segs.size()); i++) caret += LONG(voice_.segs[size_t(i)].text.size());
+    ComPtr<ITfRange> c;
+    if (SUCCEEDED(r->Clone(&c))) {
+        LONG moved = 0;
+        c->Collapse(ec, TF_ANCHOR_START);
+        c->ShiftStart(ec, caret, &moved, nullptr);
+        c->Collapse(ec, TF_ANCHOR_START);
+        TF_SELECTION sel = {};
+        sel.range = c.Get();
+        sel.style.ase = TF_AE_NONE;
+        sel.style.fInterimChar = FALSE;
+        ctx->SetSelection(ec, 1, &sel);
+    }
+    return true;
+}
+
+void TextService::voice_update_candidates(TfEditCookie ec, ITfContext* ctx) {
+    if (!voice_.active || voice_.segs.empty() || !ctx) { cand_.hide(); return; }
+    const int f = std::clamp(voice_.focused, 0, int(voice_.segs.size()) - 1);
+    const auto& sg = voice_.segs[size_t(f)];
+    if (sg.cands.empty()) { cand_.hide(); return; }
+    LONG off = 0;
+    for (int i = 0; i < f; i++) off += LONG(voice_.segs[size_t(i)].text.size());
+    ComPtr<ITfContextView> view;
+    ComPtr<ITfRange> r, a;
+    RECT range_rc = {}, sel_rc = {};
+    BOOL clipped = FALSE;
+    HWND hwnd = nullptr;
+    HRESULT hr_range = E_FAIL, hr_sel = E_FAIL;
+    if (SUCCEEDED(ctx->GetActiveView(&view)) && view) {
+        view->GetWnd(&hwnd);
+        hr_sel = selection_rect(ec, ctx, view.Get(), sel_rc);
+        if (comp_ && SUCCEEDED(comp_->GetRange(&r)) && SUCCEEDED(r->Clone(&a))) {
+            LONG moved = 0;
+            a->Collapse(ec, TF_ANCHOR_START);
+            a->ShiftEnd(ec, off + 1, &moved, nullptr);
+            a->ShiftStart(ec, off, &moved, nullptr);
+            hr_range = view->GetTextExt(ec, a.Get(), &range_rc, &clipped);
+        }
+    }
+    if (!hwnd) hwnd = GetFocus();
+    const bool cache_ok = pos_cache_usable(hwnd, caret_rc_, caret_root_);
+    const LONG lh = pos_line_height(sel_rc, range_rc, cache_ok ? &caret_rc_ : nullptr);
+    const LONG near_x = measure_text_width(sg.text.c_str(), sg.text.size(), lh);
+    const PosRects p = resolve_position(hr_range, range_rc, hr_sel, sel_rc, hwnd, 0, near_x, &caret_rc_, caret_root_, 0);
+    RECT rc = p.used;
+    place_fallback(p.ok, rc, hwnd);
+    log_position(app_name(), "voice", p, rc, hwnd);
+    cand_.label.clear();
+    cand_.set_tree({}, -1, -1);
+    cand_.avoid = {};
+    cand_.show(sg.cands, sg.sel, rc, hwnd);
+}
+
+int TextService::voice_key_command(WPARAM vk, LPARAM) {
+    if (GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MENU) < 0) return 0;
+    switch (vk) {
+        case VK_SPACE: case VK_DOWN: return 1;
+        case VK_UP: return 2;
+        case VK_LEFT: return 3;
+        case VK_RIGHT: return 4;
+        case VK_RETURN: return 5;
+        case VK_ESCAPE: case VK_BACK: return 6;
+        default: break;
+    }
+    if (vk >= '0' && vk <= '9') {
+        if (GetKeyState(VK_SHIFT) >= 0) return 7;
+    }
+    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) return 7;
+    return 0;
+}
+
+void TextService::voice_handle_key(ITfContext* ctx, WPARAM vk, LPARAM lp) {
+    if (!voice_.active) return;
+    const int cmd = voice_key_command(vk, lp);
+    if (cmd == 0) return;
+    if (cmd == 5) {
+        ComPtr<ITfContext> keep(comp_ctx_ ? comp_ctx_ : ctx);
+        if (keep) voice_commit(keep.Get());
+        else voice_drop_state(true);
+        return;
+    }
+    if (cmd == 6) {
+        ComPtr<ITfContext> keep(comp_ctx_ ? comp_ctx_ : ctx);
+        if (keep) voice_cancel(keep.Get());
+        else voice_drop_state(true);
+        return;
+    }
+    if (voice_.segs.empty()) return;
+    const int nseg = int(voice_.segs.size());
+    if (cmd == 3) {
+        voice_.focused = (voice_.focused + nseg - 1) % nseg;
+    } else if (cmd == 4) {
+        voice_.focused = (voice_.focused + 1) % nseg;
+    } else {
+        auto& sg = voice_.segs[size_t(std::clamp(voice_.focused, 0, nseg - 1))];
+        const int nc = int(sg.cands.size());
+        if (nc > 0) {
+            if (cmd == 1) {
+                sg.sel = (sg.sel + 1) % nc;
+                sg.text = sg.cands[size_t(sg.sel)];
+            } else if (cmd == 2) {
+                sg.sel = (sg.sel + nc - 1) % nc;
+                sg.text = sg.cands[size_t(sg.sel)];
+            } else if (cmd == 7) {
+                int idx = -1;
+                if (vk >= '1' && vk <= '9') idx = int(vk - '1');
+                else if (vk == '0') idx = 9;
+                else if (vk >= VK_NUMPAD1 && vk <= VK_NUMPAD9) idx = int(vk - VK_NUMPAD1);
+                else if (vk == VK_NUMPAD0) idx = 9;
+                if (idx >= 0 && idx < nc) {
+                    sg.sel = idx;
+                    sg.text = sg.cands[size_t(idx)];
+                }
+            }
+        }
+    }
+    ComPtr<ITfContext> keep(comp_ctx_ ? comp_ctx_ : ctx);
+    if (!keep) return;
+    edit(keep.Get(), TF_ES_SYNC | TF_ES_READWRITE, [this, keep](TfEditCookie ec) {
+        if (!voice_.active) return;
+        if (voice_apply(ec, keep.Get())) voice_update_candidates(ec, keep.Get());
+    });
+}
+
+void TextService::voice_select_candidate(int index) {
+    if (!voice_.active || voice_.segs.empty()) return;
+    const int f = std::clamp(voice_.focused, 0, int(voice_.segs.size()) - 1);
+    auto& sg = voice_.segs[size_t(f)];
+    if (index < 0 || index >= int(sg.cands.size())) return;
+    sg.sel = index;
+    sg.text = sg.cands[size_t(index)];
+    ComPtr<ITfContext> keep(comp_ctx_);
+    if (!keep) return;
+    edit(keep.Get(), TF_ES_SYNC | TF_ES_READWRITE, [this, keep](TfEditCookie ec) {
+        if (!voice_.active) return;
+        if (voice_apply(ec, keep.Get())) voice_update_candidates(ec, keep.Get());
+    });
+}
+
+void TextService::voice_finish_edit(ITfContext* ctx, bool commit) {
+    if (!voice_.active) return;
+    const uint32_t req = voice_.request_id;
+    std::vector<uint32_t> chosen;
+    u16 text;
+    for (const auto& sg : voice_.segs) {
+        chosen.push_back(uint32_t(sg.sel));
+        if (commit) text += sg.text;
+    }
+    ComPtr<ITfContext> keep(ctx ? ctx : comp_ctx_);
+    if (keep) {
+        if (commit) {
+            edit(keep.Get(), TF_ES_SYNC | TF_ES_READWRITE, [this, keep, text](TfEditCookie ec) {
+                if (comp_) {
+                    ComPtr<ITfRange> r;
+                    if (SUCCEEDED(comp_->GetRange(&r))) {
+                        r->SetText(ec, 0, W(text), LONG(text.size()));
+                        ComPtr<ITfProperty> prop;
+                        if (SUCCEEDED(keep->GetProperty(GUID_PROP_ATTRIBUTE, &prop))) prop->Clear(ec, r.Get());
+                        ComPtr<ITfRange> end;
+                        if (SUCCEEDED(r->Clone(&end))) {
+                            end->Collapse(ec, TF_ANCHOR_END);
+                            TF_SELECTION sel = {};
+                            sel.range = end.Get();
+                            sel.style.ase = TF_AE_NONE;
+                            sel.style.fInterimChar = FALSE;
+                            keep->SetSelection(ec, 1, &sel);
+                        }
+                    }
+                    end_composition(ec, keep.Get());
+                } else {
+                    ComPtr<ITfInsertAtSelection> ins;
+                    ComPtr<ITfRange> r;
+                    if (SUCCEEDED(keep->QueryInterface(IID_PPV_ARGS(&ins))) &&
+                        SUCCEEDED(ins->InsertTextAtSelection(ec, 0, W(text), LONG(text.size()), &r)) && r) {
+                        r->Collapse(ec, TF_ANCHOR_END);
+                        TF_SELECTION sel = {};
+                        sel.range = r.Get();
+                        sel.style.ase = TF_AE_NONE;
+                        sel.style.fInterimChar = FALSE;
+                        keep->SetSelection(ec, 1, &sel);
+                    }
+                }
+            });
+        } else {
+            edit(keep.Get(), TF_ES_SYNC | TF_ES_READWRITE, [this, keep](TfEditCookie ec) {
+                if (comp_) {
+                    ComPtr<ITfRange> r;
+                    if (SUCCEEDED(comp_->GetRange(&r))) r->SetText(ec, 0, L"", 0);
+                    end_composition(ec, keep.Get());
+                }
+            });
+        }
+    }
+    voice_.active = false;
+    voice_.request_id = 0;
+    voice_.segs.clear();
+    voice_.focused = 0;
+    cand_.hide();
+    strip_.hide();
+    if (commit) voice_send_feedback(req, voice_inline::FeedbackKind::Commit, chosen, text);
+    else voice_send_feedback(req, voice_inline::FeedbackKind::Cancel, {}, u16());
+}
+
+void TextService::voice_commit(ITfContext* ctx) { voice_finish_edit(ctx, true); }
+void TextService::voice_cancel(ITfContext* ctx) { voice_finish_edit(ctx, false); }
+
+void TextService::on_voice_result(const voice_inline::Result& r) {
+    u16 top;
+    for (const auto& sg : r.segments)
+        if (!sg.cands.empty()) top += sg.cands[0];
+    ComPtr<ITfContext> target = voice_target_ctx_;
+    voice_target_ctx_.Reset();
+    voice_target_root_ = nullptr;
+    bool focused = r.segments.empty();  // 空の結果は何もしない
+    if (!r.segments.empty()) {
+        focused = target && (!focus_ctx_ || target.Get() == focus_ctx_.Get());
+        if (focused) {
+            HWND root = context_root(target.Get());
+            HWND fg = GetForegroundWindow();
+            if (root && fg && GetAncestor(fg, GA_ROOT) != root) focused = false;
+        }
+    }
+    if (!focused) {
+        if (top.empty()) return;
+        std::vector<uint32_t> chosen(r.segments.size(), 0);
+        voice_fallback_send(top);
+        voice_send_feedback(r.request_id, voice_inline::FeedbackKind::Commit, chosen, top);
+        return;
+    }
+    if (r.segments.empty()) return;
+    if (voice_.active) {
+        ComPtr<ITfContext> oldv(comp_ctx_);
+        if (oldv) voice_cancel(oldv.Get());
+        else voice_drop_state(true);
+    }
+    if (composer_ && composer_->composing()) finish_composition(TF_ES_SYNC);
+    voice_ = VoiceConv();
+    voice_.active = true;
+    voice_.request_id = r.request_id;
+    for (const auto& sg : r.segments) {
+        if (sg.cands.empty()) continue;
+        VoiceConv::Seg s;
+        s.cands = sg.cands;
+        s.sel = 0;
+        s.text = s.cands[0];
+        voice_.segs.push_back(std::move(s));
+    }
+    voice_.focused = 0;
+    if (voice_.segs.empty()) {
+        voice_drop_state(false);
+        return;
+    }
+    bool applied = false;
+    ComPtr<ITfContext> keep = target;
+    edit(keep.Get(), TF_ES_SYNC | TF_ES_READWRITE, [this, keep, &applied](TfEditCookie ec) {
+        if (!voice_.active) return;
+        applied = voice_apply(ec, keep.Get());
+        if (applied) voice_update_candidates(ec, keep.Get());
+    });
+    if (!applied) {
+        std::vector<uint32_t> chosen(voice_.segs.size(), 0);
+        voice_drop_state(false);
+        voice_fallback_send(top);
+        voice_send_feedback(r.request_id, voice_inline::FeedbackKind::Commit, chosen, top);
+    }
+}
+
 void TextService::finish_composition(DWORD when) {
+    if (voice_.active) {
+        ComPtr<ITfContext> vctx(comp_ctx_);
+        if (vctx) voice_cancel(vctx.Get());
+        else voice_drop_state(true);
+        cand_.hide();
+        strip_.hide();
+        return;
+    }
+    carry_pending_ = false;
     if (!composer_ || !composer_->composing() || !comp_ctx_) {
         if (composer_ && composer_->composing()) composer_->cancel();
         cand_.hide();
@@ -1918,6 +2687,7 @@ void TextService::on_suggestion_clicked(int index) {
 }
 
 void TextService::on_candidate_clicked(int index) {
+    if (voice_.active) { voice_select_candidate(index); return; }
     if (!composer_ || !comp_ctx_) return;
     ComPtr<ITfContext> keep(comp_ctx_);
     edit(keep.Get(), TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, [this, keep, index](TfEditCookie ec) {
@@ -1963,13 +2733,28 @@ void TextService::notice_action(int kind) {
 }
 
 STDMETHODIMP TextService::OnCompositionTerminated(TfEditCookie, ITfComposition* comp) {
-    // アプリが入力中の文字を終わらせた (クリックで別の所に移ったなど)。文字はそのまま残るので、こちらは忘れるだけ
-    if (comp_ && comp == comp_) {
-        comp_->Release();
-        comp_ = nullptr;
-        if (comp_ctx_) { comp_ctx_->Release(); comp_ctx_ = nullptr; }
+    if (!comp_ || comp != comp_) return S_OK;
+    if (voice_.active) {
+        voice_drop_state(true);
+        return S_OK;
     }
-    if (composer_) composer_->cancel();
+    ComPtr<ITfContext> oldctx;
+    if (comp_ctx_) oldctx.Attach(comp_ctx_);
+    const HWND old_root = oldctx ? context_root(oldctx.Get()) : nullptr;
+    comp_ctx_ = nullptr;
+    comp_->Release();
+    comp_ = nullptr;
+    const ULONGLONG now = GetTickCount64();
+    const ULONGLONG age = last_key_tick_ ? now - last_key_tick_ : 0;
+    if (composer_ && composer_->pending_unconverted() && last_key_tick_ && age <= CARRY_MS) {
+        carry_pending_ = true;
+        carry_root_ = old_root ? old_root : last_key_root_;
+        carry_log("terminated", true, age);
+    } else {
+        carry_pending_ = false;
+        if (composer_) composer_->cancel();
+        carry_log("terminated", false, age);
+    }
     cand_.hide();
     strip_.hide();
     return S_OK;
@@ -2030,18 +2815,47 @@ bool TextService::is_secure_field(TfEditCookie ec, ITfContext* ctx) {
 STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr* focus, ITfDocumentMgr*) {
     PerfScope perf("set_focus");
     if (INPUT_LOG_ENABLED && composer_) composer_->log_simple("field", "");
+    ComPtr<ITfContext> newctx;
+    if (focus) focus->GetTop(&newctx);
+    focus_ctx_ = newctx;
+    const HWND old_root = carry_pending_ ? carry_root_ : (comp_ctx_ ? context_root(comp_ctx_) : last_key_root_);
+    if (newctx && context_carry_ok(newctx.Get(), old_root)) {
+        sync_app_open();
+        if (is_open() && context_carry_ok(newctx.Get(), old_root)) {
+            carry_pending_ = true;
+            carry_root_ = old_root ? old_root : last_key_root_;
+            const ULONGLONG age = last_key_tick_ ? GetTickCount64() - last_key_tick_ : 0;
+            drop_composition(true);
+            cand_.hide();
+            strip_.hide();
+            layout_.reset();
+            layout_down_.clear();
+            press_reset();
+            if (composer_) composer_->reset_history();
+            carry_log("focus", true, age);
+            ComPtr<ITfContext> keep = newctx;
+            edit(keep.Get(), TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, [this, keep](TfEditCookie ec) {
+                if (!carry_pending_ || !composer_ || !composer_->pending_unconverted()) return;
+                if (comp_ctx_ && comp_ctx_ != keep.Get()) return;
+                begin_input(ec, keep.Get());
+                apply(ec, keep.Get());
+                if (comp_ && comp_ctx_ == keep.Get()) carry_pending_ = false;
+            });
+            return S_OK;
+        }
+    }
     // 別の入力欄に移った: 入力中のものは確定し、文脈の代わりに覚えていた文を忘れる
+    carry_pending_ = false;
     finish_composition();
     cand_.hide();
     strip_.hide();
     layout_.reset();          // 押したまま離れたキーの通知はもう来ない
     layout_down_.clear();
+    press_reset();
     if (composer_) composer_->reset_history();
     sync_app_open();
-    if (focus) {
-        ComPtr<ITfContext> ctx;
-        if (SUCCEEDED(focus->GetTop(&ctx)) && ctx) cache_caret(ctx.Get());
-    }
+    if (newctx) cache_caret(newctx.Get());
+    if (newctx) voice_target::publish(voice_inbox_, context_root(newctx.Get()));   // 長押し・メニューの知らせの宛先
     return S_OK;
 }
 

@@ -289,7 +289,7 @@ class KeyboardView(
             }
             key.special == "punct" -> {
                 val p = punct(key.at(d))
-                if (h.inputState == InputHandler.InputState.IDLE) h.insertText(p) else h.handleDirectKana(p)
+                h.handlePunctKey(p)
             }
             h.subMode == InputHandler.SubMode.NUMERIC -> {
                 val s = key.at(d)

@@ -251,12 +251,7 @@ export struct FlickKeyboardView {
     if (key.special === 'punct') {
       const raw = getKanaByDir(key, dir);
       const punct = this.inputMode === InputMode.ALPHANUMERIC ? this.jpToAsciiPunct(raw) : raw;
-      const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
-      if (state === InputState.IDLE) {
-        this.h().insertText(punct);
-      } else {
-        this.h().handleDirectKana(punct);
-      }
+      this.h().handlePunctKey(punct);
       return;
     }
     const kana = this.toMode(getKanaByDir(key, dir));
