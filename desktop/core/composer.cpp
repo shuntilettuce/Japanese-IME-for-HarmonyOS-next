@@ -2069,6 +2069,59 @@ void Composer::sync_user_dict() {
     }
 }
 
+// 辞書にある長い複合語 (自然言語処理・誤検知・日本語入力システム) を、辞書の語の組み合わせで文節に分ける。
+// AI はこれらを 1 語として選ぶので、そのままでは空白の変換で 1 つの文節になり、一部だけ選び直せなかった (ユーザー 2026-12-25)。
+// 表記はそのまま (つないだ表記が元と同じになる分け方だけ) で、区切りだけ細かくする。順位は変えない。
+// 対象: 表記が漢字・カタカナだけで、読みが 4 字以上の語。ユーザー辞書の語は分けない。
+// 分け方: 欠片の表記はどれも 2 字以上 (新幹線 を 新|幹線、国際 を 国|際 にしない)、カタカナの続きの途中では切らない
+// (システム を シス|テム にしない)。その中で欠片が多いほどよい (自然言語処理 → 自然|言語|処理、日本語入力システム → 日本語|入力|システム)
+std::vector<Word> Composer::split_compounds(const std::vector<Word>& words) const {
+    if (!conv_) return words;
+    auto kata = [](char16_t c) { return (c >= 0x30A1 && c <= 0x30FA) || c == 0x30FC; };
+    auto plain = [](const u16& s) {
+        for (char16_t c : s)
+            if (!is_kanji_cp16(c) && !(c >= 0x30A1 && c <= 0x30FA) && c != 0x30FC) return false;
+        return !s.empty();
+    };
+    std::vector<Word> out;
+    for (const Word& w : words) {
+        const size_t R = w.reading.size(), S = w.surface.size();
+        bool user = false;
+        if (dict_) for (auto& x : dict_->lookup(w.reading)) user = user || x == w.surface;
+        if (R < 4 || R > 24 || S < 2 || S > 16 || user || w.pass || !plain(w.surface)) { out.push_back(w); continue; }
+        // best[i][j]: 読み i 字・表記 j 字までの最良 (0, -欠片の数)。届かなければ INF。from で戻る
+        constexpr int INF = 1 << 20;
+        std::vector<std::vector<std::pair<int, int>>> best(R + 1, std::vector<std::pair<int, int>>(S + 1, {INF, 0}));
+        std::vector<std::vector<std::pair<int, int>>> from(R + 1, std::vector<std::pair<int, int>>(S + 1, {-1, -1}));
+        best[0][0] = {0, 0};
+        for (size_t i = 0; i < R; i++)
+            for (size_t j = 0; j < S; j++) {
+                if (best[i][j].first >= INF) continue;
+                for (size_t i2 = i + 1; i2 <= R && i2 - i <= 8; i2++)
+                    for (size_t j2 = j + 2; j2 <= S && j2 - j <= 6; j2++) {
+                        if (i == 0 && i2 == R && j2 == S) continue;   // 分けない形 (元の語) は数えない
+                        if (j2 < S && kata(w.surface[j2 - 1]) && kata(w.surface[j2])) continue;
+                        if (!conv_->has_word(w.reading.substr(i, i2 - i), w.surface.substr(j, j2 - j))) continue;
+                        std::pair<int, int> v{0, best[i][j].second - 1};
+                        if (v < best[i2][j2]) { best[i2][j2] = v; from[i2][j2] = {int(i), int(j)}; }
+                    }
+            }
+        if (best[R][S].first >= INF) { out.push_back(w); continue; }
+        std::vector<Word> parts;
+        for (int i = int(R), j = int(S); i > 0;) {
+            const auto f = from[size_t(i)][size_t(j)];
+            parts.push_back(Word{w.reading.substr(size_t(f.first), size_t(i - f.first)), w.surface.substr(size_t(f.second), size_t(j - f.second)), w.lid, w.lid, false});
+            i = f.first;
+            j = f.second;
+        }
+        std::reverse(parts.begin(), parts.end());
+        parts.front().lid = w.lid;
+        parts.back().rid = w.rid;   // 後ろの付属語のつき方は元の語のまま
+        out.insert(out.end(), parts.begin(), parts.end());
+    }
+    return out;
+}
+
 std::vector<Composer::Seg> Composer::convert_phrases(const u16& ctx, const u16& reading, std::vector<u16>* whole) {
     std::vector<Seg> out;
     if (conv_) prime_keys(reading);
@@ -2078,7 +2131,7 @@ std::vector<Composer::Seg> Composer::convert_phrases(const u16& ctx, const u16& 
         *whole = c.cands;
         prefer_greetings(reading, *whole);
     }
-    std::vector<Word> words = c.words;
+    std::vector<Word> words = split_compounds(c.words);
     if (words.empty()) words.push_back({reading, c.cands.empty() ? reading : c.cands[0]});
     u16 left = ctx;
     size_t wi = 0;

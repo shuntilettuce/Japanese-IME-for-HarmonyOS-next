@@ -3339,6 +3339,21 @@ int main(int argc, char** argv) {
         }
     }
 
+    {   // 辞書の長い複合語は、空白の変換で辞書の語ごとの文節に分ける (表記は変えない。ユーザー 2026-12-25)
+        Composer c(&conv, &learning, &dict);
+        c.options.live_commit = false;
+        c.options.private_mode = true;
+        keys(c, "sizengengosyori{sp}");
+        expect("compound split keeps text", c.view().text, u"自然言語処理");
+        keys(c, "{right}");
+        expect("compound split second segment", [&] { const View& v = c.view(); for (auto& sp : v.spans) if (sp.kind == SpanKind::Focused) return v.text.substr(size_t(sp.start), size_t(sp.len)); return u16(); }(), u"言語");
+        keys(c, "{esc}{esc}");
+        c.take_commit();
+        keys(c, "sinkansen{sp}");
+        expect("short compound not split", [&] { const View& v = c.view(); for (auto& sp : v.spans) if (sp.kind == SpanKind::Focused) return v.text.substr(size_t(sp.start), size_t(sp.len)); return u16(); }(), u"新幹線");
+        keys(c, "{esc}{esc}");
+        c.take_commit();
+    }
     {   // 打ち間違いの直し: 打った読みの区間・読み全体が辞書の語なら直さない
         Converter tc;
         if (!tc.open(lex.data(), lex.size(), model.data(), model.size(), 1)) { printf("FAIL typo keeps dictionary word open\n"); failures++; }

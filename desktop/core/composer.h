@@ -263,6 +263,7 @@ private:
     void sync_personal();
     void convert_all();
     void enter_single(const u16& surface, std::vector<u16> cands, int sel);
+    std::vector<Word> split_compounds(const std::vector<Word>& words) const;
     std::vector<Seg> convert_phrases(const u16& ctx, const u16& reading, std::vector<u16>* whole);
     u16 left_context(size_t seg) const;
     void load_cands(size_t i);
