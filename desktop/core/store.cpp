@@ -161,11 +161,9 @@ int recent_cut(const fs::path& dir, long long since, const std::string& kinds) {
 
 // ---------------------------------------------------------------- 学習
 
-void Learning::note_commit(const u16& reading, const u16& surface, const u16& ctx) {
-    u16 c = ctx;
-    for (auto& ch : c) if (ch == u'\t' || ch == u'\n' || ch == u'\r') ch = u' ';
-    recent_add(file_.parent_path(), {"C", to_utf8(reading), to_utf8(surface), to_utf8(c)});
-}
+// 確定した文は残さない (12/25 ユーザー: 打った文を PC に保存しない)。AI学習は確定したその場で 1 歩学ぶだけ。
+// 前の版が残した C 行は、設定の「左の期間の AI用データを消去」で消せる
+void Learning::note_commit(const u16&, const u16&, const u16&) {}
 
 void Learning::refresh() {
     fs::file_time_type t{};

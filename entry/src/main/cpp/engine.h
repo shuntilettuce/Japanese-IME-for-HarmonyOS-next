@@ -159,6 +159,11 @@ KKC_API int kkc_romance_learn(kkc_engine* e, const uint16_t* text, int nt, float
 KKC_API int kkc_romance_edge_count(kkc_engine* e);
 KKC_API int kkc_romance_edge(kkc_engine* e, int i, int* s, int* en, uint16_t* surf, int cap, float* delta);
 KKC_API float kkc_romance_fit(kkc_engine* e, const int32_t* idx, const float* target, int n);
+// 表記ごとの点数の表 (12/25 試し、既定はオフ)。鍵は表記のハッシュなのでモデルに依らない
+KKC_API int kkc_romance_table(kkc_engine* e, int bits, float lr);
+KKC_API void kkc_romance_table_ctx(kkc_engine* e, float lr);
+KKC_API int kkc_romance_table_get(kkc_engine* e, float* out, int cap);
+KKC_API int kkc_romance_table_set(kkc_engine* e, const float* in, int n);
 // 保存と復元 (float の並び。大きさが違えば復元しない)
 KKC_API int kkc_romance_size(kkc_engine* e);
 KKC_API int kkc_romance_get(kkc_engine* e, float* out, int cap);

@@ -966,10 +966,17 @@ int main(int argc, char** argv) {
         forget_all(d);   // 学習を全部消しても AI学習の重みは残る (消すのは AI学習を外すときだけ)
         if (other.ai_learn(u"", u"きしゃ", u"汽車") < 0 || !std::filesystem::exists(other.ai_file())) { printf("FAIL ai kept by forget_all\n"); failures++; }
         forget_ai_learn(d);   // 外すとき: 消したら初めの値に戻る
+        {   // 消したあとに開き直した窓は初めの値 (表記ごとの点数 ai_words.bin も消える)
+            Converter fresh;
+            fresh.open(lex.data(), lex.size(), model.data(), model.size(), 1);
+            fresh.set_ai_learn(d / "ai_learn.bin");
+            if (std::filesystem::exists(d / "ai_words.bin")) { printf("FAIL ai forget words\n"); failures++; }
+            expect("ai forget top", top(fresh, u"きしゃ"), base);
+            fresh.set_ai_learn({});
+        }
         const float lf = other.ai_learn(u"", u"きしゃ", u"汽車");
         if (std::fabs(lf - l0) < 1e-3f) printf("ok   ai forget: loss %.3f\n", lf);
         else { printf("FAIL ai forget: loss %.3f (first %.3f)\n", lf, l0); failures++; }
-        expect("ai forget top", top(ai, u"きしゃ"), base);
         other.set_ai_learn({});
         ai.set_ai_learn({});
         // 確定した文の記録があるところでオンにしたら、裏でまとめて学ぶ (2026-11-05)。2 回目は記録が変わっていないので学ばない
@@ -1099,15 +1106,17 @@ int main(int argc, char** argv) {
             kawa = 0;
             for (auto& c : l.counts(u"かわ")) if (c.first == u"川") kawa = c.second;
             if (kawa != 4) { printf("FAIL learning restore %d\n", kawa); failures++; }
-            // 確定した文: 同意したときだけ書く・種類を指定して消せる・時間の指定でも消える
+            // 確定した文は残さない (12/25)。前の版が残した C 行は、種類を指定して消せる・時間の指定でも消える
             l.note_commit(u"かわ", u"川", u"前の\t文\n");
             std::string rec;
             read_file(d / RECENT_FILE, rec);
-            if (rec.find("\tC\t") == std::string::npos || rec.find(to_utf8(u"前の 文 ")) == std::string::npos) { printf("FAIL note_commit\n"); failures++; }
+            if (rec.find("\tC\t") != std::string::npos) { printf("FAIL note_commit writes\n"); failures++; }
+            auto old_c = [&] { recent_add(d, {"C", to_utf8(u"かわ"), to_utf8(u"川"), ""}); };
+            old_c();
             recent_drop(d, "C");
             read_file(d / RECENT_FILE, rec);
             if (rec.find("\tC\t") != std::string::npos) { printf("FAIL recent_drop\n"); failures++; }
-            l.note_commit(u"かわ", u"川", u"");
+            old_c();
             forget_recent(d, 2000, "LHSF");   // 変換の学習を消しても確定した文は残る
             read_file(d / RECENT_FILE, rec);
             if (rec.find("\tC\t") == std::string::npos) { printf("FAIL forget_recent kinds\n"); failures++; }
@@ -1115,7 +1124,7 @@ int main(int argc, char** argv) {
             read_file(d / RECENT_FILE, rec);
             if (rec.find("\tC\t") != std::string::npos) { printf("FAIL forget_recent commit\n"); failures++; }
             // 記録だけ消す: 学習は残り、控えの行だけ無くなる
-            l.note_commit(u"かわ", u"川", u"");
+            old_c();
             const int cut = recent_cut(d, 0);
             read_file(d / RECENT_FILE, rec);
             if (cut < 1 || rec.find("\tC\t") != std::string::npos || l.counts(u"かわ").empty()) { printf("FAIL recent_cut %d\n", cut); failures++; }
@@ -1643,7 +1652,7 @@ int main(int argc, char** argv) {
         keys(c, "neko{sp}{enter}");
         c.take_commit();
         read_file(work / RECENT_FILE, rec);
-        if (rec.find("\tC\t") == std::string::npos) { printf("FAIL learn_log on\n"); failures++; }
+        if (rec.find("\tC\t") != std::string::npos) { printf("FAIL learn_log on writes\n"); failures++; }   // 12/25 から同意しても残さない
         c.options.secure_field = true;
         const size_t was = rec.size();
         keys(c, "neko{sp}{enter}");

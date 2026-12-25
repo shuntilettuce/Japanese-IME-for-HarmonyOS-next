@@ -2694,6 +2694,21 @@ struct Romance {
     std::vector<Edge> E;
     int n = 0;
     std::vector<float> q, k;                // エッジごと (エッジの数 × dk)
+    // 表記ごとの点数の表 (12/25 試し): 表記のハッシュ → 上乗せ。語ごとの好みを覚える場所。モデルに依らない (鍵は表記)。
+    // B が空ならオフ (既定)。保存は kkc_romance_table_get/set で別に (size() には入れない)
+    std::vector<float> B;
+    float lr_b = 0;
+    std::vector<uint32_t> hb, hc;           // エッジごとの表の位置 (表記だけ・左の字と表記)。変換のたびに作る
+    float lr_c = 0;                         // 左の字と表記の鍵の学ぶ速さ (0 なら使わない)
+    ustr rd;                                // いまの読み
+    char32_t left = 0;                      // 左の文脈の最後の字
+    char32_t left_of(int s0) const { return s0 > 0 && size_t(s0) <= rd.size() ? rd[size_t(s0 - 1)] : left; }
+    static uint32_t hctx(char32_t l, const ustr& sf) { return (hsurf(sf) ^ (uint32_t(l) * 2654435761u)) * 2246822519u + 0x9E3779B9u; }
+    static uint32_t hsurf(const ustr& sf) {
+        uint32_t h = 2166136261u;
+        for (char32_t ch : sf) { h ^= uint32_t(ch); h *= 16777619u; }
+        return h;
+    }
     size_t size() const { return v.size() + W.size() + A.size() + a.size() + c.size(); }
     void init(int du_, int dk_, const float* Wm) {   // Wm が無いモデル (版 6 まで) は du = 0 で MLP だけ
         du = Wm ? du_ : 0; dk = dk_;
@@ -3109,6 +3124,8 @@ void scores(kkc_engine* E, int rstart, int n, const std::vector<Edge>& ed, std::
         ro.prepare();
         ro.q.resize(ed.size() * size_t(dk));
         ro.k.resize(ed.size() * size_t(dk));
+        ro.hb.assign(ro.B.empty() ? 0 : ed.size(), 0);
+        ro.hc.assign(ro.B.empty() || ro.lr_c <= 0 ? 0 : ed.size(), 0);
     }
     for (size_t i = 0; i < ed.size(); i++) {
         const int a = span_q(ed[i].s, ed[i].e), b = word_k(ed[i]);
@@ -3129,6 +3146,17 @@ void scores(kkc_engine* E, int rstart, int n, const std::vector<Edge>& ed, std::
             ui += ro.extra(q, k, sc, rh.data());
             std::copy(q, q + dk, ro.q.data() + i * size_t(dk));
             std::copy(k, k + dk, ro.k.data() + i * size_t(dk));
+            if (!ro.B.empty()) {
+                const uint32_t mask = uint32_t(ro.B.size() - 1);
+                const uint32_t hpos = Romance::hsurf(ed[i].surf) & mask;
+                ro.hb[i] = hpos;
+                ui += ro.B[hpos];
+                if (ro.lr_c > 0) {
+                    const uint32_t cpos = Romance::hctx(ro.left_of(ed[i].s), ed[i].surf) & mask;
+                    ro.hc[i] = cpos;
+                    ui += ro.B[cpos];
+                }
+            }
         }
         u[i] = ui;
     }
@@ -4445,6 +4473,8 @@ KKC_API int kkc_convert(kkc_engine* e, const uint16_t* ctx, int nctx, const uint
         encode(e, tok, seg);
         e->times[2] = ms_since(t0);
         t0 = std::chrono::steady_clock::now();
+        e->ro.rd = r;   // 表記の表の左の文脈 (読みの前の字・左の文脈の最後の字) に使う
+        e->ro.left = nctx > 0 ? char32_t(ctx[nctx - 1]) : 0;
         scores(e, rstart, n, E, e->last_u);
         if (e->typo_bias != 0)
             for (size_t i = 0; i < E.size(); i++)
@@ -5474,6 +5504,28 @@ KKC_API void kkc_romance_config(kkc_engine* e, float lr_v, float lr_W, float lr_
     ro.lr_v = lr_v; ro.lr_W = lr_W; ro.lr_net = lr_net; ro.l2 = l2; ro.cap = cap;
 }
 
+// 表記ごとの点数の表 (12/25 試し)。bits = 表の大きさ (2^bits、0 でオフ)、lr = 学ぶ速さ。表は 0 から
+KKC_API int kkc_romance_table(kkc_engine* e, int bits, float lr) {
+    if (!e) return 0;
+    Romance& ro = e->ro;
+    ro.lr_b = lr;
+    if (bits <= 0) { ro.B.clear(); ro.hb.clear(); return 0; }
+    ro.B.assign(size_t(1) << std::min(bits, 24), 0.0f);
+    return int(ro.B.size());
+}
+// 左の字と表記の鍵の学ぶ速さ (0 で使わない)。表 (kkc_romance_table) を共有する
+KKC_API void kkc_romance_table_ctx(kkc_engine* e, float lr) { if (e) e->ro.lr_c = lr; }
+KKC_API int kkc_romance_table_get(kkc_engine* e, float* out, int cap) {
+    if (!e || cap < int(e->ro.B.size())) return -1;
+    std::copy(e->ro.B.begin(), e->ro.B.end(), out);
+    return int(e->ro.B.size());
+}
+KKC_API int kkc_romance_table_set(kkc_engine* e, const float* in, int n) {
+    if (!e || n != int(e->ro.B.size())) return 0;
+    std::copy(in, in + n, e->ro.B.begin());
+    return n;
+}
+
 // 保存と復元: [v, W, A, a, c] を並べた float。大きさが合わなければ (モデルが替わった) 読まずに 0 を返す
 KKC_API int kkc_romance_size(kkc_engine* e) { return e ? int(e->ro.size()) : 0; }
 KKC_API uint32_t kkc_model_tag(kkc_engine* e) { return e ? e->model_tag : 0; }
@@ -5583,6 +5635,17 @@ KKC_API int kkc_romance_learn(kkc_engine* e, const uint16_t* text, int nt, float
         const double m = al[size_t(i)] > -INFINITY && be[size_t(i)] > -INFINITY ? std::exp(al[size_t(i)] + be[size_t(i)] - logZ) : 0.0;
         const float g = float(m - mg);
         if (std::fabs(g) < 1e-6f) continue;
+        if (!ro.B.empty() && size_t(i) < ro.hb.size()) {   // 表記の表: その表記の点数を直に動かす
+            const float gc = std::clamp(g, -1.0f, 1.0f);
+            float& b = ro.B[ro.hb[size_t(i)]];
+            b -= ro.lr_b * (gc + ro.l2 * b);
+            b = std::clamp(b, -ro.cap, ro.cap);
+            if (size_t(i) < ro.hc.size()) {
+                float& bc = ro.B[ro.hc[size_t(i)]];
+                bc -= ro.lr_c * (gc + ro.l2 * bc);
+                bc = std::clamp(bc, -ro.cap, ro.cap);
+            }
+        }
         const float *q = ro.q.data() + size_t(i) * dk, *k = ro.k.data() + size_t(i) * dk;
         for (int j = 0; j < dk; j++) G[size_t(j)] += g * k[j] * sc;
         ro.extra(q, k, sc, hid.data());
@@ -5647,6 +5710,8 @@ KKC_API int kkc_romance_edge(kkc_engine* e, int i, int* s, int* en, uint16_t* su
     std::vector<float> hid(size_t(ro.H));
     ro.prepare();
     *delta = ro.extra(ro.q.data() + size_t(i) * ro.dk, ro.k.data() + size_t(i) * ro.dk, 1.0f / std::sqrt(float(ro.dk)), hid.data());
+    if (!ro.B.empty() && size_t(i) < ro.hb.size()) *delta += ro.B[ro.hb[size_t(i)]];
+    if (size_t(i) < ro.hc.size()) *delta += ro.B[ro.hc[size_t(i)]];
     return int(b.size());
 }
 
@@ -5709,6 +5774,7 @@ KKC_API float kkc_romance_fit(kkc_engine* e, const int32_t* idx, const float* ta
 KKC_API void kkc_romance_reset(kkc_engine* e) {
     if (!e || e->ro.dk == 0) return;
     e->ro.init(e->m.d_uvec, e->m.dk, e->m.Wu);
+    std::fill(e->ro.B.begin(), e->ro.B.end(), 0.0f);
     e->ro.E.clear();
 }
 
