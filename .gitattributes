@@ -9,3 +9,4 @@ entry/src/main/resources/rawfile/*.bin binary
 entry/src/main/resources/rawfile/glide_*.tsv binary
 android/gradlew text eol=lf
 *.bat text eol=crlf
+desktop/linux/tools/* text eol=lf
