@@ -133,6 +133,8 @@ private:
     Microsoft::WRL::ComPtr<ITfContext> press_ctx_;
     std::set<uint32_t> press_eaten_keys_;
     bool voice_hold_active_ = false;
+    ULONGLONG voice_long_tick_ = 0;   // 声の長押しで始めた時刻 (IME の中と常駐のプロセスの両方から来るので 2 度始めない)
+    void on_hook_hold(bool start);
     void press_sync();
     void press_arm_timer();
     void press_stop_timer();

@@ -17,6 +17,7 @@
 #include "langbar.h"
 #include "shortcut_key.h"
 #include "strings.h"
+#include "voice_target.h"
 
 // 試験用: 設定のフォルダに layout_trace.on があるときだけ、配列が受け取ったキーと時刻を layout_trace.txt に書く
 static void layout_trace(const char* op, const std::string& k, uint64_t t) {
@@ -476,6 +477,7 @@ STDMETHODIMP TextService::Deactivate() {
     layout_stop();
     press_reset();
     pos_stop();
+    voice_target::withdraw(voice_inbox_);
     if (voice_.active) {
         ComPtr<ITfContext> vctx(comp_ctx_);
         if (vctx) voice_cancel(vctx.Get());
@@ -1077,6 +1079,8 @@ void TextService::run_press_triggers(const std::vector<shunti::PressDetector::Tr
         Action a = Action::None;
         if (!shortcut_trigger_action(t.key, t.kind, use, ev, a)) continue;
         if (t.kind == shunti::PressKind::Long && a == Action::VoiceInput) {
+            if (GetTickCount64() - voice_long_tick_ < 1500) continue;   // 常駐のプロセスの知らせで始めたばかり
+            voice_long_tick_ = GetTickCount64();
             if (!voice_toggle) voice_hold_active_ = true;
             run_voice_input(use, 1);   // 長押し: hold は押している間だけ、toggle は押すたびに開始・停止 (voice_app が切り替える)
             continue;
@@ -1390,6 +1394,7 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* ctx, WPARAM wp, LPARAM lp, BOOL*
     Action a = classify(wp, lp, ev, ctx);
     if (wp != VK_PACKET) {
         if (ctx) press_ctx_ = ctx;
+        voice_target::publish(voice_inbox_);
         // 離した通知が届かずに「押したまま」と覚えたキーを捨てる。Ctrl+S・Ctrl+L などで画面が替わると、Ctrl を離した通知が
         // IME に来ないことがあり、次の Ctrl が押しっぱなしの繰り返しと見なされて長押しが反応しなかった (12/25 ブラウザ・メモ帳)
         for (uint32_t k : press_.down_keys()) {
@@ -2246,8 +2251,27 @@ LRESULT CALLBACK TextService::voice_inbox_proc(HWND h, UINT m, WPARAM w, LPARAM 
         self->on_voice_result(r);
         return 1;
     }
+    if (m == voice_target::kMsgHold && self) {   // 常駐のプロセスが数えた長押し
+        self->on_hook_hold(w != 0);
+        return 0;
+    }
     (void)w;
     return DefWindowProcW(h, m, w, l);
+}
+
+void TextService::on_hook_hold(bool start) {
+    user_settings().refresh();
+    const bool toggle = user_settings().get().voice_hold_mode == "toggle";
+    ITfContext* use = focus_ctx_ ? focus_ctx_.Get() : press_ctx_.Get();
+    if (start) {
+        if (!voice_available() || GetTickCount64() - voice_long_tick_ < 1500) return;   // IME の中でも数えて始めたばかり
+        voice_long_tick_ = GetTickCount64();
+        if (!toggle) voice_hold_active_ = true;
+        run_voice_input(use, 1);
+    } else if (voice_hold_active_ && !toggle) {
+        voice_hold_active_ = false;
+        run_voice_input(use, 2);
+    }
 }
 
 void TextService::voice_fallback_send(const u16& text) {
@@ -2826,6 +2850,7 @@ STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr* focus, ITfDocumentMgr*) {
     if (composer_) composer_->reset_history();
     sync_app_open();
     if (newctx) cache_caret(newctx.Get());
+    if (newctx) voice_target::publish(voice_inbox_);   // 長押しの知らせの宛先 (常駐のプロセスが見る)
     return S_OK;
 }
 
