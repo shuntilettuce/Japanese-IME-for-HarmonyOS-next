@@ -2410,7 +2410,8 @@ void te_build_controls(HWND h) {
     num(336, 186, fy + 88, TE_OPACITY);
     const int wy = 426;   // 設定の画面の色
     make(L"STATIC", T(364), 0, 16, wy + 2, 140, 20, 0);
-    make(L"BUTTON", T(369), BS_PUSHBUTTON | WS_TABSTOP, 160, wy - 2, 170, 24, TE_WIN_RESET);
+    // 4 色を空 (Windowsに合わせる) に戻すボタン。色のボタンと見分けが付くよう、短い文で右に寄せる (12/25「一番上だけボタンなのが分かりにくい」)
+    make(L"BUTTON", T(371), BS_PUSHBUTTON | WS_TABSTOP, 236, wy - 2, 94, 24, TE_WIN_RESET);
     for (int i = 0; i < TE_WIN_N; i++) {
         const int ry = wy + 24 + i * 27;
         make(L"STATIC", T(TE_WIN_COLORS[i].label), 0, 16, ry + 2, 140, 20, 0);
