@@ -126,9 +126,20 @@ COLORREF mix_color(COLORREF a, COLORREF b, int t256) {   // a と b を t256/256
 bool color_is_dark(COLORREF c) { return GetRValue(c) * 299 + GetGValue(c) * 587 + GetBValue(c) * 114 < 128000; }
 
 // 表示設定が「カスタム」で「設定の画面」の色があればその色で、無ければ Windows のダーク (アプリのモード) に合わせて塗る
-void refresh_window_colors() {
+bool refresh_window_colors_impl();
+// 色が前と変わったら true
+bool refresh_window_colors() {
+    const COLORREF before[] = {DARK_BG, DARK_CTRL_BG, DARK_TEXT, DARK_SEL_BG};
+    const bool d0 = g_dark, n0 = g_native_dark;
+    refresh_window_colors_impl();
+    const COLORREF after[] = {DARK_BG, DARK_CTRL_BG, DARK_TEXT, DARK_SEL_BG};
+    return d0 != g_dark || n0 != g_native_dark || !std::equal(std::begin(before), std::end(before), std::begin(after));
+}
+bool refresh_window_colors_impl() {
     const bool sys = os_apps_dark();
-    const ThemeSet& ts = active_theme_set(g_s.theme, g_s.theme_custom, sys);
+    // Windows の明暗の組に色が無ければ、もう片方の組の色を使う (ライトの欄で選んだ色がダークの Windows で効かなかった)
+    const ThemeSet& ts0 = active_theme_set(g_s.theme, g_s.theme_custom, sys);
+    const ThemeSet& ts = !ts0.win_bg.empty() ? ts0 : (sys ? g_s.theme_custom.light : g_s.theme_custom.dark);
     auto col = [](const std::string& hex, COLORREF& out) {
         int r = 0, g = 0, b = 0;
         if (hex.empty() || !theme_parse_color(hex, r, g, b)) return false;
@@ -143,7 +154,7 @@ void refresh_window_colors() {
         DARK_HEADER_BG = RGB(45, 45, 45); DARK_HOT_BG = RGB(58, 58, 58); DARK_SEL_BG = RGB(0, 120, 215);
         DARK_TEXT = RGB(255, 255, 255); DARK_DISABLED = RGB(150, 150, 150);
         g_native_dark = sys;
-        return;
+        return true;
     }
     const bool dk = color_is_dark(bg);
     COLORREF text = dk ? RGB(255, 255, 255) : RGB(0, 0, 0);
@@ -155,6 +166,7 @@ void refresh_window_colors() {
     DARK_BG = bg; DARK_LIST_BG = bg; DARK_CTRL_BG = ctrl; DARK_HEADER_BG = ctrl;
     DARK_HOT_BG = mix_color(bg, text, 40); DARK_SEL_BG = sel; DARK_TEXT = text; DARK_DISABLED = mix_color(text, bg, 110);
     g_native_dark = dk;
+    return true;
 }
 
 // 部品の見た目の名前。自分の色が明るいときは Windows の明るい見た目のまま
@@ -2936,7 +2948,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             // 読み直さないと、次にチェックを押したとき古い値でまとめて書き戻していた (切り替えが効かない・戻る)
             if (LOWORD(w) != WA_INACTIVE) {
                 load_settings(g_dir / L"settings.json", g_s);
-    refresh_window_colors();
+                if (refresh_window_colors()) apply_window_theme(h);   // 色が変わっていたら塗り直す
                 show_settings();
             }
             return DefWindowProcW(h, m, w, l);
@@ -2980,6 +2992,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
     std::error_code ec;
     fs::create_directories(g_dir, ec);
     load_settings(g_dir / L"settings.json", g_s);
+    refresh_window_colors();
     ask_consent();
     if (cmd && wcsstr(cmd, L"--consent")) return 0;
     UserDict dict(g_dir / L"userdict.json");
