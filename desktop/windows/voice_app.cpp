@@ -1,4 +1,4 @@
-// shunti IME の声の入力 (shunti_voice.exe、2026-11-16 試作)。タスクバーの Zori-chan を右クリック →「声の入力」で開く。
+﻿// shunti IME の声の入力 (shunti_voice.exe、2026-11-16 試作)。タスクバーの Zori-chan を右クリック →「声の入力」で開く。
 // 録音も認識もこの PC の中だけ (voice_core.h: 音響モデル E1 → 語の網 → 変換モデル)。声はどこにも送らず、ファイルにも残さない。
 // 窓は手書き入力と同じく WS_EX_NOACTIVATE で、押しても入力欄からフォーカスが外れない。候補を押すと SendInput (KEYEVENTF_UNICODE)
 // で今の入力欄に送る。部品 (辞書・変換モデル・voice_trie.bin・voice_e1.bin) は窓を開いたときに読み、閉じると返す (IME 本体は重くならない)
@@ -1974,7 +1974,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     RegisterClassW(&wc);
     g_dpi = GetDpiForSystem();
     make_fonts();
-    // 画面の右下 (作業領域の中) に出す
+    // 画面の中央の少し上に出す (12/25 ユーザー。前は右下)
     RECT wa;
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     // 文節ツリー (voice_e3.bin があるとき) は文・文節 2 段・区切りのボタン・候補 5 段・ほかの文 3 つの高さ
@@ -1989,7 +1989,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                                 0, 0, px(440), px(34), nullptr, nullptr, inst, nullptr);
     else
         g_wnd = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"shunti_voice", T(233),
-                                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN, wa.right - w - px(16), wa.bottom - hgt - px(16), w, hgt,
+                                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN, (wa.left + wa.right - w) / 2, std::max(int(wa.top), int((wa.top + wa.bottom) / 2 - hgt * 2 / 3)), w, hgt,
                                 nullptr, nullptr, inst, nullptr);
     if (!g_wnd) return 1;
     g_status = T(237);

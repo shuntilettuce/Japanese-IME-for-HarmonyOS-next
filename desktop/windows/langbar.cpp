@@ -65,16 +65,12 @@ namespace {
 
 // メニューの「声の入力」。メニューを開くとフォーカスはタスクバーに移っているので、最後に打っていた入力欄の IME に頼む
 // (そのアプリを前に戻してもよいと Windows に伝えてから)。頼み先が無いときだけ、この場で開く
-static void open_voice_menu(TextService* ts) {
+static void open_voice_menu(TextService*) {
+    // 12/25 ユーザー: 画面の中央の少し上に決まった窓で出す。話した文を入れる先は、最後に打っていた入力欄のアプリを前に戻して決める
     const voice_target::Target* vt = voice_target::view();
-    HWND inbox = vt ? reinterpret_cast<HWND>(uintptr_t(vt->inbox)) : nullptr;
-    if (inbox && IsWindow(inbox)) {
-        AllowSetForegroundWindow(DWORD(vt->pid));
-        PostMessageW(inbox, voice_target::kMsgMenu, 0, 0);
-        return;
-    }
-    if (ts) ts->open_voice_from_menu();
-    else open_voice();
+    HWND root = vt ? reinterpret_cast<HWND>(uintptr_t(vt->root)) : nullptr;
+    if (root && IsWindow(root)) SetForegroundWindow(root);
+    open_voice();
 }
 
 LangBarButton::LangBarButton(TextService* ts) : ts_(ts) { dll_add_ref(); }
