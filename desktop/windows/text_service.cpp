@@ -1390,6 +1390,14 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* ctx, WPARAM wp, LPARAM lp, BOOL*
     Action a = classify(wp, lp, ev, ctx);
     if (wp != VK_PACKET) {
         if (ctx) press_ctx_ = ctx;
+        // 離した通知が届かずに「押したまま」と覚えたキーを捨てる。Ctrl+S・Ctrl+L などで画面が替わると、Ctrl を離した通知が
+        // IME に来ないことがあり、次の Ctrl が押しっぱなしの繰り返しと見なされて長押しが反応しなかった (12/25 ブラウザ・メモ帳)
+        for (uint32_t k : press_.down_keys()) {
+            // 今のキー自身は、繰り返しでない新しい押下 (lParam の 30 ビット目 = 前は離れていた) なら古い分を捨てる
+            if (k == shunti::normalize_shortcut_vk(UINT(wp)) ? (lp & (LPARAM(1) << 30)) != 0 : press_key_physically_down(k)) continue;
+            auto rt = press_.feed({k, false, layout_now_ms()});
+            if (!rt.empty()) run_press_triggers(rt, ctx ? ctx : press_ctx_.Get());
+        }
         auto trigs = press_.feed({UINT(wp), true, layout_now_ms()});
         if (!trigs.empty()) run_press_triggers(trigs, ctx ? ctx : press_ctx_.Get());
         if (press_.has_pending()) press_arm_timer();

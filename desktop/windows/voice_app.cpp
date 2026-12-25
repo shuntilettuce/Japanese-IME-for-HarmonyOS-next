@@ -562,6 +562,7 @@ void move_end(int dir) {
     }
 }
 void clear_tree() { g_tree = voice::Tree{}; g_segs.clear(); g_sel = -1; g_alt = 0; }
+RECT g_hit_close{};   // 小さい窓の閉じるボタン
 void hide_mini() {
     if (g_inline) { hide_tip(); update_keys(); return; }
     if (!g_mini) return;
@@ -1261,6 +1262,21 @@ void paint(HDC dc0) {
     SetTextColor(dc, TC(RGB(110, 110, 110)));
     RECT s = l.status;
     if (g_mini && rec) s.left = px(24) + px(230);
+    g_hit_close = RECT{};
+    if (g_mini && !g_inline) {   // 閉じるボタン (右上の ×。線で描く) 12/25「閉じ方が分からない」
+        RECT cl;
+        GetClientRect(g_wnd, &cl);
+        const int sz = px(22), cx = cl.right - px(6) - sz / 2, cy = (l.status.top + l.status.bottom) / 2;
+        g_hit_close = RECT{cx - sz / 2, cy - sz / 2, cx + sz / 2, cy + sz / 2};
+        HPEN pn = CreatePen(PS_SOLID, std::max(1, px(1)), TC(RGB(110, 110, 110)));
+        HGDIOBJ op = SelectObject(dc, pn);
+        const int d = px(5);
+        MoveToEx(dc, cx - d, cy - d, nullptr); LineTo(dc, cx + d + 1, cy + d + 1);
+        MoveToEx(dc, cx + d, cy - d, nullptr); LineTo(dc, cx - d - 1, cy + d + 1);
+        SelectObject(dc, op);
+        DeleteObject(pn);
+        s.right = std::min(s.right, g_hit_close.left - px(4));
+    }
     if (!g_mini && rec) draw_spectrum(dc, l.status);   // 普通の窓: 状態の行にスペクトラム
     if (!g_status.empty()) label(s, g_status.c_str(), TC(RGB(110, 110, 110)));
     g_hit_seg.clear(); g_hit_cand.clear(); g_hit_alt.clear();
@@ -1700,6 +1716,15 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
             const Layout l = layout();
             if (in(l.button, x, y)) { toggle(); return 0; }
+            if (in(g_hit_close, x, y)) {   // 閉じる: 録音中なら捨てる
+                if (g_state == State::Recording) { g_discard = true; KillTimer(g_wnd, TIMER_LIMIT); stop_capture(); }
+                g_cands.clear(); clear_tree();
+                set_status(State::Ready, T(238));
+                hide_mini();
+                return 0;
+            }
+            // 候補がまだ無いときは、窓のどこを押しても録音の開始・終了 (12/25「押して話す」では押す所が分からなかった)
+            if (g_cands.empty() && g_segs.empty() && !g_form && (g_state == State::Ready || g_state == State::Recording)) { toggle(); return 0; }
             if (VOICE_LOG && g_last && g_state == State::Ready && !g_form && in(l.keep, x, y)) { open_form(); return 0; }
             if (!g_segs.empty()) {   // 文節ツリー
                 const std::wstring all = sentence();

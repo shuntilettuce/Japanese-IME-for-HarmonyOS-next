@@ -245,6 +245,9 @@ public:
         return false;
     }
 
+    // 押していると覚えているキー全部 (離した通知が届かずに残ったものを、実際のキーと照らして捨てるのに使う)
+    std::vector<uint32_t> down_keys() const { return std::vector<uint32_t>(down_.begin(), down_.end()); }
+
     // いま押している (長押しの割り当てがある) キー。離した通知が届かなかった時に問い合わせるのに使う
     std::vector<PressKey> held_keys() const {
         std::vector<PressKey> out;
