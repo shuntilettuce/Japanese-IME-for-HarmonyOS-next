@@ -433,6 +433,10 @@ kbd {
   margin-top: 8px;
 }
 
+.hint-small {
+  font-size: 0.74rem;
+}
+
 .group-text {
   margin: 0;
   font-size: 0.92rem;
