@@ -1,4 +1,5 @@
 #include "langbar.h"
+#include "voice_target.h"
 
 #include <shellapi.h>
 
@@ -44,15 +45,52 @@ bool voice_available() {
 }
 // toggle = ショートカットキーから: 窓が開いていれば録音の開始・停止、無ければ開く
 // at = 入力欄のカーソルの四角 (あれば、その近くに小さい窓で出す)
-void open_voice(bool toggle, const RECT* at) {
+// 開いている声の入力の窓に直接知らせる (新しいプロセスを起こすと 1 秒以上かかって、長押しが 2 秒ほどに感じた。12/25)
+// voice_app.cpp の WM_APP + 4・7・8・9 と同じ。2 つ目のプロセスが送っていた中身をそのまま送る
+static bool voice_direct(const wchar_t* kind, const RECT* at, HWND inbox) {
+    HWND w = FindWindowW(L"shunti_voice", nullptr);
+    if (!w) return false;
+    const bool end = !lstrcmpW(kind, L"hold_end");
+    if (!end) {
+        DWORD_PTR res = 0;
+        SendMessageTimeoutW(w, WM_APP + 9, 0, LPARAM(inbox), SMTO_ABORTIFHUNG | SMTO_BLOCK, 500, &res);
+    }
+    if (!end && !inbox && !at) ShowWindow(w, SW_SHOWNOACTIVATE);
+    const LPARAM lp = at ? MAKELPARAM(WORD(short(at->left)), WORD(short(at->bottom))) : 0;
+    const WPARAM wp = at ? WPARAM(WORD(short(at->top))) : 0;
+    if (!lstrcmpW(kind, L"toggle")) PostMessageW(w, WM_APP + 4, wp, lp);
+    else if (!lstrcmpW(kind, L"hold_start")) PostMessageW(w, WM_APP + 7, wp, lp);
+    else if (end) PostMessageW(w, WM_APP + 8, 0, 0);
+    return true;
+}
+
+// 声の入力の窓を先に (見えないまま) 起こしておく。最初の長押しで読み込みを待たせない
+void preload_voice() {
+    if (!voice_available() || FindWindowW(L"shunti_voice", nullptr)) return;
+    ShellExecuteW(nullptr, L"open", (module_dir() / L"shunti_voice.exe").c_str(), L"--preload", nullptr, SW_HIDE);
+}
+
+void open_voice(bool toggle, const RECT* at, HWND inbox) {
+    if (toggle && voice_direct(L"toggle", at, inbox)) return;
     std::wstring exe = (module_dir() / L"shunti_voice.exe").wstring();
     std::wstring args = toggle ? L"--toggle" : L"";
     if (at) args += L" --at " + std::to_wstring(at->left) + L"," + std::to_wstring(at->top) + L"," + std::to_wstring(at->right) + L"," + std::to_wstring(at->bottom);
+    if (inbox) args += L" --inline " + std::to_wstring(reinterpret_cast<uintptr_t>(inbox));
     ShellExecuteW(nullptr, L"open", exe.c_str(), args.empty() ? nullptr : args.c_str(), nullptr, SW_SHOWNOACTIVATE);
+}
+void open_voice_hold(bool start, const RECT* at, HWND inbox) {
+    if (voice_direct(start ? L"hold_start" : L"hold_end", start ? at : nullptr, start ? inbox : nullptr)) return;
+    std::wstring exe = (module_dir() / L"shunti_voice.exe").wstring();
+    std::wstring args = start ? L"--hold-start" : L"--hold-end";
+    if (start && at) args += L" --at " + std::to_wstring(at->left) + L"," + std::to_wstring(at->top) + L"," + std::to_wstring(at->right) + L"," + std::to_wstring(at->bottom);
+    if (start && inbox) args += L" --inline " + std::to_wstring(reinterpret_cast<uintptr_t>(inbox));
+    ShellExecuteW(nullptr, L"open", exe.c_str(), args.c_str(), nullptr, SW_SHOWNOACTIVATE);
 }
 namespace {
 }  // namespace
 
+
+// 声の入力はショートカットキーだけから開く (12/25 ユーザー: タスクバーのメニューから開く形は使いづらいのでやめた)
 
 LangBarButton::LangBarButton(TextService* ts) : ts_(ts) { dll_add_ref(); }
 LangBarButton::~LangBarButton() { dll_release(); }
@@ -113,7 +151,6 @@ STDMETHODIMP LangBarButton::OnClick(TfLBIClick click, POINT pt, const RECT*) {
     AppendMenuW(m, MF_STRING, 1, ts_ && ts_->is_open() ? T(58) : T(57));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, 3, T(202));
-    if (voice_available()) AppendMenuW(m, MF_STRING, 5, T(234));
     AppendMenuW(m, MF_STRING, 4, T(203));
     AppendMenuW(m, MF_STRING, 2, T(134));
     HWND owner = menu_owner();
@@ -124,7 +161,6 @@ STDMETHODIMP LangBarButton::OnClick(TfLBIClick click, POINT pt, const RECT*) {
     if (cmd == 1 && ts_) ts_->set_open(!ts_->is_open());
     if (cmd == 2) open_settings();
     if (cmd == 3) open_hand();
-    if (cmd == 5) open_voice();
     if (cmd == 4) open_clip_history();
     return S_OK;
 }
@@ -138,8 +174,6 @@ STDMETHODIMP LangBarButton::InitMenu(ITfMenu* menu) {
     menu->AddMenuItem(UINT(-1), TF_LBMENUF_SEPARATOR, nullptr, nullptr, L"", 0, nullptr);
     const wchar_t* hand = T(202);
     menu->AddMenuItem(MENU_HAND, 0, nullptr, nullptr, hand, ULONG(wcslen(hand)), nullptr);
-    const wchar_t* voice = T(234);
-    if (voice_available()) menu->AddMenuItem(MENU_VOICE, 0, nullptr, nullptr, voice, ULONG(wcslen(voice)), nullptr);
     const wchar_t* clip = T(203);
     menu->AddMenuItem(MENU_CLIP, 0, nullptr, nullptr, clip, ULONG(wcslen(clip)), nullptr);
     const wchar_t* settings = T(134);
@@ -151,7 +185,6 @@ STDMETHODIMP LangBarButton::OnMenuSelect(UINT id) {
     if (id == MENU_TOGGLE && ts_) ts_->set_open(!ts_->is_open());
     if (id == MENU_SETTINGS) open_settings();
     if (id == MENU_HAND) open_hand();
-    if (id == MENU_VOICE) open_voice();
     if (id == MENU_CLIP) open_clip_history();
     return S_OK;
 }

@@ -155,6 +155,15 @@ KKC_API int kkc_romance_enable(kkc_engine* e, int on);   // 返り値は動か�
 KKC_API void kkc_romance_config(kkc_engine* e, float lr_v, float lr_W, float lr_net, float l2, float cap);
 // 確定した文 text から学ぶ (直前の kkc_convert のラティスで)。1 = 学んだ、0 = ラティスに経路が無い、-1 = 直前のラティスが無い
 KKC_API int kkc_romance_learn(kkc_engine* e, const uint16_t* text, int nt, float* loss);
+// AI学習の移植 (12/25): 直前のラティスのエッジごとの Δu を取り出し、別のモデルの AI学習をその Δu に合わせて学ぶ
+KKC_API int kkc_romance_edge_count(kkc_engine* e);
+KKC_API int kkc_romance_edge(kkc_engine* e, int i, int* s, int* en, uint16_t* surf, int cap, float* delta);
+KKC_API float kkc_romance_fit(kkc_engine* e, const int32_t* idx, const float* target, int n);
+// 表記ごとの点数の表 (12/25 試し、既定はオフ)。鍵は表記のハッシュなのでモデルに依らない
+KKC_API int kkc_romance_table(kkc_engine* e, int bits, float lr);
+KKC_API void kkc_romance_table_ctx(kkc_engine* e, float lr);
+KKC_API int kkc_romance_table_get(kkc_engine* e, float* out, int cap);
+KKC_API int kkc_romance_table_set(kkc_engine* e, const float* in, int n);
 // 保存と復元 (float の並び。大きさが違えば復元しない)
 KKC_API int kkc_romance_size(kkc_engine* e);
 KKC_API int kkc_romance_get(kkc_engine* e, float* out, int cap);

@@ -61,6 +61,15 @@ class UnknownWordsStore private constructor(private val file: File) {
         saveNow()
     }
 
+    /** ユーザー辞書から消した語を学習からも忘れる (すぐ登録し直さない) */
+    @Synchronized
+    fun forget(reading: String, surface: String) {
+        if (UnknownWordLearner.forget(reading, surface)) {
+            dirty = true
+            saveNow()
+        }
+    }
+
     companion object {
         private const val SAVE_DELAY_MS = 500L
         private var instance: UnknownWordsStore? = null

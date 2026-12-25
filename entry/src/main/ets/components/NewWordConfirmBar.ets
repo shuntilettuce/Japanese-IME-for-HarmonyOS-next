@@ -13,6 +13,7 @@ export struct NewWordConfirmBar {
   @StorageLink('pendingInferredSurface') surface: string = '';
   @StorageLink('isDark') isDark: boolean = false;
   @StorageLink('isLandscape') isLandscape: boolean = false;
+  @StorageLink('keyboardContentVp') contentVp: number = 360;
   @Prop barHeightVp: number = 48;
 
   private chipHeightVp(): number {
@@ -44,9 +45,11 @@ export struct NewWordConfirmBar {
         Row() {
           Text(this.body())
             .fontFamily(JP_FONT_FAMILY)
-            .fontSize(this.chipFontSize())
+            .fontSize(Math.max(10, this.chipFontSize() - 1))
             .fontColor(kbTheme(this.isDark).textPrimary)
-            .maxLines(1)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Clip })
+            .constraintSize({ maxWidth: Math.max(160, this.contentVp * 0.8) })
         }
         .height(this.chipHeightVp())
         .padding({ left: 4, right: 4 })

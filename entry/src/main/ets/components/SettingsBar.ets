@@ -56,6 +56,7 @@ export struct SettingsBar {
   @StorageLink('inferReadings') inferReadings: boolean = true;
   @StorageLink('voiceEnabled') voiceEnabled: boolean = false;
   @StorageLink('voiceLearn') voiceLearn: boolean = false;
+  @StorageLink('punctComposing') punctComposing: boolean = true;
   @StorageLink('hapticEnabled') hapticEnabled: boolean = false;
   @StorageLink('hapticStrength') hapticStrength: number = 0;
   // キーボードのライト／ダーク。'system' = 端末に合わせる。
@@ -829,10 +830,36 @@ export struct SettingsBar {
 
       Divider().color(kbTheme(this.isDark).divider)
 
+      Row() {
+        Column({ space: 2 }) {
+          Text('句読点を入力中の文字にする')
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(14)
+            .fontColor(kbTheme(this.isDark).textPrimary)
+          Text('何も打っていない時の句読点 (、。！？…) もすぐには確定せず、続けて打った字と一緒に確定します')
+            .fontFamily(JP_FONT_FAMILY)
+            .fontSize(10)
+            .fontColor(kbTheme(this.isDark).textSecondary)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: this.punctComposing })
+          .width(44)
+          .height(26)
+          .selectedColor(kbTheme(this.isDark).accent)
+          .onChange((isOn: boolean) => {
+            InputHandler.getInstance().setPunctComposing(isOn);
+          })
+      }
+      .width('100%')
+      .padding({ top: 12, bottom: 12 })
+
+      Divider().color(kbTheme(this.isDark).divider)
+
       // 声の入力 (β、既定オフ)。Android 版 MainActivity と同じ文言
       Row() {
         Column({ space: 2 }) {
-          Text('声の入力 (β)')
+          Text('声の入力')
             .fontFamily(JP_FONT_FAMILY)
             .fontSize(14)
             .fontColor(kbTheme(this.isDark).textPrimary)
@@ -858,7 +885,7 @@ export struct SettingsBar {
 
       Row() {
         Column({ space: 2 }) {
-          Text('声の入力の学習 (β)')
+          Text('声の入力の学習')
             .fontFamily(JP_FONT_FAMILY)
             .fontSize(14)
             .fontColor(kbTheme(this.isDark).textPrimary)
@@ -2265,7 +2292,9 @@ export struct SettingsBar {
                 .fontSize(16)
                 .fontColor(kbTheme(this.isDark).textPrimary)
                 .width('100%')
-              Text(row.split('\t')[0])
+              Text((row.split('\t')[2] ?? '').length > 0
+                ? `${row.split('\t')[0]} ・ ${row.split('\t')[2]}`
+                : row.split('\t')[0])
                 .fontFamily(JP_FONT_FAMILY)
                 .fontSize(10)
                 .fontColor(kbTheme(this.isDark).textSecondary)

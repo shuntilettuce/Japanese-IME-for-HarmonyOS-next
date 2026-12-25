@@ -200,7 +200,7 @@ class GodanKeyboardView(
             act.startsWith("r:") -> act.substring(2).forEach { h.handleKeyPress(it.toString()) }
             act.startsWith("p:") -> {
                 val p = act.substring(2)
-                if (h.inputState == InputHandler.InputState.IDLE) h.insertText(p) else h.handleDirectKana(p)
+                h.handlePunctKey(p)
             }
             act == "space" -> h.handleSpaceKey()
             act == "enter" -> h.handleEnterKey()
