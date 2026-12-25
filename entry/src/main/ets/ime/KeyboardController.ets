@@ -25,6 +25,7 @@ import { ShortTermMemory } from './ShortTermMemory';
 // デバッグビルドでだけ記録する (BuildProfile.DEBUG に連動、InputLog.ets 冒頭参照)。
 import { InputLog, DEBUG_INPUT_LOG, SECURE_PATTERNS } from './InputLog';
 import { SuppressedCandidates, SUPPRESSED_STORE, SUPPRESSED_KEY } from './SuppressedCandidates';
+import { splitCompound } from './CompoundSplit';
 import { DateTimePredictor } from './DateTimePredictor';
 import { NumberFormatter } from './NumberFormatter';
 import { bracketVariants } from './Brackets';
@@ -5440,10 +5441,16 @@ export class InputHandler {
         this.bChosen[this.bChosen.length - 1] += surf;
         this.bTails[this.bTails.length - 1] += reading;
       } else {
-        this.bSegs.push(reading);
-        this.bChosen.push(surf);
-        this.bTails.push('');
-        this.bNonLearning.push([]);
+        // 辞書の長い複合語は辞書の語ごとに分ける (自然言語処理 → 自然|言語|処理。ユーザー辞書の語は分けない)
+        const parts = this.userDictLookup(reading).indexOf(surf) >= 0 ? undefined :
+          splitCompound(reading, surf, (pr: string, ps: string): boolean => AiConverter.hasWord(pr, ps));
+        const pieces: [string, string][] = parts ?? [[reading, surf]];
+        for (const piece of pieces) {
+          this.bSegs.push(piece[0]);
+          this.bChosen.push(piece[1]);
+          this.bTails.push('');
+          this.bNonLearning.push([]);
+        }
       }
     }
     if (rs < composing.length) {   // 念のため: 区切りが読みの終わりまで届いていなければ、残りを最後の文節に

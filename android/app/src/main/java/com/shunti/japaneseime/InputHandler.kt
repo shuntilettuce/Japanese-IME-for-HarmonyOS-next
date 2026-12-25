@@ -1176,10 +1176,15 @@ class InputHandler(
                 bChosen[bChosen.size - 1] += surf
                 bTails[bTails.size - 1] += seg
             } else {
-                bSegs.add(seg)
-                bChosen.add(surf)
-                bTails.add("")
-                bNonLearning.add(HashSet())
+                // 辞書の長い複合語は辞書の語ごとに分ける (自然言語処理 → 自然|言語|処理。ユーザー辞書の語は分けない)
+                val parts = if (userDict.lookup(seg).contains(surf)) null
+                    else BunsetsuExtras.splitCompound(seg, surf) { pr, ps -> ai.hasWord(pr, ps) }
+                for ((pr, ps) in parts ?: listOf(seg to surf)) {
+                    bSegs.add(pr)
+                    bChosen.add(ps)
+                    bTails.add("")
+                    bNonLearning.add(HashSet())
+                }
             }
         }
         if (rs < reading.length) {   // 区切りが読みの終わりまで届いていなければ、残りを最後の文節に
