@@ -36,6 +36,11 @@ class MainActivity : Activity() {
     private lateinit var dictSection: View
     private lateinit var dictReading: EditText
     private lateinit var dictList: LinearLayout
+    /** 辞書の一覧で見ているパック: null = すべて、"" = 未収録、それ以外 = そのパック (PC 版の設定と同じ見方。2026-12-26) */
+    private var dictPack: String? = null
+    private var dictPackNew: String? = null   // 作ったばかりでまだ語の無いパック (語を入れるまで一覧に出す)
+    private lateinit var dictPackBtn: Button
+    private lateinit var dictPackOps: LinearLayout
     private lateinit var suppList: LinearLayout
     private val dp get() = resources.displayMetrics.density
 
@@ -237,7 +242,7 @@ class MainActivity : Activity() {
         col.addView(groupRow)
         val dictError = text("", 13f, secondary = true)
         col.addView(button("登録") {
-            val err = UserDict.get(this).add(dictReading.text.toString(), dictWord.text.toString(), pos, group)
+            val err = UserDict.get(this).add(dictReading.text.toString(), dictWord.text.toString(), pos, group, dictPack ?: "")
             dictError.text = err ?: ""
             if (err == null) {
                 dictReading.setText("")
@@ -252,7 +257,7 @@ class MainActivity : Activity() {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_DICT_IMPORT)
         })
         io.addView(button("ファイルに書き出す") {
-            if (UserDict.get(this).list().isEmpty()) { dictError.text = "書き出す語がありません"; return@button }
+            if (UserDict.get(this).list(dictPack).isEmpty()) { dictError.text = "書き出す語がありません"; return@button }
             startActivityForResult(
                 Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("text/plain")
                     .putExtra(Intent.EXTRA_TITLE, "shunti-userdict.txt"),
@@ -261,6 +266,15 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = px(8) })
         col.addView(io, lp(top = 8))
         dictIoResult = dictError
+        // パック: 見るパックを選ぶ。登録・取り込みは選んでいるパックへ (すべてのときは未収録)、書き出しは見ている分だけ
+        col.addView(text("パック", 14f, secondary = true), lp(top = 12))
+        dictPackBtn = button("すべて ▾") { choosePack() }
+        col.addView(dictPackBtn)
+        dictPackOps = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        dictPackOps.addView(button("名前を変える") { renamePack() })
+        dictPackOps.addView(button("パックを消す") { deletePack() },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = px(8) })
+        col.addView(dictPackOps)
         dictList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(dictList)
         refreshDict()
@@ -377,7 +391,8 @@ class MainActivity : Activity() {
             REQ_DICT_IMPORT -> {
                 val bytes = runCatching { contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
                 if (bytes == null) { out?.text = "ファイルを読めませんでした"; return }
-                val (n, bad) = UserDict.get(this).importText(decodeText(bytes))
+                val (n, bad) = UserDict.get(this).importText(decodeText(bytes), dictPack ?: "")
+                if (n > 0 && dictPack == dictPackNew) dictPackNew = null
                 out?.text = buildString {
                     append("$n 語を登録しました。")
                     if (bad.isNotEmpty()) {
@@ -391,9 +406,9 @@ class MainActivity : Activity() {
             REQ_DICT_EXPORT -> {
                 val dict = UserDict.get(this)
                 val ok = runCatching {
-                    contentResolver.openOutputStream(uri, "wt")?.use { it.write(dict.exportText().toByteArray(Charsets.UTF_8)) } != null
+                    contentResolver.openOutputStream(uri, "wt")?.use { it.write(dict.exportText(dictPack).toByteArray(Charsets.UTF_8)) } != null
                 }.getOrDefault(false)
-                out?.text = if (ok) "${dict.list().size} 語を書き出しました。" else "書き出せませんでした"
+                out?.text = if (ok) "${dict.list(dictPack).size} 語を書き出しました。" else "書き出せませんでした"
             }
         }
     }
@@ -405,18 +420,97 @@ class MainActivity : Activity() {
         else -> String(b, Charsets.UTF_8)
     }
 
+    private fun packLabel(p: String?) = when (p) { null -> "すべて"; "" -> "未収録"; else -> p }
+
+    private fun allPacks(): List<String> = (UserDict.get(this).packs() + listOfNotNull(dictPackNew)).distinct().sorted()
+
+    /** 見るパックを選ぶ (すべて・未収録・各パック・新しいパック…) */
+    private fun choosePack() {
+        val packs = allPacks()
+        val dict = UserDict.get(this)
+        val items = listOf("すべて (${dict.list(null).size})", "未収録 (${dict.list("").size})") +
+            packs.map { "$it (${dict.list(it).size})" } + "新しいパック…"
+        AlertDialog.Builder(this).setTitle("パック").setItems(items.toTypedArray()) { _, i ->
+            when {
+                i == 0 -> dictPack = null
+                i == 1 -> dictPack = ""
+                i < items.size - 1 -> dictPack = packs[i - 2]
+                else -> { askPackName("新しいパック", "") { name -> dictPackNew = name; dictPack = name; refreshDict() }; return@setItems }
+            }
+            refreshDict()
+        }.show()
+    }
+
+    private fun askPackName(title: String, initial: String, done: (String) -> Unit) {
+        val edit = EditText(this).apply { hint = "パックの名前"; setText(initial) }
+        AlertDialog.Builder(this).setTitle(title).setView(edit)
+            .setPositiveButton("OK") { _, _ -> edit.text.toString().trim().takeIf { it.isNotEmpty() }?.let(done) }
+            .setNegativeButton("キャンセル", null).show()
+    }
+
+    private fun renamePack() {
+        val from = dictPack ?: return
+        if (from.isEmpty()) return
+        askPackName("パックの名前を変える", from) { to ->
+            UserDict.get(this).renamePack(from, to)
+            if (dictPackNew == from) dictPackNew = to
+            dictPack = to
+            refreshDict()
+        }
+    }
+
+    private fun deletePack() {
+        val name = dictPack ?: return
+        if (name.isEmpty()) return
+        val n = UserDict.get(this).list(name).size
+        AlertDialog.Builder(this).setTitle("パック「$name」を消す")
+            .setMessage("中の $n 語も消しますか？\n「語は残す」を選ぶと、語は未収録に戻します。")
+            .setPositiveButton("語も消す") { _, _ -> dropPack(name, true) }
+            .setNeutralButton("語は残す") { _, _ -> dropPack(name, false) }
+            .setNegativeButton("キャンセル", null).show()
+    }
+
+    private fun dropPack(name: String, withWords: Boolean) {
+        val dict = UserDict.get(this)
+        if (withWords) for (e in dict.list(name)) UnknownWordsStore.get(this).forget(e.reading, e.word)
+        dict.removePack(name, withWords)
+        if (dictPackNew == name) dictPackNew = null
+        dictPack = null
+        refreshDict()
+    }
+
+    /** 語を別のパックへ移す */
+    private fun moveEntry(e: UserDict.Entry) {
+        val packs = allPacks().filter { it != e.pack }
+        val items = (if (e.pack.isNotEmpty()) listOf("未収録") else emptyList()) + packs + "新しいパック…"
+        AlertDialog.Builder(this).setTitle("「${e.word}」を移す").setItems(items.toTypedArray()) { _, i ->
+            val pick = items[i]
+            when {
+                i == items.size - 1 -> askPackName("新しいパック", "") { name -> UserDict.get(this).moveToPack(e, name); refreshDict() }
+                pick == "未収録" && e.pack.isNotEmpty() && i == 0 -> { UserDict.get(this).moveToPack(e, ""); refreshDict() }
+                else -> { UserDict.get(this).moveToPack(e, pick); if (pick == dictPackNew) dictPackNew = null; refreshDict() }
+            }
+        }.show()
+    }
+
     private fun refreshDict() {
         dictList.removeAllViews()
         val dict = UserDict.get(this)
-        for (e in dict.list().asReversed()) {
+        if (dictPack == dictPackNew && dictPackNew != null && dict.list(dictPackNew).isNotEmpty()) dictPackNew = null
+        if (dictPack != null && dictPack!!.isNotEmpty() && dictPack !in allPacks()) dictPack = null
+        dictPackBtn.text = "${packLabel(dictPack)} ▾"
+        dictPackOps.visibility = if (dictPack.isNullOrEmpty()) View.GONE else View.VISIBLE
+        val shown = dict.list(dictPack)
+        for (e in shown.asReversed()) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
             val posLabel = UserDict.POS_LABELS[e.pos] ?: "名詞"
             val g = if (e.pos == "verb") (if (e.group == "ichidan") "・一段" else "・五段") else ""
-            val pack = if (e.pack.isNotEmpty()) "  [${e.pack}]" else ""
+            val pack = if (dictPack == null && e.pack.isNotEmpty()) "  [${e.pack}]" else ""
             row.addView(text("${e.reading} → ${e.word}  ($posLabel$g)$pack", 15f), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(button("移す") { moveEntry(e) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             row.addView(button("削除") {
                 dict.remove(e)
                 UnknownWordsStore.get(this).forget(e.reading, e.word)
@@ -424,7 +518,7 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             dictList.addView(row)
         }
-        if (dict.list().isEmpty()) dictList.addView(text("まだ登録していません", 13f, secondary = true))
+        if (shown.isEmpty()) dictList.addView(text(if (dictPack == null) "まだ登録していません" else "このパックには語がありません", 13f, secondary = true))
     }
 
     /** 手順の状態: 有効にしたか・選んでいるか (設定の画面から戻るたびに見直す) */

@@ -31,6 +31,17 @@ FCITX_CONFIGURATION(
     fcitx::Option<int, fcitx::IntConstrain> punct{this, "Punct", "句読点 (0 = 、。 1 = ，． 2 = 、． 3 = ，。)", 0,
                                                   fcitx::IntConstrain(0, 3)};
     fcitx::Option<bool> punctCommit{this, "PunctCommit", "句読点 (、。！？) を打ったら確定する", false};
+    fcitx::Option<bool> spaceLiteral{this, "SpaceLiteral", "スペースで変換せず空白を入れる (変換は変換キーか Shift + スペース)", false};
+    fcitx::Option<bool> capsAlpha{this, "CapsAlpha", "大文字の後は英字のまま入れる", false};
+    fcitx::Option<int, fcitx::IntConstrain> numpad{this, "Numpad",
+                                                   "テンキー (0 = 半角、1 = 数字の設定に合わせる、2 = 全角、3 = 直接入力)", 0,
+                                                   fcitx::IntConstrain(0, 3)};
+    fcitx::Option<int, fcitx::IntConstrain> pageSize{this, "PageSize", "1 ページの候補の数", 9, fcitx::IntConstrain(5, 9)};
+    fcitx::Option<bool> rephrase{this, "Rephrase", "言い換えの候補を出す", true};
+    fcitx::Option<bool> proofread{this, "Proofread", "校正の候補を出す (二重敬語・慣用句の誤りなど)", true};
+    fcitx::Option<bool> privateMode{this, "PrivateMode", "学習を残さない (プライベートモード)", false};
+    fcitx::ExternalOption openUserDict{this, "OpenUserDict", "ユーザー辞書 (userdict.json) を開く", "shunti-ime-open userdict"};
+    fcitx::ExternalOption openExtraDicts{this, "OpenExtraDicts", "追加の辞書のフォルダ (userdict.d) を開く", "shunti-ime-open extra"};
     fcitx::Option<bool> learnUnknownWords{this, "LearnUnknownWords", "未知語を覚える", true};
     fcitx::Option<bool> inferReadings{this, "InferReadings", "読みを推し量って覚える", true};
     fcitx::Option<bool> aiLearn{this, "AiLearn", "AI学習を使う (確定した文から、この PC の中で変換を育てる)", false};

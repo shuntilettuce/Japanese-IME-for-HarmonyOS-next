@@ -95,7 +95,7 @@ class UserDict private constructor(private val file: File) {
      * 保存は 1 回だけ。(登録できた数, 登録できなかった行の説明)
      */
     @Synchronized
-    fun importText(text: String): Pair<Int, List<String>> {
+    fun importText(text: String, pack: String = ""): Pair<Int, List<String>> {
         val body = text.removePrefix("\uFEFF").trim()
         val rows = ArrayList<Triple<String, String, String>>()   // 読み, 単語, 品詞 (名前のまま)
         val groups = ArrayList<String>()
@@ -130,7 +130,7 @@ class UserDict private constructor(private val file: File) {
             }
             if (err != null) { bad.add("${row.first} → ${row.second} ($err)"); continue }
             if (entries.any { it.reading == r && it.word == w }) continue   // もうある語は数えずに飛ばす
-            entries.add(Entry(r, w, pos, if (pos == "verb") group else "", ""))
+            entries.add(Entry(r, w, pos, if (pos == "verb") group else "", pack))
             added++
         }
         if (added > 0) save()
@@ -138,9 +138,11 @@ class UserDict private constructor(private val file: File) {
     }
 
     /** 書き出し (読み<TAB>単語<TAB>品詞、UTF-8)。PC 版・MS-IME・Google 日本語入力でも読める形 */
+    /** pack が null なら全部、空文字なら未収録だけ、それ以外はそのパックだけ (PC 版の export_bytes と同じ) */
     @Synchronized
-    fun exportText(): String = buildString {
+    fun exportText(pack: String? = null): String = buildString {
         for (e in entries) {
+            if (pack != null && e.pack != pack) continue
             val label = when (e.pos) {
                 "person" -> "人名"
                 "place" -> "地名その他"
@@ -151,6 +153,45 @@ class UserDict private constructor(private val file: File) {
             append(e.reading).append('\t').append(e.word).append('\t').append(label).append('\n')
         }
     }
+
+    // ---- パック (PC 版の UserDict と同じ操作。2026-12-26)
+
+    /** パックの名前 (名前の順)。未収録 (空) は入れない */
+    @Synchronized
+    fun packs(): List<String> = entries.map { it.pack }.filter { it.isNotEmpty() }.distinct().sorted()
+
+    /** pack が null なら全部、空文字なら未収録、それ以外はそのパックの語 */
+    @Synchronized
+    fun list(pack: String?): List<Entry> = if (pack == null) entries.toList() else entries.filter { it.pack == pack }
+
+    /** パックの名前を変える (同じ名前のパックがあればまとまる) */
+    @Synchronized
+    fun renamePack(from: String, to: String) {
+        val t = to.trim()
+        if (from.isEmpty() || t.isEmpty() || from == t) return
+        for (i in entries.indices) if (entries[i].pack == from) entries[i] = entries[i].copyWith(pack = t)
+        save()
+    }
+
+    /** パックを消す。withWords なら中の語も消し、そうでなければ語は残して未収録に戻す。消した語の数 */
+    @Synchronized
+    fun removePack(name: String, withWords: Boolean): Int {
+        if (name.isEmpty()) return 0
+        var n = 0
+        if (withWords) { val before = entries.size; entries.removeAll { it.pack == name }; n = before - entries.size }
+        else for (i in entries.indices) if (entries[i].pack == name) entries[i] = entries[i].copyWith(pack = "")
+        save()
+        return n
+    }
+
+    /** 語を別のパックへ移す (空文字なら未収録へ) */
+    @Synchronized
+    fun moveToPack(e: Entry, pack: String) {
+        for (i in entries.indices) if (entries[i].reading == e.reading && entries[i].word == e.word) entries[i] = entries[i].copyWith(pack = pack.trim())
+        save()
+    }
+
+    private fun Entry.copyWith(pack: String) = Entry(reading, word, pos, group, pack)
 
     @Synchronized
     fun remove(e: Entry) {

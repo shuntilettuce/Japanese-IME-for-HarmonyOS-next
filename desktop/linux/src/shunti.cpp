@@ -362,6 +362,13 @@ void ShuntiEngine::applyConfig(Composer& c) const {
     c.options.digits_fullwidth = *config_.digitsFullwidth;
     c.options.punct = *config_.punct;
     c.options.punct_commit = *config_.punctCommit;
+    c.options.space_literal = *config_.spaceLiteral;
+    c.options.caps_alpha = *config_.capsAlpha;
+    c.options.numpad = *config_.numpad;
+    c.options.rephrase = *config_.rephrase;
+    c.options.proofread = *config_.proofread;
+    c.options.private_mode = *config_.privateMode;
+    Composer::PAGE = std::clamp(*config_.pageSize, 5, 9);
     c.options.learn_unknown_words = *config_.learnUnknownWords;
     c.options.infer_readings = *config_.inferReadings && *config_.learnUnknownWords;
     // AI学習 (既定オフ)。変わらなければ何もしない

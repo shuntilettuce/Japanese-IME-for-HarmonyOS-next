@@ -1,0 +1,14 @@
+#!/bin/sh
+# shunti IME (Linux 版) の設定の画面のボタンから呼ぶ: ユーザー辞書・追加の辞書のフォルダを開く
+d="${XDG_DATA_HOME:-$HOME/.local/share}/shunti-ime"
+case "$1" in
+  extra)
+    mkdir -p "$d/userdict.d"
+    exec xdg-open "$d/userdict.d" ;;
+  userdict)
+    [ -f "$d/userdict.json" ] || printf '[]\n' > "$d/userdict.json"
+    exec xdg-open "$d/userdict.json" ;;
+  *)
+    mkdir -p "$d"
+    exec xdg-open "$d" ;;
+esac

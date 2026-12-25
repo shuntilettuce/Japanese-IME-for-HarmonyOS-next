@@ -807,7 +807,7 @@ bool UserDict::refresh_extras() {
         std::error_code e2;
         const auto sz = fs::file_size(p, e2);
         const auto t = fs::last_write_time(p, e2);
-        sig += p.filename().u8string() + '\t' + std::to_string(e2 ? 0 : sz) + '\t' + std::to_string(t.time_since_epoch().count()) + '\n';
+        sig += p.filename().string() + '\t' + std::to_string(e2 ? 0 : sz) + '\t' + std::to_string(t.time_since_epoch().count()) + '\n';
     }
     if (sig == extras_sig_) return false;
     extras_sig_ = std::move(sig);

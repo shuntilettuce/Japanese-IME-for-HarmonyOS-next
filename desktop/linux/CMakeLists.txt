@@ -30,6 +30,8 @@ configure_file(shunti-addon.conf.in ${CMAKE_CURRENT_BINARY_DIR}/shunti-addon.con
 install(TARGETS shunti DESTINATION "${FCITX_INSTALL_ADDONDIR}")
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/shunti-addon.conf RENAME shunti.conf DESTINATION "${FCITX_INSTALL_PKGDATADIR}/addon")
 install(FILES shunti.conf DESTINATION "${FCITX_INSTALL_PKGDATADIR}/inputmethod")
+# 設定の画面のボタン (辞書のフォルダを開く)
+install(PROGRAMS tools/shunti-ime-open DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(FILES icons/shunti-ime.png DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/64x64/apps")
 # ライセンスの表記は Windows 版と同じもの (見出しだけ Linux 版に)
 file(READ ${ROOT}/desktop/windows/LICENSE.txt LICENSE_TEXT)
