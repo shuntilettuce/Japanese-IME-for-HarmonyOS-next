@@ -1266,8 +1266,22 @@ void paint(HDC dc0) {
     if (g_mini && !g_inline) {   // 閉じるボタン (右上の ×。線で描く) 12/25「閉じ方が分からない」
         RECT cl;
         GetClientRect(g_wnd, &cl);
-        const int sz = px(22), cx = cl.right - px(6) - sz / 2, cy = (l.status.top + l.status.bottom) / 2;
+        int right = cl.right - px(6);
+        if (clear_bg() && !g_status.empty()) {   // ツリー状 (背景を抜く): 案内の札のすぐ右に並べる
+            RECT z = s;
+            DrawTextW(dc, g_status.c_str(), -1, &z, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
+            right = std::min(right, int(z.right) + px(12) + px(22));
+        }
+        const int sz = px(22), cx = right - sz / 2, cy = (l.status.top + l.status.bottom) / 2;
         g_hit_close = RECT{cx - sz / 2, cy - sz / 2, cx + sz / 2, cy + sz / 2};
+        if (clear_bg()) {   // 背景を抜いているとき (ツリー状) は、字と同じ白い札を敷く (× だけが宙に浮いて見えた)
+            HBRUSH wb = CreateSolidBrush(TC(RGB(255, 255, 255)));
+            HPEN bp = CreatePen(PS_SOLID, 1, TC(RGB(215, 220, 228)));
+            HGDIOBJ ob = SelectObject(dc, wb), opb = SelectObject(dc, bp);
+            RoundRect(dc, g_hit_close.left, g_hit_close.top, g_hit_close.right, g_hit_close.bottom, px(10), px(10));
+            SelectObject(dc, ob); SelectObject(dc, opb);
+            DeleteObject(wb); DeleteObject(bp);
+        }
         HPEN pn = CreatePen(PS_SOLID, std::max(1, px(1)), TC(RGB(110, 110, 110)));
         HGDIOBJ op = SelectObject(dc, pn);
         const int d = px(5);
