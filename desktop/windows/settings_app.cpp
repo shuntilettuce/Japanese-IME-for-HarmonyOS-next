@@ -139,14 +139,16 @@ LRESULT dark_listview_customdraw(NMLVCUSTOMDRAW* cd) {
         case CDDS_PREPAINT:
             return CDRF_NOTIFYITEMDRAW;
         case CDDS_ITEMPREPAINT: {
-            const bool sel = (cd->nmcd.uItemState & CDIS_SELECTED) != 0;
+            // 選択は一覧に聞く: uItemState の CDIS_SELECTED は当てにならず、何も選んでいない時に全部の行が青くなった (12/25)
+            const bool sel = ListView_GetItemState(cd->nmcd.hdr.hwndFrom, int(cd->nmcd.dwItemSpec), LVIS_SELECTED) != 0;
             const bool hot = (cd->nmcd.uItemState & CDIS_HOT) != 0;
             cd->clrText = DARK_TEXT;
             cd->clrTextBk = sel ? DARK_SEL_BG : hot ? DARK_HOT_BG : DARK_LIST_BG;
             return CDRF_NOTIFYSUBITEMDRAW;
         }
         case CDDS_ITEMPREPAINT | CDDS_SUBITEM: {
-            const bool sel = (cd->nmcd.uItemState & CDIS_SELECTED) != 0;
+            // 選択は一覧に聞く: uItemState の CDIS_SELECTED は当てにならず、何も選んでいない時に全部の行が青くなった (12/25)
+            const bool sel = ListView_GetItemState(cd->nmcd.hdr.hwndFrom, int(cd->nmcd.dwItemSpec), LVIS_SELECTED) != 0;
             const bool hot = (cd->nmcd.uItemState & CDIS_HOT) != 0;
             cd->clrText = DARK_TEXT;
             cd->clrTextBk = sel ? DARK_SEL_BG : hot ? DARK_HOT_BG : DARK_LIST_BG;
@@ -257,7 +259,7 @@ void apply_window_theme(HWND h) {
 LRESULT handle_ctl_color(HWND h, UINT m, WPARAM w, LPARAM l) {
     HDC dc = reinterpret_cast<HDC>(w);
     HWND ctl = reinterpret_cast<HWND>(l);
-    const bool enabled = !ctl || IsWindowEnabled(ctl);
+    const bool enabled = !ctl || (IsWindowEnabled(ctl) && !GetPropW(ctl, L"shunti_dim"));
     switch (m) {
         case WM_CTLCOLORDLG:
             SetTextColor(dc, DARK_TEXT);
@@ -300,7 +302,13 @@ bool dark_proc_message(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT& out) {
         return true;
     }
     if (m == WM_CTLCOLORDLG || m == WM_CTLCOLORSTATIC || m == WM_CTLCOLOREDIT || m == WM_CTLCOLORLISTBOX || m == WM_CTLCOLORBTN) {
-        if (!g_dark) return false;
+        if (!g_dark) {
+            HWND ctl = reinterpret_cast<HWND>(l);
+            if (m != WM_CTLCOLORSTATIC || !ctl || !GetPropW(ctl, L"shunti_dim")) return false;
+            out = DefWindowProcW(h, m, w, l);   // ライトでも灰色の印の見出しは灰色の字で
+            SetTextColor(reinterpret_cast<HDC>(w), GetSysColor(COLOR_GRAYTEXT));
+            return true;
+        }
         out = handle_ctl_color(h, m, w, l);
         return true;
     }
@@ -848,7 +856,12 @@ std::vector<std::pair<u16, u16>> dm_selected() {
 // パックの移動 (移動先・移す) と削除は、語を選んでいるときだけ使える (それ以外は灰色。2026-11-18 ユーザー)
 void dm_move_visibility() {
     const BOOL on = ListView_GetSelectedCount(g_dm_list) > 0;
-    for (int id : {DM_MOVELBL, DM_MOVETO, DM_MOVE, DM_DEL}) EnableWindow(GetDlgItem(g_dm, id), on);
+    for (int id : {DM_MOVETO, DM_MOVE, DM_DEL}) EnableWindow(GetDlgItem(g_dm, id), on);
+    // 見出しの字は無効にしない: 無効の STATIC は Windows が浮き彫りの 2 重の字で描き、ダークでは字がにじんだ (12/25)。
+    // 灰色にするのは印 (dim) で、handle_ctl_color が字の色を変える
+    HWND lbl = GetDlgItem(g_dm, DM_MOVELBL);
+    if (on) RemovePropW(lbl, L"shunti_dim"); else SetPropW(lbl, L"shunti_dim", HANDLE(1));
+    InvalidateRect(lbl, nullptr, TRUE);
 }
 
 std::wstring dlg_text(HWND h, int id) {
