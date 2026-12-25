@@ -1,4 +1,4 @@
-﻿// shunti IME の声の入力 (shunti_voice.exe、2026-11-16 試作)。タスクバーの Zori-chan を右クリック →「声の入力」で開く。
+// shunti IME の声の入力 (shunti_voice.exe、2026-11-16 試作)。タスクバーの Zori-chan を右クリック →「声の入力」で開く。
 // 録音も認識もこの PC の中だけ (voice_core.h: 音響モデル E1 → 語の網 → 変換モデル)。声はどこにも送らず、ファイルにも残さない。
 // 窓は手書き入力と同じく WS_EX_NOACTIVATE で、押しても入力欄からフォーカスが外れない。候補を押すと SendInput (KEYEVENTF_UNICODE)
 // で今の入力欄に送る。部品 (辞書・変換モデル・voice_trie.bin・voice_e1.bin) は窓を開いたときに読み、閉じると返す (IME 本体は重くならない)
@@ -563,8 +563,6 @@ void move_end(int dir) {
 }
 void clear_tree() { g_tree = voice::Tree{}; g_segs.clear(); g_sel = -1; g_alt = 0; }
 RECT g_hit_close{};   // 小さい窓の閉じるボタン
-bool g_center = false;   // タスクバーのメニューから: 小さい窓を入力欄に合わせず、画面の中央の少し上に出す (12/25)
-constexpr UINT WM_CENTER = WM_APP + 80;
 void hide_mini() {
     if (g_inline) { hide_tip(); update_keys(); return; }
     if (!g_mini) return;
@@ -1677,19 +1675,13 @@ void open_form() {
 void place_mini() {
     if (g_inline || !g_mini) return;
     const int w = px(440), hgt = std::max(px(34), g_need_h);
-    POINT cur{};
-    GetCursorPos(&cur);
-    HMONITOR mon = g_center ? MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST) : MonitorFromRect(&g_anchor, MONITOR_DEFAULTTONEAREST);
+    HMONITOR mon = MonitorFromRect(&g_anchor, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{sizeof mi};
     GetMonitorInfoW(mon, &mi);
     const RECT wa = mi.rcWork;
     int x = std::clamp(int(g_anchor.left), int(wa.left), int(wa.right) - w - 2);
     int y = g_anchor.bottom + px(6);
     if (y + hgt + 2 > wa.bottom) y = std::max(int(wa.top), int(g_anchor.top) - hgt - 2 - px(6));
-    if (g_center) {   // 上端を画面の高さの 3 分の 1 に (候補が増えても下へ伸びる)
-        x = (int(wa.left) + int(wa.right) - w) / 2;
-        y = int(wa.top) + (int(wa.bottom) - int(wa.top)) / 3;
-    }
     SetWindowPos(g_wnd, HWND_TOPMOST, x, y, w + 2, hgt + 2, SWP_NOACTIVATE);
 }
 
@@ -1733,15 +1725,7 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         case WM_APP + 6: if (g_editing && GetFocus() != g_edit) end_edit(true, false); return 0;   // 編集の欄からフォーカスが外れた
-        case WM_FIT: place_mini(); return 0;
-        case WM_CENTER:   // 開いている窓をメニューから: 小さい窓なら中央の少し上へ
-            if (g_mini && !g_inline) {
-                g_center = true;
-                if (!IsWindowVisible(h)) { g_cands.clear(); clear_tree(); }
-                place_mini();
-                ShowWindow(h, SW_SHOWNOACTIVATE);
-            } else if (!g_inline) ShowWindow(h, SW_SHOWNOACTIVATE);
-            return 0;   // 押してもフォーカスを取らない (送り先の入力欄のまま)
+        case WM_FIT: place_mini(); return 0;   // 押してもフォーカスを取らない (送り先の入力欄のまま)
         case WM_LBUTTONDOWN: {
             const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
             const Layout l = layout();
@@ -1803,7 +1787,6 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (g_inline) {
                 if (lp) g_anchor = {GET_X_LPARAM(lp), short(LOWORD(wp)), GET_X_LPARAM(lp) + 1, GET_Y_LPARAM(lp)};
             } else if (g_mini && lp) {   // ショートカットキー: 入力欄の新しい位置へ
-                g_center = false;
                 g_anchor = {GET_X_LPARAM(lp), short(LOWORD(wp)), GET_X_LPARAM(lp) + 1, GET_Y_LPARAM(lp)};
                 if (!IsWindowVisible(h)) { g_cands.clear(); clear_tree(); }
                 place_mini();
@@ -1817,7 +1800,6 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (g_inline) {
                 if (wp || lp) g_anchor = {GET_X_LPARAM(lp), short(LOWORD(wp)), GET_X_LPARAM(lp) + 1, GET_Y_LPARAM(lp)};
             } else if (g_mini && (wp || lp)) {
-                g_center = false;
                 g_anchor = {GET_X_LPARAM(lp), short(LOWORD(wp)), GET_X_LPARAM(lp) + 1, GET_Y_LPARAM(lp)};
                 if (!IsWindowVisible(h)) { g_cands.clear(); clear_tree(); }
                 place_mini();
@@ -1955,14 +1937,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                 DWORD_PTR res = 0;
                 SendMessageTimeoutW(w, WM_INLINE, 0, LPARAM(inbox), SMTO_ABORTIFHUNG | SMTO_BLOCK, 500, &res);
             }
-            if (!hold_end && !inbox && !wcsstr(cmd, L"--at ") && !wcsstr(cmd, L"--center")) ShowWindow(w, SW_SHOWNOACTIVATE);
+            if (!hold_end && !inbox && !wcsstr(cmd, L"--at ")) ShowWindow(w, SW_SHOWNOACTIVATE);
             long v[4] = {};
             const wchar_t* at = wcsstr(cmd, L"--at ");
             const bool has = at && swscanf_s(at + 5, L"%ld,%ld,%ld,%ld", &v[0], &v[1], &v[2], &v[3]) == 4;
             // 入力欄の四角は 16 ビットずつに詰めて送る (左・下を lParam、上を wParam)
             const LPARAM rect_lp = has ? MAKELPARAM(WORD(short(v[0])), WORD(short(v[3]))) : 0;
             const WPARAM rect_wp = has ? WPARAM(WORD(short(v[1]))) : 0;
-            if (wcsstr(cmd, L"--center")) PostMessageW(w, WM_CENTER, 0, 0);
             if (wcsstr(cmd, L"--toggle"))
                 PostMessageW(w, WM_TOGGLE, rect_wp, rect_lp);
             else if (wcsstr(cmd, L"--hold-start"))
@@ -1980,7 +1961,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     g_inline = g_inbox != nullptr;
     g_autostart = wcsstr(GetCommandLineW(), L"--toggle") != nullptr || wcsstr(GetCommandLineW(), L"--hold-start") != nullptr;
     g_autostart_hold = wcsstr(GetCommandLineW(), L"--hold-start") != nullptr;
-    if (wcsstr(GetCommandLineW(), L"--center")) { g_mini = true; g_center = true; }
     if (const wchar_t* at = wcsstr(GetCommandLineW(), L"--at ")) {   // 入力欄のカーソルの四角 (左,上,右,下)
         long v[4] = {};
         if (swscanf_s(at + 5, L"%ld,%ld,%ld,%ld", &v[0], &v[1], &v[2], &v[3]) == 4) { g_mini = true; g_anchor = {v[0], v[1], v[2], v[3]}; }
@@ -1994,7 +1974,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     RegisterClassW(&wc);
     g_dpi = GetDpiForSystem();
     make_fonts();
-    // 画面の中央の少し上に出す (12/25 ユーザー。前は右下)
+    // 画面の右下 (作業領域の中) に出す
     RECT wa;
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     // 文節ツリー (voice_e3.bin があるとき) は文・文節 2 段・区切りのボタン・候補 5 段・ほかの文 3 つの高さ
@@ -2009,7 +1989,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                                 0, 0, px(440), px(34), nullptr, nullptr, inst, nullptr);
     else
         g_wnd = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"shunti_voice", T(233),
-                                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN, (wa.left + wa.right - w) / 2, std::max(int(wa.top), int((wa.top + wa.bottom) / 2 - hgt * 2 / 3)), w, hgt,
+                                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN, wa.right - w - px(16), wa.bottom - hgt - px(16), w, hgt,
                                 nullptr, nullptr, inst, nullptr);
     if (!g_wnd) return 1;
     g_status = T(237);

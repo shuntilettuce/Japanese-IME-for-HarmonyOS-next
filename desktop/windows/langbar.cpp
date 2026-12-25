@@ -63,15 +63,7 @@ namespace {
 }  // namespace
 
 
-// メニューの「声の入力」。メニューを開くとフォーカスはタスクバーに移っているので、最後に打っていた入力欄の IME に頼む
-// (そのアプリを前に戻してもよいと Windows に伝えてから)。頼み先が無いときだけ、この場で開く
-static void open_voice_menu(TextService*) {
-    // 12/25 ユーザー: 小さい窓を入力欄に合わせず、画面の中央の少し上に出す。話した文を入れる先は、最後に打っていた入力欄のアプリを前に戻して決める
-    const voice_target::Target* vt = voice_target::view();
-    HWND root = vt ? reinterpret_cast<HWND>(uintptr_t(vt->root)) : nullptr;
-    if (root && IsWindow(root)) SetForegroundWindow(root);
-    ShellExecuteW(nullptr, L"open", (module_dir() / L"shunti_voice.exe").c_str(), L"--center", nullptr, SW_SHOWNOACTIVATE);
-}
+// 声の入力はショートカットキーだけから開く (12/25 ユーザー: タスクバーのメニューから開く形は使いづらいのでやめた)
 
 LangBarButton::LangBarButton(TextService* ts) : ts_(ts) { dll_add_ref(); }
 LangBarButton::~LangBarButton() { dll_release(); }
@@ -132,7 +124,6 @@ STDMETHODIMP LangBarButton::OnClick(TfLBIClick click, POINT pt, const RECT*) {
     AppendMenuW(m, MF_STRING, 1, ts_ && ts_->is_open() ? T(58) : T(57));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, 3, T(202));
-    if (voice_available()) AppendMenuW(m, MF_STRING, 5, T(234));
     AppendMenuW(m, MF_STRING, 4, T(203));
     AppendMenuW(m, MF_STRING, 2, T(134));
     HWND owner = menu_owner();
@@ -143,7 +134,6 @@ STDMETHODIMP LangBarButton::OnClick(TfLBIClick click, POINT pt, const RECT*) {
     if (cmd == 1 && ts_) ts_->set_open(!ts_->is_open());
     if (cmd == 2) open_settings();
     if (cmd == 3) open_hand();
-    if (cmd == 5) open_voice_menu(ts_);
     if (cmd == 4) open_clip_history();
     return S_OK;
 }
@@ -157,8 +147,6 @@ STDMETHODIMP LangBarButton::InitMenu(ITfMenu* menu) {
     menu->AddMenuItem(UINT(-1), TF_LBMENUF_SEPARATOR, nullptr, nullptr, L"", 0, nullptr);
     const wchar_t* hand = T(202);
     menu->AddMenuItem(MENU_HAND, 0, nullptr, nullptr, hand, ULONG(wcslen(hand)), nullptr);
-    const wchar_t* voice = T(234);
-    if (voice_available()) menu->AddMenuItem(MENU_VOICE, 0, nullptr, nullptr, voice, ULONG(wcslen(voice)), nullptr);
     const wchar_t* clip = T(203);
     menu->AddMenuItem(MENU_CLIP, 0, nullptr, nullptr, clip, ULONG(wcslen(clip)), nullptr);
     const wchar_t* settings = T(134);
@@ -170,7 +158,6 @@ STDMETHODIMP LangBarButton::OnMenuSelect(UINT id) {
     if (id == MENU_TOGGLE && ts_) ts_->set_open(!ts_->is_open());
     if (id == MENU_SETTINGS) open_settings();
     if (id == MENU_HAND) open_hand();
-    if (id == MENU_VOICE) open_voice_menu(ts_);
     if (id == MENU_CLIP) open_clip_history();
     return S_OK;
 }

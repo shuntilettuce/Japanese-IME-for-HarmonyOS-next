@@ -1168,13 +1168,7 @@ void TextService::run_voice_input(ITfContext* ctx, int mode) {
         }
     });
     if (!hwnd) hwnd = GetFocus();
-    if (mode == 3 && !ok && (last_rc_.right > last_rc_.left || last_rc_.bottom > last_rc_.top)) {   // メニューから: 最後に打った所
-        rc = last_rc_;
-        open_voice(false, &rc, nullptr);
-        return;
-    }
     place_fallback(ok, rc, hwnd);
-    if (mode == 3) { open_voice(false, &rc, nullptr); return; }   // タスクバーのメニューから: 入力欄の近くに小さい窓 (録音はクリックで)
     HWND root = hwnd ? GetAncestor(hwnd, GA_ROOT) : nullptr;
     voice_target_ctx_.Reset();
     voice_target_root_ = nullptr;
@@ -2257,12 +2251,6 @@ LRESULT CALLBACK TextService::voice_inbox_proc(HWND h, UINT m, WPARAM w, LPARAM 
         self->on_voice_result(r);
         return 1;
     }
-    if (m == voice_target::kMsgMenu && self) {   // タスクバーのメニューから: 入力欄のアプリを前に戻してから、その近くに開く
-        const voice_target::Target* vt = voice_target::view();
-        if (vt && vt->root) SetForegroundWindow(reinterpret_cast<HWND>(uintptr_t(vt->root)));
-        self->open_voice_from_menu();
-        return 0;
-    }
     if (m == voice_target::kMsgHold && self) {   // 常駐のプロセスが数えた長押し
         self->on_hook_hold(w != 0);
         return 0;
@@ -2270,8 +2258,6 @@ LRESULT CALLBACK TextService::voice_inbox_proc(HWND h, UINT m, WPARAM w, LPARAM 
     (void)w;
     return DefWindowProcW(h, m, w, l);
 }
-
-void TextService::open_voice_from_menu() { run_voice_input(focus_ctx_ ? focus_ctx_.Get() : press_ctx_.Get(), 3); }
 
 void TextService::on_hook_hold(bool start) {
     user_settings().refresh();
