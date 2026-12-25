@@ -144,7 +144,10 @@ private:
     bool shortcut_trigger_action(const shunti::PressKey& key, shunti::PressKind kind, ITfContext* ctx, KeyEvent& ev, Action& out);
     void run_press_triggers(const std::vector<shunti::PressDetector::Trigger>& trigs, ITfContext* ctx);
     void execute_action(Action a, ITfContext* ctx, KeyEvent ev, WPARAM wp, LPARAM lp, std::chrono::steady_clock::time_point perf_t0);
-    void run_voice_input(ITfContext* ctx, int mode);   // 0 = 切替、1 = 長押しで開始、2 = 長押しを離して停止
+    void run_voice_input(ITfContext* ctx, int mode);
+public:
+    void open_voice_from_menu();   // タスクバーのメニューの「声の入力」: 入力欄の近くに小さい窓
+private:   // 0 = 切替、1 = 長押しで開始、2 = 長押しを離して停止
     HRESULT edit(ITfContext* ctx, DWORD flags, std::function<void(TfEditCookie)> fn);
     void apply(TfEditCookie ec, ITfContext* ctx);
     u16 read_left_context(TfEditCookie ec, ITfContext* ctx);

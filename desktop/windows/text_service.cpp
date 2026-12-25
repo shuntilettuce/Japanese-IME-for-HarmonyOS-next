@@ -1168,7 +1168,13 @@ void TextService::run_voice_input(ITfContext* ctx, int mode) {
         }
     });
     if (!hwnd) hwnd = GetFocus();
+    if (mode == 3 && !ok && (last_rc_.right > last_rc_.left || last_rc_.bottom > last_rc_.top)) {   // メニューから: 最後に打った所
+        rc = last_rc_;
+        open_voice(false, &rc, nullptr);
+        return;
+    }
     place_fallback(ok, rc, hwnd);
+    if (mode == 3) { open_voice(false, &rc, nullptr); return; }   // タスクバーのメニューから: 入力欄の近くに小さい窓 (録音はクリックで)
     HWND root = hwnd ? GetAncestor(hwnd, GA_ROOT) : nullptr;
     voice_target_ctx_.Reset();
     voice_target_root_ = nullptr;
@@ -2258,6 +2264,8 @@ LRESULT CALLBACK TextService::voice_inbox_proc(HWND h, UINT m, WPARAM w, LPARAM 
     (void)w;
     return DefWindowProcW(h, m, w, l);
 }
+
+void TextService::open_voice_from_menu() { run_voice_input(focus_ctx_ ? focus_ctx_.Get() : press_ctx_.Get(), 3); }
 
 void TextService::on_hook_hold(bool start) {
     user_settings().refresh();

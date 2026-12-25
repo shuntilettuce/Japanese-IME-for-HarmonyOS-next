@@ -132,7 +132,7 @@ STDMETHODIMP LangBarButton::OnClick(TfLBIClick click, POINT pt, const RECT*) {
     if (cmd == 1 && ts_) ts_->set_open(!ts_->is_open());
     if (cmd == 2) open_settings();
     if (cmd == 3) open_hand();
-    if (cmd == 5) open_voice();
+    if (cmd == 5) { if (ts_) ts_->open_voice_from_menu(); else open_voice(); }
     if (cmd == 4) open_clip_history();
     return S_OK;
 }
@@ -159,7 +159,7 @@ STDMETHODIMP LangBarButton::OnMenuSelect(UINT id) {
     if (id == MENU_TOGGLE && ts_) ts_->set_open(!ts_->is_open());
     if (id == MENU_SETTINGS) open_settings();
     if (id == MENU_HAND) open_hand();
-    if (id == MENU_VOICE) open_voice();
+    if (id == MENU_VOICE) { if (ts_) ts_->open_voice_from_menu(); else open_voice(); }
     if (id == MENU_CLIP) open_clip_history();
     return S_OK;
 }
