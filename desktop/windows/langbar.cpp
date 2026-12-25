@@ -1,4 +1,5 @@
 #include "langbar.h"
+#include "voice_target.h"
 
 #include <shellapi.h>
 
@@ -61,6 +62,20 @@ void open_voice_hold(bool start, const RECT* at, HWND inbox) {
 namespace {
 }  // namespace
 
+
+// メニューの「声の入力」。メニューを開くとフォーカスはタスクバーに移っているので、最後に打っていた入力欄の IME に頼む
+// (そのアプリを前に戻してもよいと Windows に伝えてから)。頼み先が無いときだけ、この場で開く
+static void open_voice_menu(TextService* ts) {
+    const voice_target::Target* vt = voice_target::view();
+    HWND inbox = vt ? reinterpret_cast<HWND>(uintptr_t(vt->inbox)) : nullptr;
+    if (inbox && IsWindow(inbox)) {
+        AllowSetForegroundWindow(DWORD(vt->pid));
+        PostMessageW(inbox, voice_target::kMsgMenu, 0, 0);
+        return;
+    }
+    if (ts) ts->open_voice_from_menu();
+    else open_voice();
+}
 
 LangBarButton::LangBarButton(TextService* ts) : ts_(ts) { dll_add_ref(); }
 LangBarButton::~LangBarButton() { dll_release(); }
@@ -132,7 +147,7 @@ STDMETHODIMP LangBarButton::OnClick(TfLBIClick click, POINT pt, const RECT*) {
     if (cmd == 1 && ts_) ts_->set_open(!ts_->is_open());
     if (cmd == 2) open_settings();
     if (cmd == 3) open_hand();
-    if (cmd == 5) { if (ts_) ts_->open_voice_from_menu(); else open_voice(); }
+    if (cmd == 5) open_voice_menu(ts_);
     if (cmd == 4) open_clip_history();
     return S_OK;
 }
@@ -159,7 +174,7 @@ STDMETHODIMP LangBarButton::OnMenuSelect(UINT id) {
     if (id == MENU_TOGGLE && ts_) ts_->set_open(!ts_->is_open());
     if (id == MENU_SETTINGS) open_settings();
     if (id == MENU_HAND) open_hand();
-    if (id == MENU_VOICE) { if (ts_) ts_->open_voice_from_menu(); else open_voice(); }
+    if (id == MENU_VOICE) open_voice_menu(ts_);
     if (id == MENU_CLIP) open_clip_history();
     return S_OK;
 }

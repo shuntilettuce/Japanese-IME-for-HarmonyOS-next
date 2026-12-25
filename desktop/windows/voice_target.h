@@ -12,11 +12,14 @@ namespace voice_target {
 
 constexpr const wchar_t* kMapName = L"Local\\shunti_voice_target";
 constexpr UINT kMsgHold = WM_APP + 70;   // wParam: 1 = 長押しが始まった、0 = 離した
+// タスクバーのメニューの「声の入力」: メニューを開いた時点で入力欄からフォーカスが外れるので、最後の入力欄の IME に頼む
+constexpr UINT kMsgMenu = WM_APP + 71;
 
 struct Target {
     uint64_t inbox = 0;   // IME の受け取り窓 (HWND)
     uint32_t pid = 0;     // その IME が入っているアプリのプロセス
     uint32_t seq = 0;
+    uint64_t root = 0;    // その入力欄のトップの窓 (前に戻すため)
 };
 
 inline Target* view() {
@@ -28,9 +31,11 @@ inline Target* view() {
     return p;
 }
 
-inline void publish(HWND inbox) {
+inline void publish(HWND inbox, HWND root = nullptr) {
     Target* t = view();
     if (!t || !inbox) return;
+    if (root) t->root = uint64_t(uintptr_t(root));
+    else if (t->inbox != uint64_t(uintptr_t(inbox))) t->root = 0;
     t->inbox = uint64_t(uintptr_t(inbox));
     t->pid = GetCurrentProcessId();
     t->seq++;

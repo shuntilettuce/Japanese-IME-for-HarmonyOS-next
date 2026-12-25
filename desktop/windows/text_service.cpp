@@ -1400,7 +1400,7 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* ctx, WPARAM wp, LPARAM lp, BOOL*
     Action a = classify(wp, lp, ev, ctx);
     if (wp != VK_PACKET) {
         if (ctx) press_ctx_ = ctx;
-        voice_target::publish(voice_inbox_);
+        voice_target::publish(voice_inbox_, ctx ? context_root(ctx) : nullptr);
         // 離した通知が届かずに「押したまま」と覚えたキーを捨てる。Ctrl+S・Ctrl+L などで画面が替わると、Ctrl を離した通知が
         // IME に来ないことがあり、次の Ctrl が押しっぱなしの繰り返しと見なされて長押しが反応しなかった (12/25 ブラウザ・メモ帳)
         for (uint32_t k : press_.down_keys()) {
@@ -2257,6 +2257,12 @@ LRESULT CALLBACK TextService::voice_inbox_proc(HWND h, UINT m, WPARAM w, LPARAM 
         self->on_voice_result(r);
         return 1;
     }
+    if (m == voice_target::kMsgMenu && self) {   // タスクバーのメニューから: 入力欄のアプリを前に戻してから、その近くに開く
+        const voice_target::Target* vt = voice_target::view();
+        if (vt && vt->root) SetForegroundWindow(reinterpret_cast<HWND>(uintptr_t(vt->root)));
+        self->open_voice_from_menu();
+        return 0;
+    }
     if (m == voice_target::kMsgHold && self) {   // 常駐のプロセスが数えた長押し
         self->on_hook_hold(w != 0);
         return 0;
@@ -2858,7 +2864,7 @@ STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr* focus, ITfDocumentMgr*) {
     if (composer_) composer_->reset_history();
     sync_app_open();
     if (newctx) cache_caret(newctx.Get());
-    if (newctx) voice_target::publish(voice_inbox_);   // 長押しの知らせの宛先 (常駐のプロセスが見る)
+    if (newctx) voice_target::publish(voice_inbox_, context_root(newctx.Get()));   // 長押し・メニューの知らせの宛先
     return S_OK;
 }
 
