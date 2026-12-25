@@ -5625,6 +5625,86 @@ KKC_API int kkc_romance_learn(kkc_engine* e, const uint16_t* text, int nt, float
     return 1;
 }
 
+// ---- AI学習の移植 (12/25、shuntllim/docs/AI_LEARN_TRANSPLANT.md)。打った文を使わずに、別のモデルの AI学習へ「点数の変わり方」を写す。
+// 直前の kkc_convert のラティス (ro.E) のエッジの数
+KKC_API int kkc_romance_edge_count(kkc_engine* e) {
+    if (!e || !e->ro.on) return 0;
+    const Romance& ro = e->ro;
+    return ro.q.size() == ro.E.size() * size_t(ro.dk) ? int(ro.E.size()) : 0;
+}
+
+// エッジ i の区間・表記と、AI学習が足している点数 Δu。表記の長さを返す (cap に入らなければ -1)
+KKC_API int kkc_romance_edge(kkc_engine* e, int i, int* s, int* en, uint16_t* surf, int cap, float* delta) {
+    if (!e || i < 0 || i >= kkc_romance_edge_count(e)) return -1;
+    Romance& ro = e->ro;
+    const Edge& ed = ro.E[size_t(i)];
+    std::vector<uint16_t> b;
+    to16(ed.surf, b);
+    if (int(b.size()) > cap) return -1;
+    std::copy(b.begin(), b.end(), surf);
+    *s = ed.s;
+    *en = ed.e;
+    std::vector<float> hid(size_t(ro.H));
+    ro.prepare();
+    *delta = ro.extra(ro.q.data() + size_t(i) * ro.dk, ro.k.data() + size_t(i) * ro.dk, 1.0f / std::sqrt(float(ro.dk)), hid.data());
+    return int(b.size());
+}
+
+// 直前のラティスのエッジ idx[j] の Δu を target[j] に近づけるよう 1 歩学ぶ (二乗誤差)。学び方 (群ごとの勾配の抑え・l2) は kkc_romance_learn と同じ。
+// 返り値 = 平均の二乗誤差 (学ばなかったら負)
+KKC_API float kkc_romance_fit(kkc_engine* e, const int32_t* idx, const float* target, int n) {
+    const int M = kkc_romance_edge_count(e);
+    if (M == 0 || n <= 0) return -1;
+    Romance& ro = e->ro;
+    const int dk = ro.dk, H = ro.H;
+    const float sc = 1.0f / std::sqrt(float(dk));
+    ro.prepare();
+    std::vector<float> G(size_t(dk), 0.0f), dA(ro.A.size(), 0.0f), da(size_t(H), 0.0f), dc(size_t(H), 0.0f), hid(static_cast<size_t>(H));
+    double se = 0;
+    for (int j = 0; j < n; j++) {
+        const int i = idx[j];
+        if (i < 0 || i >= M) continue;
+        const float *q = ro.q.data() + size_t(i) * dk, *k = ro.k.data() + size_t(i) * dk;
+        const float d = ro.extra(q, k, sc, hid.data());
+        const float g = (d - target[j]) / float(n);
+        se += double(d - target[j]) * (d - target[j]);
+        for (int t = 0; t < dk; t++) G[size_t(t)] += g * k[t] * sc;
+        double o = 0;
+        for (int h = 0; h < H; h++) if (hid[size_t(h)] > 0) o += ro.c[size_t(h)] * hid[size_t(h)];
+        const double th = std::tanh(o / ro.cap);
+        const float dO = g * float(1.0 - th * th);
+        for (int h = 0; h < H; h++) {
+            if (hid[size_t(h)] <= 0) continue;
+            dc[size_t(h)] += dO * hid[size_t(h)];
+            const float dp = dO * ro.c[size_t(h)];
+            if (dp == 0.0f) continue;
+            da[size_t(h)] += dp;
+            float* dr = dA.data() + size_t(h) * dk;
+            for (int t = 0; t < dk; t++) dr[t] += dp * q[t] * k[t] * sc;
+        }
+    }
+    auto clip = [](std::vector<float>& x) {
+        double s2 = 0;
+        for (float y : x) s2 += double(y) * y;
+        if (s2 > 1.0) { const float f = float(1.0 / std::sqrt(s2)); for (float& y : x) y *= f; }
+    };
+    std::vector<float> dv(size_t(ro.du), 0.0f), dW(ro.W.size(), 0.0f);
+    for (int i = 0; i < ro.du; i++)
+        for (int t = 0; t < dk; t++) {
+            dv[size_t(i)] += ro.W[size_t(i) * dk + t] * G[size_t(t)];
+            dW[size_t(i) * dk + t] = ro.v[size_t(i)] * G[size_t(t)];
+        }
+    clip(dv); clip(dW); clip(dA); clip(da); clip(dc);
+    for (int i = 0; i < ro.du; i++) ro.v[size_t(i)] -= ro.lr_v * (dv[size_t(i)] + ro.l2 * ro.v[size_t(i)]);
+    for (size_t i = 0; i < ro.W.size(); i++) ro.W[i] -= ro.lr_W * (dW[i] + ro.l2 * (ro.W[i] - ro.W0[i]));
+    for (size_t i = 0; i < ro.A.size(); i++) ro.A[i] -= ro.lr_net * (dA[i] + ro.l2 * (ro.A[i] - ro.A0[i]));
+    for (int h = 0; h < H; h++) {
+        ro.a[size_t(h)] -= ro.lr_net * (da[size_t(h)] + ro.l2 * ro.a[size_t(h)]);
+        ro.c[size_t(h)] -= ro.lr_net * (dc[size_t(h)] + ro.l2 * ro.c[size_t(h)]);
+    }
+    return float(se / n);
+}
+
 // 初めの値に戻す (学習の全消去のあと)
 KKC_API void kkc_romance_reset(kkc_engine* e) {
     if (!e || e->ro.dk == 0) return;
