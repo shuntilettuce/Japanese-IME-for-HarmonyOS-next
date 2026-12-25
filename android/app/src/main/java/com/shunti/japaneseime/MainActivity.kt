@@ -132,9 +132,11 @@ class MainActivity : Activity() {
             settings.liveWait = it == 1
         })
         col.addView(text("遅延は、打つ手が止まってから変換します。", 12f, secondary = true))
+        col.addView(switch("句読点を入力中の文字にする", settings.punctComposing) { settings.punctComposing = it }, lp(top = 8))
+        col.addView(text("オンにすると、何も打っていない時の句読点 (、。！？…) もすぐには確定せず、続けて打った字と一緒に確定します。", 12f, secondary = true))
         col.addView(switch("グライド入力", settings.glideEnabled) { settings.glideEnabled = it }, lp(top = 8))
         col.addView(text("QWERTY のキーをなぞって入力する (ローマ字・英語)", 12f, secondary = true))
-        col.addView(switch("声の入力 (β)", settings.voiceEnabled) {
+        col.addView(switch("声の入力", settings.voiceEnabled) {
             settings.voiceEnabled = it
             if (it && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED)
                 requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_MIC)

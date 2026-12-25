@@ -445,6 +445,14 @@ class InputHandler(
         afterTyped()
     }
 
+    /**
+     * 句読点のキー (、。！？… と英数の , . など)。何も打っていない時は、設定「句読点を入力中の文字にする」がオンなら入力中の文字に
+     * (続けて打った字と一緒に変換・確定する。issue #88)、オフなら前と同じくすぐ確定する
+     */
+    fun handlePunctKey(p: String) {
+        if (inputState == InputState.IDLE && !settings.punctComposing) insertText(p) else handleDirectKana(p)
+    }
+
     /** 入力を始めるとき: 文脈 (カーソルの左) を読み、確定の後の帯を消す */
     private fun beginIfIdle() {
         if (composingText.isEmpty() && romaji.pending().isEmpty()) {

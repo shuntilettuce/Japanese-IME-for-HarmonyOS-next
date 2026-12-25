@@ -1188,6 +1188,7 @@ export class InputHandler {
         this.applyInferReadings(s.inferReadings);
         AppStorage.setOrCreate('voiceEnabled', s.voiceEnabled);
         AppStorage.setOrCreate('voiceLearn', s.voiceLearn);
+        AppStorage.setOrCreate('punctComposing', s.punctComposing);
         // 提案を分ける・英数字キーボードの変換・キーボード内の表示は設定を廃止して決め打ち
         // (ユーザー 2026-10-14「もういらない」。前に保存した値は無視)
         s.separateSuggest = true;
@@ -1876,6 +1877,22 @@ export class InputHandler {
     AppStorage.setOrCreate('voiceEnabled', enabled);
     if (enabled) { this.voice?.prepare(); }   // 音素の辞書を前もって作っておく (初回は数十秒かかる)
     if (this.imeContext) { SettingsStore.saveVoiceEnabled(this.imeContext, enabled); }
+  }
+
+  setPunctComposing(enabled: boolean): void {
+    AppStorage.setOrCreate('punctComposing', enabled);
+    if (this.imeContext) { SettingsStore.savePunctComposing(this.imeContext, enabled); }
+  }
+
+  // 句読点のキー。何も打っていない時は、設定「句読点を入力中の文字にする」がオンなら入力中の文字に (続けて打った字と一緒に
+  // 変換・確定する。issue #88)、オフなら前と同じくすぐ確定する (Android 版 handlePunctKey と同じ)
+  handlePunctKey(p: string): void {
+    const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
+    if (state === InputState.IDLE && AppStorage.get<boolean>('punctComposing') === false) {
+      this.insertText(p);
+    } else {
+      this.handleDirectKana(p);
+    }
   }
 
   setVoiceLearn(enabled: boolean): void {

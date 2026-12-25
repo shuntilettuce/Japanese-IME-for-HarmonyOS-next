@@ -4296,22 +4296,17 @@ KKC_API void kkc_set_style(kkc_engine* e, const int32_t* fam, int nf, const int3
     for (int c = 0; c < 8; c++) for (int k = 0; k < 2; k++) e->cls_n[c][k] = cls ? cls[c * 2 + k] : 0;
 }
 
-bool typo_spans_are_words(const Lex& L, const UserList& user, const ustr& reading, const std::vector<std::pair<int, int>>& spans) {
-    if (spans.empty()) return false;
-    std::vector<ustr> words;
-    for (const auto& sp : spans)
-        if (sp.first < sp.second && sp.second <= int(reading.size())) words.push_back(reading.substr(size_t(sp.first), size_t(sp.second - sp.first)));
-    if (words.empty()) return false;
-    words.push_back(reading);
-    std::sort(words.begin(), words.end());
-    words.erase(std::unique(words.begin(), words.end()), words.end());
-    std::vector<uint16_t> key;
-    for (const ustr& w : words) {
-        if (!w.empty() && user.by_r.find(w) != user.by_r.end()) return true;
-        key.clear();
-        to16(w, key);
-        uint32_t a, b;
-        if (!key.empty() && L.find(key.data(), int(key.size()), a, b)) return true;
+// 打ち間違いの直しで、ユーザー辞書の語を潰さない (ついなちゃん → ちなちゃん のような直しを止める)。
+// 直した区間に重なる読みの部分 (16 字まで) が登録語の読みなら true。システム辞書の語までは見ない: 短い区間はほとんど何かの語なので
+// (え → 絵、じゅたい → 受胎)、直しが大きく減った (12/25 のベンチでキーの打ち間違い 55.5% → 42.8%)。システム辞書の語は AI が比べる
+bool typo_spans_are_words(const Lex&, const UserList& user, const ustr& reading, const std::vector<std::pair<int, int>>& spans) {
+    if (spans.empty() || user.by_r.empty()) return false;
+    const int n = int(reading.size());
+    for (const auto& sp : spans) {
+        if (sp.first < 0 || sp.first >= sp.second || sp.second > n) continue;
+        for (int a = std::max(0, sp.second - 16); a <= sp.first; a++)
+            for (int b = sp.second; b <= std::min(n, a + 16); b++)
+                if (user.by_r.find(reading.substr(size_t(a), size_t(b - a))) != user.by_r.end()) return true;
     }
     return false;
 }

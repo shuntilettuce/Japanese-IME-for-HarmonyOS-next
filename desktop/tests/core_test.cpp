@@ -3354,10 +3354,16 @@ int main(int argc, char** argv) {
         keys(c, "{esc}{esc}");
         c.take_commit();
     }
-    {   // 打ち間違いの直し: 打った読みの区間・読み全体が辞書の語なら直さない
+    {   // 打ち間違いの直し: 直した区間に重なる読みがユーザー辞書の語なら直さない (システム辞書の語は AI に任せる)
         Converter tc;
         if (!tc.open(lex.data(), lex.size(), model.data(), model.size(), 1)) { printf("FAIL typo keeps dictionary word open\n"); failures++; }
         else {
+            UserDict::Form uf;
+            uf.reading = u"もと";
+            uf.surface = u"モト";
+            uf.tmpl_reading = u"ねこ";
+            uf.tmpl_surface = u"猫";
+            tc.set_user_words({uf});
             tc.set_suggest(true);
             tc.set_typo(true, -10.f);
             const Conversion fixed = tc.convert(u"", u"もと", 10);
@@ -3367,7 +3373,7 @@ int main(int argc, char** argv) {
             bool typo_sugg = false;
             for (int k : fixed.sugg_kinds) typo_sugg = typo_sugg || k == 1 || k == 8;
             if (!typo_sugg && spans.empty() && fixed.cands == typed.cands)
-                printf("ok   typo keeps dictionary word: %s\n", u8(fixed.cands.empty() ? u16() : fixed.cands[0]).c_str());
+                printf("ok   typo keeps user word: %s\n", u8(fixed.cands.empty() ? u16() : fixed.cands[0]).c_str());
             else {
                 printf("FAIL typo keeps dictionary word: sugg %d spans %zu cands %zu/%zu\n",
                        typo_sugg ? 1 : 0, spans.size(), fixed.cands.size(), typed.cands.size());
