@@ -308,8 +308,8 @@ class MainActivity : Activity() {
                 .setPositiveButton("消す") { _, _ ->
                     Learning.get(this).apply { clear(); save() }
                     UnknownWordsStore.get(this).clear()
-                    // AI学習の中身も、どのモデルの分も (ai_learn.bin と ai_learn_<モデルの印>.bin。キーボードは次に開いたときに初めの値に戻る)
-                    filesDir.listFiles()?.filter { it.name.startsWith("ai_learn") && it.name.endsWith(".bin") }?.forEach { it.delete() }
+                    // AI学習の中身も、どのモデルの分も (ai_learn.bin・ai_learn_<モデルの印>.bin・表記ごとの点数 ai_words.bin。キーボードは次に開いたときに初めの値に戻る)
+                    filesDir.listFiles()?.filter { (it.name.startsWith("ai_learn") && it.name.endsWith(".bin")) || it.name == "ai_words.bin" }?.forEach { it.delete() }
                     SentenceFlow.init(this); SentenceFlow.clear()
                 }
                 .setNegativeButton("やめる", null)

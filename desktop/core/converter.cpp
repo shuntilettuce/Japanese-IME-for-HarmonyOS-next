@@ -277,6 +277,14 @@ void ai_adopt_and_prune(const std::filesystem::path& base, const std::filesystem
 
 void Converter::set_ai_learn(const std::filesystem::path& base) {
     if (ai_ready_ && base == ai_base_) return;
+    if (!base.empty()) {   // 前の版が AI学習のために残した確定した文 (C 行) を、更新のあと 1 度だけ消す (12/25 から文は残さない)
+        const std::filesystem::path mark = base.parent_path() / L"commit_log_removed";
+        std::error_code mc;
+        if (!std::filesystem::exists(mark, mc)) {
+            recent_drop(base.parent_path(), "C");
+            if (std::FILE* mf = open_new(mark)) std::fclose(mf);
+        }
+    }
     const std::filesystem::path path = ai_model_path(base, e_);
     ai_stop_bulk();
     ai_ready_ = e_ != nullptr;

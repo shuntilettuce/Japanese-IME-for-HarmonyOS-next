@@ -2993,6 +2993,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
     fs::create_directories(g_dir, ec);
     load_settings(g_dir / L"settings.json", g_s);
     refresh_window_colors();
+    {   // 前の版が AI学習のために残した確定した文 (C 行) を、更新のあと 1 度だけ消す (AI学習がオフでも。IME 側と同じ印)
+        std::error_code mc;
+        if (!fs::exists(g_dir / L"commit_log_removed", mc)) {
+            recent_drop(g_dir, "C");
+            std::ofstream(g_dir / L"commit_log_removed").put('1');
+        }
+    }
     ask_consent();
     if (cmd && wcsstr(cmd, L"--consent")) return 0;
     UserDict dict(g_dir / L"userdict.json");
