@@ -2549,7 +2549,8 @@ LRESULT CALLBACK te_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                                          : te_cur_const().*(TE_COLORS[size_t(di->CtlID - TE_COLOR0)].field);
             int r = 0, g = 0, b = 0;
             // 値は settings と同じ #RRGGBB にそろえてある。設定の画面の色が空なら「Windows に合わせる」
-            if (hex.empty()) { const COLORREF f = GetSysColor(COLOR_BTNFACE); r = GetRValue(f); g = GetGValue(f); b = GetBValue(f); }
+            // 空 (Windowsに合わせる) は、いまの設定の画面の入力欄の色で描く (灰色だと押せないように見えた・ダークなのに白かった)
+            if (hex.empty()) { const COLORREF f = g_dark ? DARK_CTRL_BG : GetSysColor(COLOR_WINDOW); r = GetRValue(f); g = GetGValue(f); b = GetBValue(f); }
             else theme_parse_color(hex, r, g, b);
             RECT rc = di->rcItem;
             HBRUSH br = CreateSolidBrush(RGB(r, g, b));
