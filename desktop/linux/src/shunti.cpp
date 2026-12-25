@@ -213,7 +213,118 @@ ShuntiState::ShuntiState(ShuntiEngine* engine, fcitx::InputContext* ic)
     });
 }
 
+// ---- キー配列 (Windows 版の layout_load・OnKeyDown・OnKeyUp・layout_apply と同じ決まり)
+
+namespace {
+uint64_t now_ms() {
+    return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+// X のキーコード (evdev + 8) → Windows のスキャンコード (配列の表のキーの名前はスキャンコードから決める)。
+// 英数のキーは evdev とスキャンコードが同じ。JIS の 無変換・変換・ろ・¥ だけ番号が違う
+unsigned scancode_of(int xcode) {
+    const int ev = xcode - 8;
+    switch (ev) {
+        case 94: return 0x7B;    // KEY_MUHENKAN
+        case 92: return 0x79;    // KEY_HENKAN
+        case 89: return 0x73;    // KEY_RO
+        case 124: return 0x7D;   // KEY_YEN
+        default: return ev > 0 && ev < 0x59 ? unsigned(ev) : 0;
+    }
+}
+}  // namespace
+
+void ShuntiState::useLayout(const std::string& name) {
+    if (name == layout_name_) return;
+    layout_name_ = name;
+    layout_ = Layout();
+    layout_down_.clear();
+    layout_timer_.reset();
+    composer_.reset_romaji();
+    if (name.empty() || name == "none") return;
+    // 自分で足した配列 (~/.local/share/shunti-ime/layout_<名前>.tsv) が先、次に配った表
+    std::vector<fs::path> dirs = {user_dir(), "/usr/share/shunti-ime/layouts", "/usr/local/share/shunti-ime/layouts"};
+    for (auto& d : dirs) {
+        std::string t;
+        if ((read_file(d / ("layout_" + name + ".tsv"), t) || read_file(d / (name + ".tsv"), t)) && layout_.load(t)) break;
+    }
+    if (layout_.loaded() && layout_.kind() == Layout::Kind::Romaji) {
+        composer_.set_romaji_extended(true);
+        if (layout_.romaji_base_empty()) composer_.clear_romaji_table();
+        for (const auto& [k, v] : layout_.romaji_pairs()) composer_.add_romaji(k, v);
+    }
+}
+
+bool ShuntiState::layoutKey(fcitx::KeyEvent& event) {
+    if (!layout_.loaded() || layout_.kind() == Layout::Kind::Romaji) return false;
+    const auto st = event.rawKey().states();
+    if (st.testAny(fcitx::KeyStates{fcitx::KeyState::Ctrl, fcitx::KeyState::Alt, fcitx::KeyState::Super})) return false;
+    const std::string k = layout_.map_key(key_name_from_scancode(scancode_of(event.rawKey().code()), false));
+    if (k.empty()) return false;
+    const uint64_t t = now_ms();
+    if (event.isRelease()) {
+        if (!layout_down_.erase(k)) return false;
+        layoutApply(layout_.up(k, t));
+    } else {
+        if (!layout_.handles(k)) return false;
+        if (layout_down_.count(k) && !layout_.repeat) { event.filterAndAccept(); return true; }   // 押しっぱなしの繰り返しを止める
+        layout_down_.insert(k);
+        layoutApply(layout_.down(k, st.test(fcitx::KeyState::Shift), t));
+    }
+    layoutArm();
+    event.filterAndAccept();
+    return true;
+}
+
+void ShuntiState::layoutArm() {
+    layout_timer_.reset();
+    if (!layout_.waiting()) return;
+    layout_timer_ = engine_->instance()->eventLoop().addTimeEvent(
+        CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + layout_.window_ms * 1000, 1000, [this](fcitx::EventSourceTime*, uint64_t) {
+            layoutApply(layout_.tick(now_ms()));
+            if (layout_.waiting()) {   // まだ待つなら次の時間切れまで
+                layout_timer_->setNextInterval(layout_.window_ms * 1000);
+                layout_timer_->setOneShot();
+            }
+            return true;
+        });
+}
+
+void ShuntiState::layoutApply(const std::vector<Layout::Out>& outs) {
+    if (outs.empty()) return;
+    const bool letters = layout_.kind() == Layout::Kind::Letters;   // ACT・SKY などの読み替えた字はローマ字として打つ
+    for (const auto& o : outs) {
+        if (!o.text.empty()) {
+            if (letters) {
+                for (char16_t c : o.text) {
+                    KeyEvent ev;
+                    ev.key = Key::Char;
+                    ev.ch = c;
+                    composer_.press(ev);
+                }
+            } else {
+                composer_.type_kana(o.text);
+            }
+            continue;
+        }
+        KeyEvent ev;
+        fcitx::Key fk;
+        if (o.key == "bs") { ev.key = Key::Backspace; fk = fcitx::Key(FcitxKey_BackSpace); }
+        else if (o.key == "enter") { ev.key = Key::Enter; fk = fcitx::Key(FcitxKey_Return); }
+        else if (o.key == "left") { ev.key = Key::Left; fk = fcitx::Key(FcitxKey_Left); }
+        else if (o.key == "right") { ev.key = Key::Right; fk = fcitx::Key(FcitxKey_Right); }
+        else if (o.key == "space") { ev.key = Key::Space; fk = fcitx::Key(FcitxKey_space); }
+        else if (o.key == "henkan") ev.key = Key::Henkan;
+        else if (o.key == "muhenkan") ev.key = Key::Muhenkan;
+        else continue;
+        if (composer_.will_handle(ev)) composer_.press(ev);
+        else if (fk.isValid()) { apply(); ic_->forwardKey(fk, false); ic_->forwardKey(fk, true); }   // 何も打っていないときはアプリへ
+    }
+    apply();
+}
+
 void ShuntiState::keyEvent(fcitx::KeyEvent& event) {
+    if (!composer_.composing()) useLayout(engine_->layoutName());
+    if (layoutKey(event)) return;
     if (event.isRelease()) return;
     composer_.options.secure_field = ic_->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive);   // パスワードの欄: 打った文を残さない
     KeyEvent ev;
@@ -374,6 +485,8 @@ void ShuntiEngine::applyConfig(Composer& c) const {
     // AI学習 (既定オフ)。変わらなければ何もしない
     if (core_) core_->conv.set_ai_learn(*config_.aiLearn ? user_dir() / "ai_learn.bin" : fs::path());
 }
+
+std::string ShuntiEngine::layoutName() const { return LayoutChoiceToString(*config_.layout); }
 
 void ShuntiEngine::setConfig(const fcitx::RawConfig& raw) {
     config_.load(raw, true);

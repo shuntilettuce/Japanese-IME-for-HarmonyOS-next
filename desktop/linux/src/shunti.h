@@ -10,15 +10,23 @@
 #include <fcitx/instance.h>
 
 #include <cstdint>
+#include <set>
+#include <string>
+#include <fcitx-utils/event.h>
 #include <memory>
 
 #include "../../core/composer.h"
 #include "../../core/converter.h"
+#include "../../core/layout.h"
 #include "../../core/settings.h"
 #include "../../core/store.h"
 
 namespace shunti {
 namespace fx {
+
+// キー配列 (desktop/layouts/*.tsv と同じ名前。none = ふつうのローマ字)。Windows 版の設定「キー配列」と同じ
+enum class LayoutChoice { None, L_act, L_asuka123, L_azik, L_dvorak, L_dvorakjp, L_gact10, L_geta, L_hachimitsu, L_hana, L_jis_kana, L_jis_kana_ext, L_kaede_asuka, L_kana_kai, L_kawasemi, L_naginata, L_nara, L_nicola, L_nicola_f, L_nicola_handaku, L_nicola_naka, L_onishi, L_orz, L_qwerty_chord, L_shin_50on, L_shin_geta, L_shin_hachimitsu, L_shin_jis, L_sky, L_tomisuke, L_tron, L_tsuki_u9, L_tuinazik, L_yodaka };
+FCITX_CONFIG_ENUM_NAME(LayoutChoice, "none", "act", "asuka123", "azik", "dvorak", "dvorakjp", "gact10", "geta", "hachimitsu", "hana", "jis_kana", "jis_kana_ext", "kaede_asuka", "kana_kai", "kawasemi", "naginata", "nara", "nicola", "nicola_f", "nicola_handaku", "nicola_naka", "onishi", "orz", "qwerty_chord", "shin_50on", "shin_geta", "shin_hachimitsu", "shin_jis", "sky", "tomisuke", "tron", "tsuki_u9", "tuinazik", "yodaka");
 
 // 設定 (Fcitx5 の設定の画面から変える。~/.config/fcitx5/conf/shunti.conf)。Windows 版の設定画面と同じ項目
 FCITX_CONFIGURATION(
@@ -31,6 +39,7 @@ FCITX_CONFIGURATION(
     fcitx::Option<int, fcitx::IntConstrain> punct{this, "Punct", "句読点 (0 = 、。 1 = ，． 2 = 、． 3 = ，。)", 0,
                                                   fcitx::IntConstrain(0, 3)};
     fcitx::Option<bool> punctCommit{this, "PunctCommit", "句読点 (、。！？) を打ったら確定する", false};
+    fcitx::Option<LayoutChoice> layout{this, "Layout", "キー配列 (none = ふつうのローマ字)", LayoutChoice::None};
     fcitx::Option<bool> spaceLiteral{this, "SpaceLiteral", "スペースで変換せず空白を入れる (変換は変換キーか Shift + スペース)", false};
     fcitx::Option<bool> capsAlpha{this, "CapsAlpha", "大文字の後は英字のまま入れる", false};
     fcitx::Option<int, fcitx::IntConstrain> numpad{this, "Numpad",
@@ -90,6 +99,15 @@ private:
     ShuntiEngine* engine_;
     fcitx::InputContext* ic_;
     Composer composer_;
+    // キー配列 (Windows 版の layout_ と同じ。ローマ字に綴りを足す配列は Composer の表に、キーを読み替える配列はここで判定)
+    Layout layout_;
+    std::string layout_name_ = "none";
+    std::set<std::string> layout_down_;          // 配列が受け持って押したままのキー (離したときも食べる)
+    std::unique_ptr<fcitx::EventSourceTime> layout_timer_;   // 同時押しの待ちの時間切れ
+    void useLayout(const std::string& name);
+    bool layoutKey(fcitx::KeyEvent& event);       // 配列が受け持ったら true
+    void layoutApply(const std::vector<Layout::Out>& outs);
+    void layoutArm();
 };
 
 class ShuntiEngine : public fcitx::InputMethodEngineV2 {
@@ -108,6 +126,8 @@ public:
     Core& core();
     void applyConfig(Composer& c) const;
     void useModel();   // 設定の変換モデルにする (同じなら何もしない)
+    std::string layoutName() const;   // 設定のキー配列の名前 (none = ふつうのローマ字)
+    fcitx::Instance* instance() const { return instance_; }
     void checkUpdate();   // 新しい版があれば通知で知らせる (1 日 1 回まで、裏で)
 
 private:
