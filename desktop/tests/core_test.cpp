@@ -1066,6 +1066,22 @@ int main(int argc, char** argv) {
     keys(c, "kyou{down}{down}{down}{enter}");
     expect("suggestion via cands", c.take_commit(), first_sugg);
 
+    // ---- 文節の区切りを変えて「きょう」だけにした文節にも日付を出す (選んでも学習しない)
+    {
+        keys(c, "kyouno{sp}{S-left}{sp}");
+        expect("date seg: 区切り", segs_of(c.view()).substr(segs_of(c.view()).size() - 1), u"の");
+        const View& v = c.view();
+        const size_t at = size_t(std::find(v.cands.begin(), v.cands.end(), first_sugg) - v.cands.begin());
+        printf("     date seg: %s, date at %d of %d\n", u8(segs_of(v)).c_str(), int(at), int(v.cands.size()));
+        expect("date seg: 印", at < v.cand_notes.size() ? v.cand_notes[at] : u16(), u"日付");
+        for (size_t i = 0; i < 200 && c.view().text.find(first_sugg) == u16::npos; i++) keys(c, "{down}");
+        keys(c, "{enter}");
+        expect("date seg: 確定", c.take_commit(), first_sugg + u"の");
+        keys(c, "kyou{sp}");
+        if (c.view().text == first_sugg) { printf("FAIL date seg learned\n"); failures++; }
+        keys(c, "{esc}{esc}");
+    }
+
     // ---- 候補の続き: 最後のページまで進むと読み足す (30 件で切れない)
     keys(c, "kou{sp}");
     for (int i = 0; i < 6; i++) keys(c, "{pgdn}");

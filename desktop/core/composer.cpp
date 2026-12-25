@@ -2113,7 +2113,7 @@ u16 Composer::left_context(size_t seg) const {
 
 void Composer::load_cands(size_t i) {
     Seg& s = segs_[i];
-    std::vector<u16> list;
+    std::vector<u16> list, dates;
     if (dict_) for (auto& w : dict_->lookup(s.reading)) push_unique(list, w);
     if (unknown_.enabled() && s.tail_r.empty())
         for (auto& w : unknown_.candidates(s.reading)) push_unique(list, w);
@@ -2123,7 +2123,10 @@ void Composer::load_cands(size_t i) {
         // 自立語だけを変換して付属語をつなぐ (がくせい|です → 学生です・楽聖です・学制です)。
         // 付属語が無い文節 (または分けられない文節) は文節ごと変換する
         u16 head = s.reading.substr(0, s.reading.size() - s.tail_r.size());
-        for (auto& c : conv_->convert(left_context(i), head, kCandidates).cands) push_unique(list, c + s.tail_s);
+        const Conversion hc = conv_->convert(left_context(i), head, kCandidates);
+        for (auto& c : hc.cands) push_unique(list, c + s.tail_s);
+        if (s.tail_r.empty())
+            for (size_t k = 0; k < hc.sugg.size(); k++) if (hc.sugg_kinds[k] == 2) dates.push_back(hc.sugg[k]);
         if (!s.tail_r.empty()) push_unique(list, head + s.tail_s);
         // 付属語まで含めて文節ごと変換した上位も足す (付属語に見えた所が別の語のことがある: せいでしたが → せいで下が。
         // 自立語だけの変換では付属語が固定で出せなかった。ユーザー 2026-10-27)
@@ -2138,6 +2141,16 @@ void Composer::load_cands(size_t i) {
     list.insert(list.begin(), s.surface);
     push_unique(list, s.reading);
     push_unique(list, to_katakana(s.reading));
+    // 日付・時刻: 文節に分けたとき (きょうの → きょう|の) も、文全体の候補と同じ並びで出す (3 番目から交互に、残りは最後に)
+    size_t at = 2;
+    for (auto& d : dates) {
+        if (contains(list, d)) continue;
+        list.insert(list.begin() + long(std::min(at, list.size())), d);
+        at += 2;
+        date_cands_.push_back(d);
+        sugg_set_.push_back(d);
+    }
+    add_datetime(s.reading, list);
     // 言い換え (2026-11-28): 自立語を類義語に替え、付属語はそのまま (宛先に → 送り先に)。2 ページ目の頭に (1 ページ目の候補には混ぜない。
     // 最後に置くと同音の語の後ろの 4 ページ目になって見えなかった)。選んでも学習しない
     s.rephr.clear();
@@ -2805,8 +2818,9 @@ void Composer::rebuild_view() {
             v.cand_open = true;
             v.cands = segs_[focus_].cands;
             const Seg& fs = segs_[focus_];
-            if (segs_.size() == 1 || !fs.rephr.empty())
-                for (auto& x : v.cands) v.cand_notes.push_back(contains(fs.rephr, x) ? u16(u"言い換え") : segs_.size() == 1 ? sugg_note(x) : u16());
+            if (segs_.size() == 1 || !fs.rephr.empty() || !date_cands_.empty())
+                for (auto& x : v.cands)
+                    v.cand_notes.push_back(contains(fs.rephr, x) ? u16(u"言い換え") : segs_.size() == 1 ? sugg_note(x) : contains(date_cands_, x) ? u16(u"日付") : u16());
             v.cand_inferred = unknown_.enabled() ? unknown_.inferred_flags(fs.reading, v.cands) : std::vector<bool>(v.cands.size(), false);
             v.cand_sel = segs_[focus_].sel;
             v.cand_short = segs_[focus_].tree_k;
