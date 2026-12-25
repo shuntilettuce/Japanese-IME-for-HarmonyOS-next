@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <system_error>
+#include <utility>
 
 #include "json.h"
 #include "store.h"
@@ -80,6 +81,12 @@ void read_theme_set(const json::Value* v, ThemeSet& t) {
     read_theme_color(v->get("tip_bg"), t.tip_bg);
     read_theme_color(v->get("tip_border"), t.tip_border);
     read_theme_color(v->get("tip_text"), t.tip_text);
+    for (auto kv : {std::make_pair("win_bg", &t.win_bg), std::make_pair("win_ctrl", &t.win_ctrl),
+                    std::make_pair("win_text", &t.win_text), std::make_pair("win_sel", &t.win_sel)}) {
+        const json::Value* x = v->get(kv.first);
+        if (x && x->type == json::Value::String && x->str.empty()) *kv.second = "";
+        else read_theme_color(x, *kv.second);
+    }
     if (const json::Value* x = v->get("font"); x && x->type == json::Value::String) {
         std::string f = x->str;
         while (!f.empty() && (f.back() == ' ' || f.back() == '\t' || f.back() == '\r' || f.back() == '\n')) f.pop_back();
@@ -120,6 +127,10 @@ std::string theme_set_json(const ThemeSet& t, const std::string& pad) {
     o += line("tip_bg", json::quote(t.tip_bg));
     o += line("tip_border", json::quote(t.tip_border));
     o += line("tip_text", json::quote(t.tip_text));
+    o += line("win_bg", json::quote(t.win_bg));
+    o += line("win_ctrl", json::quote(t.win_ctrl));
+    o += line("win_text", json::quote(t.win_text));
+    o += line("win_sel", json::quote(t.win_sel));
     o += line("font", json::quote(t.font));
     o += line("radius", std::to_string(t.radius));
     o += line("font_scale", std::to_string(t.font_scale));

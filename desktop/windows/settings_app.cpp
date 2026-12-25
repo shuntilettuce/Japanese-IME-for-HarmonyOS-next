@@ -91,14 +91,16 @@ std::wstring W(const u16& s) { return std::wstring(s.begin(), s.end()); }
 u16 U(const std::wstring& s) { return u16(s.begin(), s.end()); }
 std::wstring W8(const std::string& s) { return W(from_utf8(s)); }
 
-constexpr COLORREF DARK_BG = RGB(32, 32, 32);
-constexpr COLORREF DARK_CTRL_BG = RGB(45, 45, 45);
-constexpr COLORREF DARK_LIST_BG = RGB(32, 32, 32);
-constexpr COLORREF DARK_HEADER_BG = RGB(45, 45, 45);
-constexpr COLORREF DARK_HOT_BG = RGB(58, 58, 58);
-constexpr COLORREF DARK_SEL_BG = RGB(0, 120, 215);
-constexpr COLORREF DARK_TEXT = RGB(255, 255, 255);
-constexpr COLORREF DARK_DISABLED = RGB(150, 150, 150);
+// 自分で塗るときの色 (g_dark のとき)。Windows のダークの色、または表示設定の「設定の画面」の色 (refresh_window_colors)
+COLORREF DARK_BG = RGB(32, 32, 32);
+COLORREF DARK_CTRL_BG = RGB(45, 45, 45);
+COLORREF DARK_LIST_BG = RGB(32, 32, 32);
+COLORREF DARK_HEADER_BG = RGB(45, 45, 45);
+COLORREF DARK_HOT_BG = RGB(58, 58, 58);
+COLORREF DARK_SEL_BG = RGB(0, 120, 215);
+COLORREF DARK_TEXT = RGB(255, 255, 255);
+COLORREF DARK_DISABLED = RGB(150, 150, 150);
+bool g_native_dark = false;   // 部品に Windows のダークの見た目 (DarkMode_*) を使う。自分の色が明るいときは使わない
 
 bool os_apps_dark() {
     DWORD v = 1, n = sizeof v;
@@ -107,10 +109,56 @@ bool os_apps_dark() {
     return v == 0;
 }
 
-HBRUSH dark_bg_brush() { static HBRUSH b = CreateSolidBrush(DARK_BG); return b; }
-HBRUSH dark_ctrl_brush() { static HBRUSH b = CreateSolidBrush(DARK_CTRL_BG); return b; }
-HBRUSH dark_list_brush() { static HBRUSH b = CreateSolidBrush(DARK_LIST_BG); return b; }
-HBRUSH dark_header_brush() { static HBRUSH b = CreateSolidBrush(DARK_HEADER_BG); return b; }
+// 色が変わったら作り直すブラシ
+HBRUSH cached_brush(HBRUSH& b, COLORREF& have, COLORREF want) {
+    if (!b || have != want) { if (b) DeleteObject(b); b = CreateSolidBrush(want); have = want; }
+    return b;
+}
+HBRUSH dark_bg_brush() { static HBRUSH b = nullptr; static COLORREF c = 0; return cached_brush(b, c, DARK_BG); }
+HBRUSH dark_ctrl_brush() { static HBRUSH b = nullptr; static COLORREF c = 0; return cached_brush(b, c, DARK_CTRL_BG); }
+HBRUSH dark_list_brush() { static HBRUSH b = nullptr; static COLORREF c = 0; return cached_brush(b, c, DARK_LIST_BG); }
+HBRUSH dark_header_brush() { static HBRUSH b = nullptr; static COLORREF c = 0; return cached_brush(b, c, DARK_HEADER_BG); }
+
+COLORREF mix_color(COLORREF a, COLORREF b, int t256) {   // a と b を t256/256 で混ぜる
+    auto m = [&](int x, int y) { return x + (y - x) * t256 / 256; };
+    return RGB(m(GetRValue(a), GetRValue(b)), m(GetGValue(a), GetGValue(b)), m(GetBValue(a), GetBValue(b)));
+}
+bool color_is_dark(COLORREF c) { return GetRValue(c) * 299 + GetGValue(c) * 587 + GetBValue(c) * 114 < 128000; }
+
+// 表示設定が「カスタム」で「設定の画面」の色があればその色で、無ければ Windows のダーク (アプリのモード) に合わせて塗る
+void refresh_window_colors() {
+    const bool sys = os_apps_dark();
+    const ThemeSet& ts = active_theme_set(g_s.theme, g_s.theme_custom, sys);
+    auto col = [](const std::string& hex, COLORREF& out) {
+        int r = 0, g = 0, b = 0;
+        if (hex.empty() || !theme_parse_color(hex, r, g, b)) return false;
+        out = RGB(r, g, b);
+        return true;
+    };
+    COLORREF bg = sys ? RGB(32, 32, 32) : GetSysColor(COLOR_BTNFACE);
+    const bool custom = g_s.theme == "custom" && col(ts.win_bg, bg);
+    g_dark = sys || custom;
+    if (!custom) {
+        DARK_BG = RGB(32, 32, 32); DARK_CTRL_BG = RGB(45, 45, 45); DARK_LIST_BG = RGB(32, 32, 32);
+        DARK_HEADER_BG = RGB(45, 45, 45); DARK_HOT_BG = RGB(58, 58, 58); DARK_SEL_BG = RGB(0, 120, 215);
+        DARK_TEXT = RGB(255, 255, 255); DARK_DISABLED = RGB(150, 150, 150);
+        g_native_dark = sys;
+        return;
+    }
+    const bool dk = color_is_dark(bg);
+    COLORREF text = dk ? RGB(255, 255, 255) : RGB(0, 0, 0);
+    col(ts.win_text, text);
+    COLORREF ctrl = mix_color(bg, text, 20);
+    col(ts.win_ctrl, ctrl);
+    COLORREF sel = RGB(0, 120, 215);
+    col(ts.win_sel, sel);
+    DARK_BG = bg; DARK_LIST_BG = bg; DARK_CTRL_BG = ctrl; DARK_HEADER_BG = ctrl;
+    DARK_HOT_BG = mix_color(bg, text, 40); DARK_SEL_BG = sel; DARK_TEXT = text; DARK_DISABLED = mix_color(text, bg, 110);
+    g_native_dark = dk;
+}
+
+// 部品の見た目の名前。自分の色が明るいときは Windows の明るい見た目のまま
+const wchar_t* dm_theme(const wchar_t* dark_name) { return g_native_dark ? dark_name : nullptr; }
 
 bool has_prop(HWND h, const wchar_t* name) { return h && GetPropW(h, name) != nullptr; }
 void mark_prop(HWND h, const wchar_t* name) { if (h) SetPropW(h, name, reinterpret_cast<HANDLE>(1)); }
@@ -199,15 +247,15 @@ void apply_control_theme(HWND c) {
                 t == BS_AUTORADIOBUTTON || t == BS_3STATE || t == BS_AUTO3STATE)
                 SetWindowTheme(c, L"", L"");
             else
-                SetWindowTheme(c, L"DarkMode_Explorer", nullptr);
+                SetWindowTheme(c, dm_theme(L"DarkMode_Explorer"), nullptr);
             themed = true;
         }
     } else if (!lstrcmpiW(cls, L"Edit") || !lstrcmpiW(cls, WC_COMBOBOXW)) {
-        SetWindowTheme(c, L"DarkMode_CFD", nullptr);
+        SetWindowTheme(c, dm_theme(L"DarkMode_CFD"), nullptr);
         themed = true;
     } else if (!lstrcmpiW(cls, WC_LISTVIEWW)) {
-        SetWindowTheme(c, L"DarkMode_Explorer", nullptr);
-        if (HWND hdr = ListView_GetHeader(c)) SetWindowTheme(hdr, L"DarkMode_ItemsView", nullptr);
+        SetWindowTheme(c, dm_theme(L"DarkMode_Explorer"), nullptr);
+        if (HWND hdr = ListView_GetHeader(c)) SetWindowTheme(hdr, dm_theme(L"DarkMode_ItemsView"), nullptr);
         ListView_SetBkColor(c, DARK_LIST_BG);
         ListView_SetTextBkColor(c, DARK_LIST_BG);
         ListView_SetTextColor(c, DARK_TEXT);
@@ -217,10 +265,10 @@ void apply_control_theme(HWND c) {
         }
         themed = true;
     } else if (!lstrcmpiW(cls, L"SysHeader32")) {
-        SetWindowTheme(c, L"DarkMode_ItemsView", nullptr);
+        SetWindowTheme(c, dm_theme(L"DarkMode_ItemsView"), nullptr);
         themed = true;
     } else if (!lstrcmpiW(cls, L"ListBox") || !lstrcmpiW(cls, L"SysTreeView32") || !lstrcmpiW(cls, L"ScrollBar")) {
-        SetWindowTheme(c, L"DarkMode_Explorer", nullptr);
+        SetWindowTheme(c, dm_theme(L"DarkMode_Explorer"), nullptr);
         themed = true;
     }
     if (themed) {
@@ -248,9 +296,9 @@ void apply_window_theme(HWND h) {
         return;
     }
     mark_prop(h, L"shunti_dark_win");
-    const BOOL on = TRUE;
+    const BOOL on = g_native_dark ? TRUE : FALSE;
     DwmSetWindowAttribute(h, 20, &on, sizeof on);
-    SetWindowTheme(h, L"DarkMode_Explorer", nullptr);
+    SetWindowTheme(h, dm_theme(L"DarkMode_Explorer"), nullptr);
     EnumChildWindows(h, apply_child_theme, 0);
     InvalidateRect(h, nullptr, TRUE);
     RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
@@ -286,7 +334,7 @@ LRESULT handle_ctl_color(HWND h, UINT m, WPARAM w, LPARAM l) {
 bool dark_proc_message(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT& out) {
     if (m == WM_SETTINGCHANGE) {
         if (l && lstrcmpiW(reinterpret_cast<LPCWSTR>(l), L"ImmersiveColorSet") == 0) {
-            g_dark = os_apps_dark();
+            refresh_window_colors();
             apply_window_theme(h);
             out = 0;
             return true;
@@ -1823,7 +1871,13 @@ LRESULT CALLBACK adv_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_COMMAND) {
         int id = LOWORD(w), code = HIWORD(w);
         if (id == ADV_CLOSE || id == IDCANCEL) DestroyWindow(h);
-        else if ((id == ADV_NUMPAD || id == ADV_PAGE || id == ADV_APPOPEN || id == ADV_THEME || id == ADV_TYPOLV) && code == CBN_SELCHANGE) adv_save();
+        else if ((id == ADV_NUMPAD || id == ADV_PAGE || id == ADV_APPOPEN || id == ADV_THEME || id == ADV_TYPOLV) && code == CBN_SELCHANGE) {
+            adv_save();
+            if (id == ADV_THEME) {   // カスタムに替えた・外したら、設定の画面の色も替える
+                refresh_window_colors();
+                EnumThreadWindows(GetCurrentThreadId(), [](HWND w, LPARAM) -> BOOL { apply_window_theme(w); return TRUE; }, 0);
+            }
+        }
         else if (id == ADV_THEME_EDIT) open_theme_editor();
         else if ((id == ADV_CTXL || id == ADV_CTXR) && code == EN_CHANGE) adv_save();
         else if (id == ADV_ICON) reregister_icon();
@@ -2133,7 +2187,7 @@ ThemeCustom g_te_theme;
 int g_te_set = 0;                // 0 = ライト、1 = ダーク
 bool g_te_loading = false;
 constexpr int TE_CONTENT_W = 760;
-constexpr int TE_CONTENT_H = 500;
+constexpr int TE_CONTENT_H = 610;
 constexpr DWORD TE_STYLE = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX;
 enum {
     TE_PREVIEW = 900, TE_LIGHT, TE_DARK, TE_PREVIEW_LABEL,
@@ -2148,6 +2202,13 @@ const TeColorDef TE_COLORS[] = {
     {330, &ThemeSet::sel_text}, {331, &ThemeSet::accent},   {332, &ThemeSet::border},
 };
 constexpr int TE_COLOR_N = int(sizeof(TE_COLORS) / sizeof(TE_COLORS[0]));
+// 設定の画面の色 (12/25)。空 = Windows に合わせる。右クリックで空に戻す
+const TeColorDef TE_WIN_COLORS[] = {
+    {365, &ThemeSet::win_bg}, {366, &ThemeSet::win_ctrl}, {367, &ThemeSet::win_text}, {368, &ThemeSet::win_sel},
+};
+constexpr int TE_WIN_N = int(sizeof(TE_WIN_COLORS) / sizeof(TE_WIN_COLORS[0]));
+constexpr int TE_WIN0 = 960;
+constexpr int TE_WIN_RESET = 970;
 
 ThemeSet& te_cur() { return g_te_set == 1 ? g_te_theme.dark : g_te_theme.light; }
 const ThemeSet& te_cur_const() { return g_te_set == 1 ? g_te_theme.dark : g_te_theme.light; }
@@ -2175,6 +2236,11 @@ void te_refresh_controls(HWND h) {
         const std::wstring hex = W8(ts.*(TE_COLORS[i].field));
         SetDlgItemTextW(h, TE_COLOR0 + i, hex.c_str());
         if (HWND c = GetDlgItem(h, TE_COLOR0 + i)) InvalidateRect(c, nullptr, TRUE);
+    }
+    for (int i = 0; i < TE_WIN_N; i++) {
+        const std::string& v = ts.*(TE_WIN_COLORS[i].field);
+        SetDlgItemTextW(h, TE_WIN0 + i, v.empty() ? T(369) : W8(v).c_str());
+        if (HWND c = GetDlgItem(h, TE_WIN0 + i)) InvalidateRect(c, nullptr, TRUE);
     }
     const std::wstring face = ts.font.empty() ? std::wstring(theme_default_face()) : W8(ts.font);
     SetDlgItemTextW(h, TE_FONT_LABEL, (face + L"  " + std::to_wstring(ts.font_scale) + L"%").c_str());
@@ -2237,6 +2303,24 @@ void te_choose_color(HWND h, int idx) {
     SetDlgItemTextW(h, TE_COLOR0 + idx, W8(field).c_str());
     if (HWND c = GetDlgItem(h, TE_COLOR0 + idx)) InvalidateRect(c, nullptr, TRUE);
     if (g_te_preview) InvalidateRect(g_te_preview, nullptr, FALSE);
+}
+
+void te_choose_win_color(HWND h, int idx) {   // 設定の画面の色。空 (Windows に合わせる) のときは今の画面の色から始める
+    if (idx < 0 || idx >= TE_WIN_N) return;
+    std::string& field = te_cur().*(TE_WIN_COLORS[size_t(idx)].field);
+    COLORREF init = idx == 0 ? DARK_BG : idx == 1 ? DARK_CTRL_BG : idx == 2 ? DARK_TEXT : DARK_SEL_BG;
+    if (!g_dark) init = idx == 0 ? GetSysColor(COLOR_BTNFACE) : idx == 1 ? GetSysColor(COLOR_WINDOW) : idx == 2 ? GetSysColor(COLOR_WINDOWTEXT) : GetSysColor(COLOR_HIGHLIGHT);
+    int r = 0, g = 0, b = 0;
+    if (theme_parse_color(field, r, g, b)) init = RGB(r, g, b);
+    static COLORREF custom[16] = {};
+    CHOOSECOLORW cc = {sizeof cc};
+    cc.hwndOwner = h;
+    cc.rgbResult = init;
+    cc.lpCustColors = custom;
+    cc.Flags = CC_FULLOPEN | CC_RGBINIT | CC_ANYCOLOR;
+    if (!ChooseColorW(&cc)) return;
+    field = theme_color_hex(GetRValue(cc.rgbResult), GetGValue(cc.rgbResult), GetBValue(cc.rgbResult));
+    te_refresh_controls(h);
 }
 
 void te_choose_font(HWND h) {
@@ -2312,6 +2396,14 @@ void te_build_controls(HWND h) {
     num(334, 186, fy + 58, TE_SPACING);
     num(335, 16, fy + 88, TE_SCALE);
     num(336, 186, fy + 88, TE_OPACITY);
+    const int wy = 426;   // 設定の画面の色
+    make(L"STATIC", T(364), 0, 16, wy + 2, 140, 20, 0);
+    make(L"BUTTON", T(369), BS_PUSHBUTTON | WS_TABSTOP, 160, wy - 2, 170, 24, TE_WIN_RESET);
+    for (int i = 0; i < TE_WIN_N; i++) {
+        const int ry = wy + 24 + i * 27;
+        make(L"STATIC", T(TE_WIN_COLORS[i].label), 0, 16, ry + 2, 140, 20, 0);
+        make(L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, 160, ry, 170, 24, TE_WIN0 + i);
+    }
     static bool reg = false;
     if (!reg) {
         WNDCLASSEXW wc = {sizeof wc};
@@ -2324,11 +2416,11 @@ void te_build_controls(HWND h) {
     }
     g_te_preview = CreateWindowExW(WS_EX_CLIENTEDGE, L"ShuntiImeThemePreview", L"", WS_CHILD | WS_VISIBLE, S(360), S(56), S(388), S(388), h,
                                    reinterpret_cast<HMENU>(INT_PTR(TE_PREVIEW)), GetModuleHandleW(nullptr), nullptr);
-    make(L"BUTTON", T(339), BS_PUSHBUTTON | WS_TABSTOP, 16, 462, 120, 25, TE_RESET);
-    make(L"BUTTON", T(341), BS_PUSHBUTTON | WS_TABSTOP, 146, 462, 90, 25, TE_EXPORT);
-    make(L"BUTTON", T(342), BS_PUSHBUTTON | WS_TABSTOP, 246, 462, 90, 25, TE_IMPORT);
-    make(L"BUTTON", T(340), BS_DEFPUSHBUTTON | WS_TABSTOP, 554, 462, 90, 25, TE_SAVE);
-    make(L"BUTTON", T(71), BS_PUSHBUTTON | WS_TABSTOP, 654, 462, 90, 25, TE_CLOSE);
+    make(L"BUTTON", T(339), BS_PUSHBUTTON | WS_TABSTOP, 16, 572, 120, 25, TE_RESET);
+    make(L"BUTTON", T(341), BS_PUSHBUTTON | WS_TABSTOP, 146, 572, 90, 25, TE_EXPORT);
+    make(L"BUTTON", T(342), BS_PUSHBUTTON | WS_TABSTOP, 246, 572, 90, 25, TE_IMPORT);
+    make(L"BUTTON", T(340), BS_DEFPUSHBUTTON | WS_TABSTOP, 554, 572, 90, 25, TE_SAVE);
+    make(L"BUTTON", T(71), BS_PUSHBUTTON | WS_TABSTOP, 654, 572, 90, 25, TE_CLOSE);
     g_wnd = keep;
     g_te_loading = false;
     te_refresh_controls(h);
@@ -2355,6 +2447,9 @@ void te_save(HWND h) {
         return;
     }
     if (g_adv && IsWindow(g_adv)) SendDlgItemMessageW(g_adv, ADV_THEME, CB_SETCURSEL, 3, 0);
+    // 設定の画面の色をすぐ変える (開いている自分の窓を全部塗り直す)
+    refresh_window_colors();
+    EnumThreadWindows(GetCurrentThreadId(), [](HWND w, LPARAM) -> BOOL { apply_window_theme(w); return TRUE; }, 0);
 }
 
 void te_export(HWND h) {
@@ -2436,12 +2531,14 @@ LRESULT CALLBACK te_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     if (m == WM_DRAWITEM) {
         auto* di = reinterpret_cast<DRAWITEMSTRUCT*>(l);
-        if (di && di->CtlID >= TE_COLOR0 && di->CtlID < TE_COLOR0 + TE_COLOR_N) {
-            const int idx = int(di->CtlID - TE_COLOR0);
-            const std::string& hex = te_cur_const().*(TE_COLORS[size_t(idx)].field);
+        const bool win = di && di->CtlID >= TE_WIN0 && di->CtlID < UINT(TE_WIN0 + TE_WIN_N);
+        if (di && ((di->CtlID >= TE_COLOR0 && di->CtlID < TE_COLOR0 + TE_COLOR_N) || win)) {
+            const std::string& hex = win ? te_cur_const().*(TE_WIN_COLORS[size_t(di->CtlID - TE_WIN0)].field)
+                                         : te_cur_const().*(TE_COLORS[size_t(di->CtlID - TE_COLOR0)].field);
             int r = 0, g = 0, b = 0;
-            // 値は settings と同じ #RRGGBB にそろえてある
-            theme_parse_color(hex, r, g, b);
+            // 値は settings と同じ #RRGGBB にそろえてある。設定の画面の色が空なら「Windows に合わせる」
+            if (hex.empty()) { const COLORREF f = GetSysColor(COLOR_BTNFACE); r = GetRValue(f); g = GetGValue(f); b = GetBValue(f); }
+            else theme_parse_color(hex, r, g, b);
             RECT rc = di->rcItem;
             HBRUSH br = CreateSolidBrush(RGB(r, g, b));
             FillRect(di->hDC, &rc, br);
@@ -2450,7 +2547,7 @@ LRESULT CALLBACK te_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             const int lum = (r * 299 + g * 587 + b * 114) / 1000;
             SetTextColor(di->hDC, lum > 150 ? RGB(0x1C, 0x1C, 0x1E) : RGB(0xFF, 0xFF, 0xFF));
             HGDIOBJ oldf = SelectObject(di->hDC, g_font);
-            const std::wstring sw = W8(hex);
+            const std::wstring sw = hex.empty() ? std::wstring(T(369)) : W8(hex);
             RECT tr = rc;
             DrawTextW(di->hDC, sw.c_str(), -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
             SelectObject(di->hDC, oldf);
@@ -2472,6 +2569,12 @@ LRESULT CALLBACK te_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_COMMAND) {
         const int id = LOWORD(w), code = HIWORD(w);
         if (id >= TE_COLOR0 && id < TE_COLOR0 + TE_COLOR_N && code == BN_CLICKED) te_choose_color(h, id - TE_COLOR0);
+        else if (id >= TE_WIN0 && id < TE_WIN0 + TE_WIN_N && code == BN_CLICKED) te_choose_win_color(h, id - TE_WIN0);
+        else if (id == TE_WIN_RESET && code == BN_CLICKED) {
+            ThemeSet& ts = te_cur();
+            for (int i = 0; i < TE_WIN_N; i++) (ts.*(TE_WIN_COLORS[i].field)).clear();
+            te_refresh_controls(h);
+        }
         else if ((id == TE_LIGHT || id == TE_DARK) && code == BN_CLICKED) {
             g_te_set = id == TE_DARK ? 1 : 0;
             te_refresh_controls(h);
@@ -2681,8 +2784,8 @@ void build() {
     make(L"BUTTON", T(303), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 404, 430, 22, ID_VOICEAUTO);   // 声の入力: 無音で自動確定 (12/09)
     make(L"STATIC", T(361), 0, 24, y + 432, 170, 20, 0);
     combo(200, y + 428, 250, ID_VOICEHOLD, {T(362), T(363)});
-    make(L"BUTTON", T(305), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 456, 300, 22, ID_VOICELEARN);   // 声の入力の学習 (β、12/09)
-    make(L"BUTTON", T(306), BS_PUSHBUTTON | WS_TABSTOP, 330, y + 454, 140, 25, ID_VOICERESET);
+    make(L"BUTTON", T(305), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 456, 280, 22, ID_VOICELEARN);   // 声の入力の学習 (β、12/09)
+    make(L"BUTTON", T(306), BS_PUSHBUTTON | WS_TABSTOP, 310, y + 454, 140, 25, ID_VOICERESET);
     make(L"BUTTON", T(308), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 483, 430, 22, ID_MODETIP);   // かな・英数の切り替えの表示 (12/10)
     y += 520;
 
@@ -2833,6 +2936,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             // 読み直さないと、次にチェックを押したとき古い値でまとめて書き戻していた (切り替えが効かない・戻る)
             if (LOWORD(w) != WA_INACTIVE) {
                 load_settings(g_dir / L"settings.json", g_s);
+    refresh_window_colors();
                 show_settings();
             }
             return DefWindowProcW(h, m, w, l);

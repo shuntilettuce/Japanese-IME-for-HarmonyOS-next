@@ -88,6 +88,8 @@ struct ThemeSet {
     int font_scale = 100;                // 字の大きさ (%)
     int opacity = 100;                   // 窓の不透明さ (%)
     int row_spacing = 8;                 // 候補の行の間 (96 dpi の px。旧来の 8)
+    // 設定の画面の色 (12/25)。空 = Windows に合わせる
+    std::string win_bg, win_ctrl, win_text, win_sel;
 };
 inline ThemeSet theme_default_light() { return ThemeSet(); }
 inline ThemeSet theme_default_dark() {
