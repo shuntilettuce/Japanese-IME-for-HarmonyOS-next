@@ -326,6 +326,7 @@ STDMETHODIMP TextService::ActivateEx(ITfThreadMgr* tm, TfClientId cid, DWORD) {
     ComPtr<ITfLangBarItemMgr> lbm;
     if (SUCCEEDED(tm_->QueryInterface(IID_PPV_ARGS(&lbm)))) lbm->AddItem(langbar_);
     create_voice_inbox();
+    preload_voice();
 
     // このソフトで前に使ったときの状態 (終了時・切り替え時に覚える)。初めてのソフトは設定 (初めて使うソフト: オン/オフ)
     Settings st;   // Core はまだ作らない (起動を軽く) ので、設定は直接読む

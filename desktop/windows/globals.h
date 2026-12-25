@@ -88,6 +88,7 @@ void open_clip_history();
 bool voice_available();
 void open_voice(bool toggle = false, const RECT* at = nullptr, HWND inbox = nullptr);
 // 長押しの割り当て (Ctrl 長押しなど) から: start = 押した間だけ録音を始める、end = 離して止める
+void preload_voice();
 void open_voice_hold(bool start, const RECT* at = nullptr, HWND inbox = nullptr);
 void start_clip_listener();
 

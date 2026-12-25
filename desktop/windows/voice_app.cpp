@@ -1996,7 +1996,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     dark_caption();
     g_dark = read_dark();
     if (g_mini && !g_inline) { g_fancy = read_setting("cand_tree"); apply_style(); g_need_h = px(34); place_mini(); }
-    if (!g_inline) ShowWindow(g_wnd, SW_SHOWNOACTIVATE);
+    if (!g_inline && !wcsstr(GetCommandLineW(), L"--preload")) ShowWindow(g_wnd, SW_SHOWNOACTIVATE);   // --preload: 見えないまま待つ
     load_async();
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0) > 0) {

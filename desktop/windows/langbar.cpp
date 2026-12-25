@@ -45,7 +45,33 @@ bool voice_available() {
 }
 // toggle = ショートカットキーから: 窓が開いていれば録音の開始・停止、無ければ開く
 // at = 入力欄のカーソルの四角 (あれば、その近くに小さい窓で出す)
+// 開いている声の入力の窓に直接知らせる (新しいプロセスを起こすと 1 秒以上かかって、長押しが 2 秒ほどに感じた。12/25)
+// voice_app.cpp の WM_APP + 4・7・8・9 と同じ。2 つ目のプロセスが送っていた中身をそのまま送る
+static bool voice_direct(const wchar_t* kind, const RECT* at, HWND inbox) {
+    HWND w = FindWindowW(L"shunti_voice", nullptr);
+    if (!w) return false;
+    const bool end = !lstrcmpW(kind, L"hold_end");
+    if (!end) {
+        DWORD_PTR res = 0;
+        SendMessageTimeoutW(w, WM_APP + 9, 0, LPARAM(inbox), SMTO_ABORTIFHUNG | SMTO_BLOCK, 500, &res);
+    }
+    if (!end && !inbox && !at) ShowWindow(w, SW_SHOWNOACTIVATE);
+    const LPARAM lp = at ? MAKELPARAM(WORD(short(at->left)), WORD(short(at->bottom))) : 0;
+    const WPARAM wp = at ? WPARAM(WORD(short(at->top))) : 0;
+    if (!lstrcmpW(kind, L"toggle")) PostMessageW(w, WM_APP + 4, wp, lp);
+    else if (!lstrcmpW(kind, L"hold_start")) PostMessageW(w, WM_APP + 7, wp, lp);
+    else if (end) PostMessageW(w, WM_APP + 8, 0, 0);
+    return true;
+}
+
+// 声の入力の窓を先に (見えないまま) 起こしておく。最初の長押しで読み込みを待たせない
+void preload_voice() {
+    if (!voice_available() || FindWindowW(L"shunti_voice", nullptr)) return;
+    ShellExecuteW(nullptr, L"open", (module_dir() / L"shunti_voice.exe").c_str(), L"--preload", nullptr, SW_HIDE);
+}
+
 void open_voice(bool toggle, const RECT* at, HWND inbox) {
+    if (toggle && voice_direct(L"toggle", at, inbox)) return;
     std::wstring exe = (module_dir() / L"shunti_voice.exe").wstring();
     std::wstring args = toggle ? L"--toggle" : L"";
     if (at) args += L" --at " + std::to_wstring(at->left) + L"," + std::to_wstring(at->top) + L"," + std::to_wstring(at->right) + L"," + std::to_wstring(at->bottom);
@@ -53,6 +79,7 @@ void open_voice(bool toggle, const RECT* at, HWND inbox) {
     ShellExecuteW(nullptr, L"open", exe.c_str(), args.empty() ? nullptr : args.c_str(), nullptr, SW_SHOWNOACTIVATE);
 }
 void open_voice_hold(bool start, const RECT* at, HWND inbox) {
+    if (voice_direct(start ? L"hold_start" : L"hold_end", start ? at : nullptr, start ? inbox : nullptr)) return;
     std::wstring exe = (module_dir() / L"shunti_voice.exe").wstring();
     std::wstring args = start ? L"--hold-start" : L"--hold-end";
     if (start && at) args += L" --at " + std::to_wstring(at->left) + L"," + std::to_wstring(at->top) + L"," + std::to_wstring(at->right) + L"," + std::to_wstring(at->bottom);
