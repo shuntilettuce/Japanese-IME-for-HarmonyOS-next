@@ -12,18 +12,20 @@ import { promptAction } from '@kit.ArkUI';
 import { JapaneseConverter, toKatakana, toHalfKatakana } from './JapaneseConverter';
 import { KanaKanjiConverter } from './KanaKanjiConverter';
 import { UserDictStore } from './UserDictStore';
+import type { UserDictData, UserDictWordPair } from './UserDictStore';
 import { UserPosStore } from './UserPosStore';
 import type { UserPosEntry, PosKind, VerbGroup } from './ConjugationEngine';
 import { SettingsStore, KeyboardSettings, isDarkFromConfiguration, isDarkFromResourceManager, resolveIsDark } from './SettingsStore';
 import { findPredictiveCompletion } from './PredictivePhrases';
 import { NextWordPredictor } from './NextWordPredictor';
 import { PredictiveConversion } from './PredictiveConversion';
-import { UnknownWordLearner, inferredNotice } from './UnknownWordLearner';
-import type { LearnedStore } from './UnknownWordLearner';
+import { UnknownWordLearner, inferredNotice, UNKNOWN_WORD_PACK } from './UnknownWordLearner';
+import type { LearnedStore, LearnedWordPair } from './UnknownWordLearner';
 import { ShortTermMemory } from './ShortTermMemory';
 // デバッグビルドでだけ記録する (BuildProfile.DEBUG に連動、InputLog.ets 冒頭参照)。
 import { InputLog, DEBUG_INPUT_LOG, SECURE_PATTERNS } from './InputLog';
 import { SuppressedCandidates, SUPPRESSED_STORE, SUPPRESSED_KEY } from './SuppressedCandidates';
+import { splitCompound } from './CompoundSplit';
 import { DateTimePredictor } from './DateTimePredictor';
 import { NumberFormatter } from './NumberFormatter';
 import { bracketVariants } from './Brackets';
@@ -445,6 +447,8 @@ export class InputHandler {
   // bunsetsu state
   private bSegs: string[] = [];
   private bChosen: string[] = [];
+  private bTails: string[] = [];          // 文節の末尾の付属語 (かなだけの語をまとめた分) の読み
+  private bNonLearning: string[][] = [];  // 文節ごとの、選んでも学習しない候補 (日付・数字・絵文字・提案)
   private bCur: number = 0;
   // 打鍵が続いている間は、候補列の「おまけ」(同音語の差し替え・区切り違いの
   // 別解) の計算を飛ばす。どちらも候補0を変えず、位置1以降を足すだけなのに
@@ -855,6 +859,10 @@ export class InputHandler {
   private unknownWordDirty: boolean = false;
   // 登録したそのままのユーザー辞書 (活用展開する前)。設定パネルの一覧用。
   private userDictRaw: Record<string, string[]> = {};
+  // ユーザー辞書のパック (「よみ\t表記」-> パック名)
+  private userDictPacks: Record<string, string> = {};
+  // 設定「未知語を覚える」を読み込み済みか (読み込み前の既定値で移行しない)
+  private learnUnknownReady: boolean = false;
   // 辞書の自由入力中に、確定文字の送り先を切り替えるための印。
   // '' = ホストアプリ / 'yomi' | 'word' = パネル内のその欄。
   private captureTarget: string = '';
@@ -980,6 +988,7 @@ export class InputHandler {
         try {
           const data = JSON.parse(String(val)) as LearnedStore;
           UnknownWordLearner.setLearned(data);
+          if (this.learnUnknownReady) { UnknownWordLearner.registerLearnedWords(); }
         } catch (_e) {
           InputHandler.keepBroken(this.unknownWordPrefs, val);
         }
@@ -1039,6 +1048,9 @@ export class InputHandler {
         }
       }, 10000);
       this.publishPendingInferred();
+    };
+    UnknownWordLearner.onRegister = (pairs: LearnedWordPair[]) => {
+      this.registerLearnedPairs(pairs);
     };
     // 必ず最後。収集の初期化で例外が出ても、上の本来の初期化を巻き込まない。
     this.setupInputLog(ctx);
@@ -1125,9 +1137,9 @@ export class InputHandler {
     if (!this.imeContext) { return; }
     const ctx = this.imeContext;
     Promise.all([
-      UserDictStore.load(ctx, true),
+      UserDictStore.loadWithPacks(ctx, true),
       UserPosStore.load(ctx, true),
-    ]).then((results: [Record<string, string[]>, Record<string, UserPosEntry>]) => {
+    ]).then((results: [UserDictData, Record<string, UserPosEntry>]) => {
       // Guarded: corrupt/unexpected persisted user data must NEVER take the
       // whole keyboard extension down. buildUserExpansion runs the
       // conjugation engine over on-disk data every launch, so a single bad
@@ -1137,10 +1149,12 @@ export class InputHandler {
       // dictionary rather than crashing — the keyboard still works.
       console.info('shuntiIME reloadUserDict loaded');
       // 設定パネルの「登録済み」一覧が出す元データ (展開前の生の登録内容)。
-      this.userDictRaw = results[0];
+      this.userDictRaw = results[0].words;
+      this.userDictPacks = results[0].packs;
+      this.publishDictRows();
       // 登録した語を AI 変換の網に入れる (AiConverter.setUserDict)
       try {
-        AiConverter.setUserDict(results[0], results[1]);
+        AiConverter.setUserDict(results[0].words, results[1]);
       } catch (e) {
         console.error('shuntiIME reloadUserDict apply failed', JSON.stringify(e));
         AiConverter.setUserDict({}, {});
@@ -1174,6 +1188,7 @@ export class InputHandler {
         this.applyInferReadings(s.inferReadings);
         AppStorage.setOrCreate('voiceEnabled', s.voiceEnabled);
         AppStorage.setOrCreate('voiceLearn', s.voiceLearn);
+        AppStorage.setOrCreate('punctComposing', s.punctComposing);
         // 提案を分ける・英数字キーボードの変換・キーボード内の表示は設定を廃止して決め打ち
         // (ユーザー 2026-10-14「もういらない」。前に保存した値は無視)
         s.separateSuggest = true;
@@ -1711,11 +1726,14 @@ export class InputHandler {
   applyLearnUnknownWords(enabled: boolean): void {
     AppStorage.setOrCreate('learnUnknownWords', enabled);
     UnknownWordLearner.learn = enabled;
+    this.learnUnknownReady = true;
     if (!enabled) {
       this.pendingEditActive = false;
       UnknownWordLearner.cancelInferred();
       this.clearPendingInferred();
       UnknownWordLearner.abandonRun();
+    } else {
+      UnknownWordLearner.registerLearnedWords();
     }
     this.publishDictRows();
   }
@@ -1859,6 +1877,22 @@ export class InputHandler {
     AppStorage.setOrCreate('voiceEnabled', enabled);
     if (enabled) { this.voice?.prepare(); }   // 音素の辞書を前もって作っておく (初回は数十秒かかる)
     if (this.imeContext) { SettingsStore.saveVoiceEnabled(this.imeContext, enabled); }
+  }
+
+  setPunctComposing(enabled: boolean): void {
+    AppStorage.setOrCreate('punctComposing', enabled);
+    if (this.imeContext) { SettingsStore.savePunctComposing(this.imeContext, enabled); }
+  }
+
+  // 句読点のキー。何も打っていない時は、設定「句読点を入力中の文字にする」がオンなら入力中の文字に (続けて打った字と一緒に
+  // 変換・確定する。issue #88)、オフなら前と同じくすぐ確定する (Android 版 handlePunctKey と同じ)
+  handlePunctKey(p: string): void {
+    const state = AppStorage.get<string>('inputState') ?? InputState.IDLE;
+    if (state === InputState.IDLE && AppStorage.get<boolean>('punctComposing') === false) {
+      this.insertText(p);
+    } else {
+      this.handleDirectKana(p);
+    }
   }
 
   setVoiceLearn(enabled: boolean): void {
@@ -2253,6 +2287,8 @@ export class InputHandler {
         const v = entry[surface];
         const count = typeof v === 'number' ? v : v.count;
         if (count < InputHandler.SUGGEST_MIN_COUNT) { continue; }
+        const registered = this.userDictRaw[reading];
+        if (Array.isArray(registered) && registered.indexOf(surface) >= 0) { continue; }
         rows.push(`${reading}\t${surface}\t${count}`);
       }
     }
@@ -2270,7 +2306,10 @@ export class InputHandler {
     const dict = this.userDictRaw;
     const rows: string[] = [];
     for (const reading of Object.keys(dict)) {
-      for (const surface of dict[reading]) { rows.push(`${reading}\t${surface}`); }
+      for (const surface of dict[reading]) {
+        const pack = this.userDictPacks[UserDictStore.packKey(reading, surface)] ?? '';
+        rows.push(`${reading}\t${surface}\t${pack}`);
+      }
     }
     rows.sort();
     return rows;
@@ -2280,6 +2319,23 @@ export class InputHandler {
   publishDictRows(): void {
     AppStorage.setOrCreate('dictSuggestions', this.getUnknownWordSuggestions());
     AppStorage.setOrCreate('dictRegistered', this.getUserDictRows());
+  }
+
+  // 学習した未知語をユーザー辞書の「未知語」パックへ登録する (同じ語は足さない)
+  private registerLearnedPairs(pairs: LearnedWordPair[]): void {
+    if (!this.imeContext || pairs.length === 0) { return; }
+    const ctx = this.imeContext;
+    const items: UserDictWordPair[] = [];
+    for (const p of pairs) {
+      items.push({ reading: p.reading, surface: p.surface });
+    }
+    UserDictStore.addMissing(ctx, items, UNKNOWN_WORD_PACK)
+      .then((added: number) => {
+        if (added > 0) {
+          this.reloadUserDict();
+        }
+      })
+      .catch((e: ESObject) => { console.error('shuntiIME registerLearnedPairs failed', JSON.stringify(e)); });
   }
 
   // 1件を本登録する。拡張自身の preferences に書くので、次の reloadUserDict で
@@ -2650,6 +2706,7 @@ export class InputHandler {
       .then(() => {
         this.clearLearningInMemory(ctx);
         this.userDictRaw = {};
+        this.userDictPacks = {};
         AiConverter.setUserDict({}, {});
         this.publishDictRows();
         this.publishSuppressedRows();
@@ -2702,6 +2759,8 @@ export class InputHandler {
       })
       .then((next: Record<string, string[]>) => {
         this.userDictRaw = next;
+        UnknownWordLearner.forget(reading, surface);
+        this.saveUnknownWords();
         if (SuppressedCandidates.suppress(reading, surface)) {
           this.saveSuppressed();
           this.publishSuppressedRows();
@@ -3418,6 +3477,8 @@ export class InputHandler {
       InputLog.recordBunsetsuCancel(composing);
       this.bSegs = [];
       this.bChosen = [];
+      this.bTails = [];
+      this.bNonLearning = [];
       this.bCur = 0;
       AppStorage.setOrCreate('bunsetsuTexts', [] as string[]);
       AppStorage.setOrCreate('bunsetsuRaw', [] as string[]);
@@ -3837,6 +3898,8 @@ export class InputHandler {
     this.converter.reset();
     this.bSegs = [];
     this.bChosen = [];
+    this.bTails = [];
+    this.bNonLearning = [];
     this.bCur = 0;
     this.composingUndoStack = [];
     this.conversionEnd = tail.length;
@@ -3861,6 +3924,8 @@ export class InputHandler {
     this.clearLiveWait();
     this.bSegs = [];
     this.bChosen = [];
+    this.bTails = [];
+    this.bNonLearning = [];
     this.bCur = 0;
     // NOTE: insertedBuffer is deliberately NOT cleared here. It is a rolling
     // log of characters actually inserted into the field (capped at 50), used
@@ -5369,11 +5434,15 @@ export class InputHandler {
     const top = r.cands.length > 0 ? r.cands[0] : composing;
     this.bSegs = [];
     this.bChosen = [];
+    this.bTails = [];
+    this.bNonLearning = [];
     // 数字にする・打ち間違いを直すなどで 1 位が差し替わると、語の区切りは 1 位と合わない (2000円 に 二千|円 の長さ)。切ると字が欠けるので 1 文節に
     const segLen = r.lens.reduce((sum: number, len: number) => sum + len, 0);
     if (r.ends.length === 0 || segLen !== top.length) {
       this.bSegs.push(composing);
       this.bChosen.push(top);
+      this.bTails.push('');
+      this.bNonLearning.push([]);
       return;
     }
     const kanaOnly = (t: string): boolean => /^[ぁ-ゖー]+$/.test(t);
@@ -5387,26 +5456,189 @@ export class InputHandler {
       if (this.bSegs.length > 0 && kanaOnly(surf) && '、。！？!?'.indexOf(reading) < 0) {
         this.bSegs[this.bSegs.length - 1] += reading;
         this.bChosen[this.bChosen.length - 1] += surf;
+        this.bTails[this.bTails.length - 1] += reading;
       } else {
-        this.bSegs.push(reading);
-        this.bChosen.push(surf);
+        // 辞書の長い複合語は辞書の語ごとに分ける (自然言語処理 → 自然|言語|処理。ユーザー辞書の語は分けない)
+        const parts = this.userDictLookup(reading).indexOf(surf) >= 0 ? undefined :
+          splitCompound(reading, surf, (pr: string, ps: string): boolean => AiConverter.hasWord(pr, ps));
+        const pieces: [string, string][] = parts ?? [[reading, surf]];
+        for (const piece of pieces) {
+          this.bSegs.push(piece[0]);
+          this.bChosen.push(piece[1]);
+          this.bTails.push('');
+          this.bNonLearning.push([]);
+        }
       }
     }
     if (rs < composing.length) {   // 念のため: 区切りが読みの終わりまで届いていなければ、残りを最後の文節に
-      this.bSegs[this.bSegs.length - 1] += composing.slice(rs);
-      this.bChosen[this.bChosen.length - 1] += composing.slice(rs);
+      const rest = composing.slice(rs);
+      this.bSegs[this.bSegs.length - 1] += rest;
+      this.bChosen[this.bChosen.length - 1] += rest;
+      this.bTails[this.bTails.length - 1] += rest;
     }
   }
 
-  // i 番目の文節の候補: 今の表記を先頭に、前の文節 (今の表記) を文脈にして AI 変換した候補
+  // i 番目の文節の読みと、末尾の付属語の読み (かなだけの語をまとめた分)。分からなければ末尾は空
+  private bunsetsuHeadTail(i: number): [string, string] {
+    const seg = i < this.bSegs.length ? this.bSegs[i] : '';
+    const raw = i < this.bTails.length ? this.bTails[i] : '';
+    const known = raw.length > 0 && seg.endsWith(raw);
+    return known ? [seg.slice(0, seg.length - raw.length), raw] : [seg, ''];
+  }
+
+  private userDictLookup(reading: string): string[] {
+    const v = this.userDictRaw[reading];
+    return Array.isArray(v) ? v : [];
+  }
+
+  // i 番目の文節の候補 (日付・数字・ユーザー辞書・学習順・絵文字/顔文字/提案)。今の表記を必ず先頭に、前の文節を文脈にして変換
   private bunsetsuCandidates(i: number): string[] {
     const seg = this.bSegs[i];
+    const pair = this.bunsetsuHeadTail(i);
+    const head = pair[0];
+    const tail = pair[1];
     const ctx = (KanaKanjiConverter.recentContext() + this.bChosen.slice(0, i).join('')).slice(-40);
-    const out: string[] = [this.bChosen[i]];
-    for (const c of AiConverter.convertNow(ctx, seg, 30).cands.concat([seg, KanaKanjiConverter.toKatakana(seg)])) {
-      if (out.indexOf(c) < 0) { out.push(c); }
+    const r = AiConverter.convertNow(ctx, seg, 30);
+    let out: string[] = [];
+    const nonLearning: string[] = [];
+    let insAt = 0;
+    const addUnique = (s: string): void => {
+      if (out.indexOf(s) < 0) { out.push(s); }
+    };
+    const addAt = (s: string, nonLearn: boolean = false): void => {
+      if (out.indexOf(s) < 0) { out.splice(Math.min(insAt, out.length), 0, s); }
+      if (nonLearn && nonLearning.indexOf(s) < 0) { nonLearning.push(s); }
+    };
+    for (const c of r.cands) { addUnique(c); }
+    addUnique(seg);
+    addUnique(KanaKanjiConverter.toKatakana(seg));
+    // 学習した未知語は 1 位のすぐ後ろに (読み全体と、頭+付属語の両方)
+    insAt = out.length > 0 ? 1 : 0;
+    for (const u of UnknownWordLearner.candidates(seg)) { addAt(u); }
+    if (tail.length > 0) {
+      for (const u of UnknownWordLearner.candidates(head)) { addAt(u + tail); }
     }
-    return KanaKanjiConverter.applyLearnedOrder(seg, out);
+    // 日付・時刻と数字の書き換えは 1 位のすぐ後ろに。頭の読みに付属語をつなげて出す (今日の -> 12月25日の)
+    const now = new Date();
+    for (const d of DateTimePredictor.predict(head, now)) { addAt(d + tail, true); }
+    for (const n of NumberFormatter.predict(head)) { addAt(n + tail, true); }
+    if (tail.length > 0) {
+      for (const d of DateTimePredictor.predict(seg, now)) { addAt(d, true); }
+      for (const n of NumberFormatter.predict(seg)) { addAt(n, true); }
+    }
+    // 括弧は全種類 (文全体と同じ読みで引く)
+    const brackets = bracketVariants(seg);
+    if (brackets.length > 0 && brackets[0] === seg) {
+      const rest: string[] = out.filter((c: string) => brackets.indexOf(c) < 0);
+      out = [...brackets, ...rest];
+      insAt = Math.min(insAt, out.length);
+    } else {
+      for (const b of brackets) {
+        const at = out.indexOf(b);
+        if (at >= 0 && at < insAt) { continue; }
+        if (at >= 0) { out.splice(at, 1); }
+        out.splice(Math.min(insAt, out.length), 0, b);
+        insAt += 1;
+      }
+    }
+    out = AiConverter.preferGreetings(seg, out);
+    // ユーザー辞書に登録した語は先頭に (読み全体と、頭+付属語)
+    const user: string[] = [];
+    for (const w of this.userDictLookup(seg)) { if (user.indexOf(w) < 0) { user.push(w); } }
+    if (tail.length > 0) {
+      for (const w of this.userDictLookup(head)) {
+        const x = w + tail;
+        if (user.indexOf(x) < 0) { user.push(x); }
+      }
+    }
+    if (user.length > 0) {
+      const rest: string[] = out.filter((c: string) => user.indexOf(c) < 0);
+      out = [...user, ...rest];
+    }
+    // メールアドレス: @ の後ろにドメインの候補 + 半角 @
+    let emailAt = Math.min(1, out.length);
+    for (const m of emailCompletions(seg)) {
+      if (out.indexOf(m) < 0) {
+        out.splice(Math.min(emailAt, out.length), 0, m);
+        emailAt += 1;
+      }
+    }
+    const fwAt = out.indexOf('＠');
+    if (fwAt >= 0 && out.indexOf('@') < 0) { out.splice(fwAt, 0, '@'); }
+    // エンジンの提案 (絵文字・顔文字・記号・日付・英単語・住所・打ち間違いの直し)。選んでも学習しない
+    const sugg = r.sugg ?? [];
+    const suggKinds = r.suggKinds ?? [];
+    const aiTop = r.cands.length > 0 ? r.cands[0] : '';
+    for (let si = 0; si < sugg.length; si++) {
+      const kind = si < suggKinds.length ? suggKinds[si] : 0;
+      const s = sugg[si];
+      if (kind === 8) { continue; }   // 1 位にした打ち間違いの直し (候補の帯で “ ” に囲む)
+      const x = (kind === 9 && tail.length > 0) ? s + tail : s;
+      addUnique(x);
+      if ((kind === 9 || (x !== aiTop && x !== seg)) && nonLearning.indexOf(x) < 0) { nonLearning.push(x); }
+    }
+    // 学習した順 (文節の読みで。モデルの 1 位を覆さない範囲で)
+    let list: string[] = KanaKanjiConverter.applyLearnedOrder(seg, out);
+    // 準候補も末尾に
+    const quasi = this.bunsetsuQuasi(i);
+    for (const q of quasi) { if (list.indexOf(q) < 0) { list.push(q); } }
+    // 半角カタカナはいちばん後ろに
+    const fullKata = KanaKanjiConverter.toKatakana(seg);
+    const half = toHalfKatakana(fullKata);
+    if (half !== fullKata && list.indexOf(half) < 0) { list.push(half); }
+    // 読みのままの形は 5 番目までに必ず出す (文全体と同じ)
+    const kanaAt = list.indexOf(seg);
+    if (kanaAt > 4) {
+      list.splice(kanaAt, 1);
+      list.splice(4, 0, seg);
+    }
+    // 今の表記は必ず先頭 (選んでいない文節の見た目と揃える)
+    const cur = this.bChosen[i];
+    const curAt = list.indexOf(cur);
+    if (curAt >= 0) { list.splice(curAt, 1); }
+    list.splice(0, 0, cur);
+    if (i < this.bNonLearning.length) { this.bNonLearning[i] = nonLearning; }
+    return list;
+  }
+
+  // i 番目の文節の準候補 (読み全体と、頭+付属語)
+  private bunsetsuQuasi(i: number): string[] {
+    const seg = this.bSegs[i];
+    const pair = this.bunsetsuHeadTail(i);
+    const head = pair[0];
+    const tail = pair[1];
+    const out: string[] = [];
+    for (const q of UnknownWordLearner.quasiCandidates(seg)) {
+      if (out.indexOf(q) < 0) { out.push(q); }
+    }
+    if (tail.length > 0) {
+      for (const q of UnknownWordLearner.quasiCandidates(head)) {
+        const x = q + tail;
+        if (out.indexOf(x) < 0) { out.push(x); }
+      }
+    }
+    return out;
+  }
+
+  // i 番目の文節で text を選んだとき、学習しない候補か (日付・数字・絵文字・顔文字・提案。文全体と同じ決まり)
+  private isNonLearningSegment(i: number, text: string): boolean {
+    if (this.secureField) { return true; }
+    const stored = i < this.bNonLearning.length ? this.bNonLearning[i] : [];
+    if (stored.indexOf(text) >= 0) { return true; }
+    if (i >= this.bSegs.length) { return false; }
+    const seg = this.bSegs[i];
+    const pair = this.bunsetsuHeadTail(i);
+    const head = pair[0];
+    const tail = pair[1];
+    const now = new Date();
+    if (DateTimePredictor.predict(seg, now).indexOf(text) >= 0) { return true; }
+    if (NumberFormatter.predict(seg).indexOf(text) >= 0) { return true; }
+    if (tail.length > 0 && text.endsWith(tail)) {
+      const base = text.slice(0, text.length - tail.length);
+      if (DateTimePredictor.predict(head, now).indexOf(base) >= 0) { return true; }
+      if (NumberFormatter.predict(head).indexOf(base) >= 0) { return true; }
+    }
+    return false;
   }
 
   // Navigate to a specific segment and refresh candidates
@@ -5434,10 +5666,14 @@ export class InputHandler {
       // かなのままの文節 (助詞など) は、その読みの学習があるときだけ数える (recordSegmentedChoice・PC 版と同じ。全部数えると読みの枠を食う)
       const segLeft = KanaKanjiConverter.recentContext() + this.bChosen.slice(0, i).join('');
       const lid = bpw.length === 0 ? -1 : Pos.headLid(bpw, r0);
-      if (this.bSegs[i] === this.bChosen[i]) {
-        KanaKanjiConverter.confirmChoice(this.bSegs[i], this.bChosen[i], segLeft, lid);
-      } else {
-        KanaKanjiConverter.recordChoice(this.bSegs[i], this.bChosen[i], segLeft, lid);
+      const chosen = this.bChosen[i];
+      const nonLearning = this.isNonLearningSegment(i, chosen);
+      if (!nonLearning) {
+        if (this.bSegs[i] === chosen) {
+          KanaKanjiConverter.confirmChoice(this.bSegs[i], chosen, segLeft, lid);
+        } else {
+          KanaKanjiConverter.recordChoice(this.bSegs[i], chosen, segLeft, lid);
+        }
       }
       r0 += this.bSegs[i].length;
       // 「足立レイ」のような、辞書が読み全体では出せず自動で2文節に割れて
@@ -5449,9 +5685,11 @@ export class InputHandler {
       // 「あだちれい」→「足立レイ」の一発候補に昇格しなかった。ここで各
       // セグメントを普通の確定と同じように observe() へ流し込む (run は
       // markSentenceBoundary 等の既存の境界処理でそのうち flush される)。
-      UnknownWordLearner.observe(this.bSegs[i], this.bChosen[i],
-        (r: string, s: string): boolean => this.isKnownConversion(r, s));
-      ShortTermMemory.record(this.bSegs[i], this.bChosen[i]);
+      if (!nonLearning) {
+        UnknownWordLearner.observe(this.bSegs[i], chosen,
+          (r: string, s: string): boolean => this.isKnownConversion(r, s));
+        ShortTermMemory.record(this.bSegs[i], chosen);
+      }
     }
     this.saveUnknownWords();
     const prevRetype = this.retype;
@@ -5467,6 +5705,8 @@ export class InputHandler {
     const words = this.bChosen.slice();
     this.bSegs = [];
     this.bChosen = [];
+    this.bTails = [];
+    this.bNonLearning = [];
     this.bCur = 0;
     this.resetComposition();
     this.saveLearning();
@@ -5500,15 +5740,26 @@ export class InputHandler {
     AppStorage.setOrCreate('bunsetsuCurrent', this.bCur);
     const seg = this.bSegs[this.bCur];
     const cands = SuppressedCandidates.filter(seg, this.bunsetsuCandidates(this.bCur));
+    const pair = this.bunsetsuHeadTail(this.bCur);
+    const head = pair[0];
+    const tail = pair[1];
     const inferred: string[] = [];
     const inferredFlags = UnknownWordLearner.inferredFlags(seg, cands);
     for (let i = 0; i < cands.length; i++) {
-      if (inferredFlags[i]) { inferred.push(cands[i]); }
+      let flag = inferredFlags[i];
+      if (!flag && tail.length > 0 && cands[i].endsWith(tail)) {
+        const base = cands[i].slice(0, cands[i].length - tail.length);
+        if (base.length > 0 && UnknownWordLearner.inferredFlags(head, [base])[0]) { flag = true; }
+      }
+      if (flag) { inferred.push(cands[i]); }
     }
     AppStorage.setOrCreate('inferredCandidateSurfaces', inferred);
+    AppStorage.setOrCreate('quasiCandidateSurfaces', this.bunsetsuQuasi(this.bCur));
     AppStorage.setOrCreate('candidates', cands);
     AppStorage.setOrCreate('selectedCandidateIndex', 0);
     AppStorage.setOrCreate('inputState', InputState.BUNSETSU);
+    // 文節の候補は候補の帯に直接入れるので、文全体の提案は残さない
+    AiConverter.clearSuggestion();
   }
 
   // raw: true は括弧の自動閉じを掛けない (貼り付け・予測タップなど、

@@ -2694,6 +2694,21 @@ struct Romance {
     std::vector<Edge> E;
     int n = 0;
     std::vector<float> q, k;                // エッジごと (エッジの数 × dk)
+    // 表記ごとの点数の表 (12/25 試し): 表記のハッシュ → 上乗せ。語ごとの好みを覚える場所。モデルに依らない (鍵は表記)。
+    // B が空ならオフ (既定)。保存は kkc_romance_table_get/set で別に (size() には入れない)
+    std::vector<float> B;
+    float lr_b = 0;
+    std::vector<uint32_t> hb, hc;           // エッジごとの表の位置 (表記だけ・左の字と表記)。変換のたびに作る
+    float lr_c = 0;                         // 左の字と表記の鍵の学ぶ速さ (0 なら使わない)
+    ustr rd;                                // いまの読み
+    char32_t left = 0;                      // 左の文脈の最後の字
+    char32_t left_of(int s0) const { return s0 > 0 && size_t(s0) <= rd.size() ? rd[size_t(s0 - 1)] : left; }
+    static uint32_t hctx(char32_t l, const ustr& sf) { return (hsurf(sf) ^ (uint32_t(l) * 2654435761u)) * 2246822519u + 0x9E3779B9u; }
+    static uint32_t hsurf(const ustr& sf) {
+        uint32_t h = 2166136261u;
+        for (char32_t ch : sf) { h ^= uint32_t(ch); h *= 16777619u; }
+        return h;
+    }
     size_t size() const { return v.size() + W.size() + A.size() + a.size() + c.size(); }
     void init(int du_, int dk_, const float* Wm) {   // Wm が無いモデル (版 6 まで) は du = 0 で MLP だけ
         du = Wm ? du_ : 0; dk = dk_;
@@ -3109,6 +3124,8 @@ void scores(kkc_engine* E, int rstart, int n, const std::vector<Edge>& ed, std::
         ro.prepare();
         ro.q.resize(ed.size() * size_t(dk));
         ro.k.resize(ed.size() * size_t(dk));
+        ro.hb.assign(ro.B.empty() ? 0 : ed.size(), 0);
+        ro.hc.assign(ro.B.empty() || ro.lr_c <= 0 ? 0 : ed.size(), 0);
     }
     for (size_t i = 0; i < ed.size(); i++) {
         const int a = span_q(ed[i].s, ed[i].e), b = word_k(ed[i]);
@@ -3129,6 +3146,17 @@ void scores(kkc_engine* E, int rstart, int n, const std::vector<Edge>& ed, std::
             ui += ro.extra(q, k, sc, rh.data());
             std::copy(q, q + dk, ro.q.data() + i * size_t(dk));
             std::copy(k, k + dk, ro.k.data() + i * size_t(dk));
+            if (!ro.B.empty()) {
+                const uint32_t mask = uint32_t(ro.B.size() - 1);
+                const uint32_t hpos = Romance::hsurf(ed[i].surf) & mask;
+                ro.hb[i] = hpos;
+                ui += ro.B[hpos];
+                if (ro.lr_c > 0) {
+                    const uint32_t cpos = Romance::hctx(ro.left_of(ed[i].s), ed[i].surf) & mask;
+                    ro.hc[i] = cpos;
+                    ui += ro.B[cpos];
+                }
+            }
         }
         u[i] = ui;
     }
@@ -4296,6 +4324,21 @@ KKC_API void kkc_set_style(kkc_engine* e, const int32_t* fam, int nf, const int3
     for (int c = 0; c < 8; c++) for (int k = 0; k < 2; k++) e->cls_n[c][k] = cls ? cls[c * 2 + k] : 0;
 }
 
+// 打ち間違いの直しで、ユーザー辞書の語を潰さない (ついなちゃん → ちなちゃん のような直しを止める)。
+// 直した区間に重なる読みの部分 (16 字まで) が登録語の読みなら true。システム辞書の語までは見ない: 短い区間はほとんど何かの語なので
+// (え → 絵、じゅたい → 受胎)、直しが大きく減った (12/25 のベンチでキーの打ち間違い 55.5% → 42.8%)。システム辞書の語は AI が比べる
+bool typo_spans_are_words(const Lex&, const UserList& user, const ustr& reading, const std::vector<std::pair<int, int>>& spans) {
+    if (spans.empty() || user.by_r.empty()) return false;
+    const int n = int(reading.size());
+    for (const auto& sp : spans) {
+        if (sp.first < 0 || sp.first >= sp.second || sp.second > n) continue;
+        for (int a = std::max(0, sp.second - 16); a <= sp.first; a++)
+            for (int b = sp.second; b <= std::min(n, a + 16); b++)
+                if (user.by_r.find(reading.substr(size_t(a), size_t(b - a))) != user.by_r.end()) return true;
+    }
+    return false;
+}
+
 KKC_API int kkc_convert(kkc_engine* e, const uint16_t* ctx, int nctx, const uint16_t* kana, int nk,
                         int maxout, int use_model, uint16_t* out, int cap) {
     if (!e) return -2;
@@ -4430,6 +4473,8 @@ KKC_API int kkc_convert(kkc_engine* e, const uint16_t* ctx, int nctx, const uint
         encode(e, tok, seg);
         e->times[2] = ms_since(t0);
         t0 = std::chrono::steady_clock::now();
+        e->ro.rd = r;   // 表記の表の左の文脈 (読みの前の字・左の文脈の最後の字) に使う
+        e->ro.left = nctx > 0 ? char32_t(ctx[nctx - 1]) : 0;
         scores(e, rstart, n, E, e->last_u);
         if (e->typo_bias != 0)
             for (size_t i = 0; i < E.size(); i++)
@@ -4451,6 +4496,7 @@ KKC_API int kkc_convert(kkc_engine* e, const uint16_t* ctx, int nctx, const uint
             std::vector<SegInfo> tsegs;
             nbest(e->lex, E, n, e->last_u.data(), M.beta, M.gamma, 1, 1, ty, &tsegs, tyc);
             // 直したエッジの読みの区間 (打った綴りの帯で、直したキーだけ色を変えるため)
+            std::vector<std::pair<int, int>> spans;
             if (!ty.empty()) {
                 size_t ci = 0;
                 int s0 = 0;
@@ -4458,27 +4504,60 @@ KKC_API int kkc_convert(kkc_engine* e, const uint16_t* ctx, int nctx, const uint
                     ustr sf;
                     for (int u16n = 0; ci < ty[0].size() && u16n < sg.l16; ci++) { sf.push_back(ty[0][ci]); u16n += ty[0][ci] > 0xFFFF ? 2 : 1; }
                     for (const Edge& ed : E)
-                        if (ed.kind == K_TYPO && ed.s == s0 && ed.e == sg.e && ed.surf == sf) { e->typo_spans.push_back(s0); e->typo_spans.push_back(sg.e); break; }
+                        if (ed.kind == K_TYPO && ed.s == s0 && ed.e == sg.e && ed.surf == sf) { spans.push_back({s0, sg.e}); break; }
                     s0 = sg.e;
                 }
             }
-            std::vector<float> lit = e->last_u;
-            for (size_t i = 0; i < E.size(); i++)
-                if (E[i].kind == K_TYPO) lit[i] = -1e4f;
-            nbest(e->lex, E, n, lit.data(), M.beta, M.gamma, 10, maxout, res, &e->last_segs, e->last_cost);
-            // 打ったままのパスより直したパスがはっきり良い (1 字あたり typo_promote 以上) なら、明らかな打ち間違い: 直した形を候補の 1 位に
-            // (打ったままの形は 2 位に残る)。そうでなければ提案に (ユーザー 2026-10-14「明らかに間違ってる誤字は 1 位に」)
-            // 1 字あたりの差。長い読みで割ると、前の方の明らかな打ち間違いが、後ろを打ち足すほど薄まって直らなくなった
-            // (ユーザー 2026-10-23「長く打ちすぎると前の方の誤字訂正が戻ってしまう」)。割るのは 12 字まで
-            e->typo_margin = (e->last_cost[0] - tyc[0]) / std::clamp(n, 1, 12);
-            if (!ty.empty() && !res.empty() && ty[0] != res[0]) {
-                if (e->typo_margin >= e->typo_promote) {
-                    res.erase(std::remove(res.begin(), res.end(), ty[0]), res.end());
-                    res.insert(res.begin(), ty[0]);
-                    // 1 位にした直しは種類 8 で知らせる (呼ぶ側が “ ” で囲んで、直した形だと分かるように。提案の帯には出さない)
-                    e->suggest.push_back({KKC_SUGGEST_TYPO_TOP, ty[0]});
-                } else {
-                    e->suggest.push_back({KKC_SUGGEST_TYPO, ty[0]});
+            const bool spans_are_words = typo_spans_are_words(e->lex, e->user, r, spans);
+            if (spans_are_words) {
+                const size_t m0 = E.size();
+                std::vector<int> keep;
+                keep.reserve(m0);
+                for (int i = 0; i < int(m0); i++) if (E[size_t(i)].kind != K_TYPO) keep.push_back(i);
+                std::vector<Edge> e2;
+                std::vector<float> u2;
+                e2.reserve(keep.size());
+                u2.reserve(keep.size());
+                for (int i : keep) { e2.push_back(std::move(E[size_t(i)])); u2.push_back(e->last_u[size_t(i)]); }
+                E.swap(e2);
+                e->last_u.swap(u2);
+                if (e->ro.on) {
+                    const size_t dk = size_t(e->ro.dk);
+                    if (e->ro.q.size() == m0 * dk && e->ro.k.size() == m0 * dk) {
+                        std::vector<float> rq, rk;
+                        rq.reserve(keep.size() * dk);
+                        rk.reserve(keep.size() * dk);
+                        for (int i : keep) {
+                            const ptrdiff_t a = ptrdiff_t(size_t(i) * dk);
+                            rq.insert(rq.end(), e->ro.q.begin() + a, e->ro.q.begin() + a + ptrdiff_t(dk));
+                            rk.insert(rk.end(), e->ro.k.begin() + a, e->ro.k.begin() + a + ptrdiff_t(dk));
+                        }
+                        e->ro.q.swap(rq);
+                        e->ro.k.swap(rk);
+                    }
+                    e->ro.E = E;
+                }
+                nbest(e->lex, E, n, e->last_u.data(), M.beta, M.gamma, 10, maxout, res, &e->last_segs, e->last_cost);
+            } else {
+                for (const auto& sp : spans) { e->typo_spans.push_back(sp.first); e->typo_spans.push_back(sp.second); }
+                std::vector<float> lit = e->last_u;
+                for (size_t i = 0; i < E.size(); i++)
+                    if (E[i].kind == K_TYPO) lit[i] = -1e4f;
+                nbest(e->lex, E, n, lit.data(), M.beta, M.gamma, 10, maxout, res, &e->last_segs, e->last_cost);
+                // 打ったままのパスより直したパスがはっきり良い (1 字あたり typo_promote 以上) なら、明らかな打ち間違い: 直した形を候補の 1 位に
+                // (打ったままの形は 2 位に残る)。そうでなければ提案に (ユーザー 2026-10-14「明らかに間違ってる誤字は 1 位に」)
+                // 1 字あたりの差。長い読みで割ると、前の方の明らかな打ち間違いが、後ろを打ち足すほど薄まって直らなくなった
+                // (ユーザー 2026-10-23「長く打ちすぎると前の方の誤字訂正が戻ってしまう」)。割るのは 12 字まで
+                e->typo_margin = (e->last_cost[0] - tyc[0]) / std::clamp(n, 1, 12);
+                if (!ty.empty() && !res.empty() && ty[0] != res[0]) {
+                    if (e->typo_margin >= e->typo_promote) {
+                        res.erase(std::remove(res.begin(), res.end(), ty[0]), res.end());
+                        res.insert(res.begin(), ty[0]);
+                        // 1 位にした直しは種類 8 で知らせる (呼ぶ側が “ ” で囲んで、直した形だと分かるように。提案の帯には出さない)
+                        e->suggest.push_back({KKC_SUGGEST_TYPO_TOP, ty[0]});
+                    } else {
+                        e->suggest.push_back({KKC_SUGGEST_TYPO, ty[0]});
+                    }
                 }
             }
         } else {
@@ -5425,6 +5504,28 @@ KKC_API void kkc_romance_config(kkc_engine* e, float lr_v, float lr_W, float lr_
     ro.lr_v = lr_v; ro.lr_W = lr_W; ro.lr_net = lr_net; ro.l2 = l2; ro.cap = cap;
 }
 
+// 表記ごとの点数の表 (12/25 試し)。bits = 表の大きさ (2^bits、0 でオフ)、lr = 学ぶ速さ。表は 0 から
+KKC_API int kkc_romance_table(kkc_engine* e, int bits, float lr) {
+    if (!e) return 0;
+    Romance& ro = e->ro;
+    ro.lr_b = lr;
+    if (bits <= 0) { ro.B.clear(); ro.hb.clear(); return 0; }
+    ro.B.assign(size_t(1) << std::min(bits, 24), 0.0f);
+    return int(ro.B.size());
+}
+// 左の字と表記の鍵の学ぶ速さ (0 で使わない)。表 (kkc_romance_table) を共有する
+KKC_API void kkc_romance_table_ctx(kkc_engine* e, float lr) { if (e) e->ro.lr_c = lr; }
+KKC_API int kkc_romance_table_get(kkc_engine* e, float* out, int cap) {
+    if (!e || cap < int(e->ro.B.size())) return -1;
+    std::copy(e->ro.B.begin(), e->ro.B.end(), out);
+    return int(e->ro.B.size());
+}
+KKC_API int kkc_romance_table_set(kkc_engine* e, const float* in, int n) {
+    if (!e || n != int(e->ro.B.size())) return 0;
+    std::copy(in, in + n, e->ro.B.begin());
+    return n;
+}
+
 // 保存と復元: [v, W, A, a, c] を並べた float。大きさが合わなければ (モデルが替わった) 読まずに 0 を返す
 KKC_API int kkc_romance_size(kkc_engine* e) { return e ? int(e->ro.size()) : 0; }
 KKC_API uint32_t kkc_model_tag(kkc_engine* e) { return e ? e->model_tag : 0; }
@@ -5534,6 +5635,17 @@ KKC_API int kkc_romance_learn(kkc_engine* e, const uint16_t* text, int nt, float
         const double m = al[size_t(i)] > -INFINITY && be[size_t(i)] > -INFINITY ? std::exp(al[size_t(i)] + be[size_t(i)] - logZ) : 0.0;
         const float g = float(m - mg);
         if (std::fabs(g) < 1e-6f) continue;
+        if (!ro.B.empty() && size_t(i) < ro.hb.size()) {   // 表記の表: その表記の点数を直に動かす
+            const float gc = std::clamp(g, -1.0f, 1.0f);
+            float& b = ro.B[ro.hb[size_t(i)]];
+            b -= ro.lr_b * (gc + ro.l2 * b);
+            b = std::clamp(b, -ro.cap, ro.cap);
+            if (size_t(i) < ro.hc.size()) {
+                float& bc = ro.B[ro.hc[size_t(i)]];
+                bc -= ro.lr_c * (gc + ro.l2 * bc);
+                bc = std::clamp(bc, -ro.cap, ro.cap);
+            }
+        }
         const float *q = ro.q.data() + size_t(i) * dk, *k = ro.k.data() + size_t(i) * dk;
         for (int j = 0; j < dk; j++) G[size_t(j)] += g * k[j] * sc;
         ro.extra(q, k, sc, hid.data());
@@ -5576,10 +5688,93 @@ KKC_API int kkc_romance_learn(kkc_engine* e, const uint16_t* text, int nt, float
     return 1;
 }
 
+// ---- AI学習の移植 (12/25、shuntllim/docs/AI_LEARN_TRANSPLANT.md)。打った文を使わずに、別のモデルの AI学習へ「点数の変わり方」を写す。
+// 直前の kkc_convert のラティス (ro.E) のエッジの数
+KKC_API int kkc_romance_edge_count(kkc_engine* e) {
+    if (!e || !e->ro.on) return 0;
+    const Romance& ro = e->ro;
+    return ro.q.size() == ro.E.size() * size_t(ro.dk) ? int(ro.E.size()) : 0;
+}
+
+// エッジ i の区間・表記と、AI学習が足している点数 Δu。表記の長さを返す (cap に入らなければ -1)
+KKC_API int kkc_romance_edge(kkc_engine* e, int i, int* s, int* en, uint16_t* surf, int cap, float* delta) {
+    if (!e || i < 0 || i >= kkc_romance_edge_count(e)) return -1;
+    Romance& ro = e->ro;
+    const Edge& ed = ro.E[size_t(i)];
+    std::vector<uint16_t> b;
+    to16(ed.surf, b);
+    if (int(b.size()) > cap) return -1;
+    std::copy(b.begin(), b.end(), surf);
+    *s = ed.s;
+    *en = ed.e;
+    std::vector<float> hid(size_t(ro.H));
+    ro.prepare();
+    *delta = ro.extra(ro.q.data() + size_t(i) * ro.dk, ro.k.data() + size_t(i) * ro.dk, 1.0f / std::sqrt(float(ro.dk)), hid.data());
+    if (!ro.B.empty() && size_t(i) < ro.hb.size()) *delta += ro.B[ro.hb[size_t(i)]];
+    if (size_t(i) < ro.hc.size()) *delta += ro.B[ro.hc[size_t(i)]];
+    return int(b.size());
+}
+
+// 直前のラティスのエッジ idx[j] の Δu を target[j] に近づけるよう 1 歩学ぶ (二乗誤差)。学び方 (群ごとの勾配の抑え・l2) は kkc_romance_learn と同じ。
+// 返り値 = 平均の二乗誤差 (学ばなかったら負)
+KKC_API float kkc_romance_fit(kkc_engine* e, const int32_t* idx, const float* target, int n) {
+    const int M = kkc_romance_edge_count(e);
+    if (M == 0 || n <= 0) return -1;
+    Romance& ro = e->ro;
+    const int dk = ro.dk, H = ro.H;
+    const float sc = 1.0f / std::sqrt(float(dk));
+    ro.prepare();
+    std::vector<float> G(size_t(dk), 0.0f), dA(ro.A.size(), 0.0f), da(size_t(H), 0.0f), dc(size_t(H), 0.0f), hid(static_cast<size_t>(H));
+    double se = 0;
+    for (int j = 0; j < n; j++) {
+        const int i = idx[j];
+        if (i < 0 || i >= M) continue;
+        const float *q = ro.q.data() + size_t(i) * dk, *k = ro.k.data() + size_t(i) * dk;
+        const float d = ro.extra(q, k, sc, hid.data());
+        const float g = (d - target[j]) / float(n);
+        se += double(d - target[j]) * (d - target[j]);
+        for (int t = 0; t < dk; t++) G[size_t(t)] += g * k[t] * sc;
+        double o = 0;
+        for (int h = 0; h < H; h++) if (hid[size_t(h)] > 0) o += ro.c[size_t(h)] * hid[size_t(h)];
+        const double th = std::tanh(o / ro.cap);
+        const float dO = g * float(1.0 - th * th);
+        for (int h = 0; h < H; h++) {
+            if (hid[size_t(h)] <= 0) continue;
+            dc[size_t(h)] += dO * hid[size_t(h)];
+            const float dp = dO * ro.c[size_t(h)];
+            if (dp == 0.0f) continue;
+            da[size_t(h)] += dp;
+            float* dr = dA.data() + size_t(h) * dk;
+            for (int t = 0; t < dk; t++) dr[t] += dp * q[t] * k[t] * sc;
+        }
+    }
+    auto clip = [](std::vector<float>& x) {
+        double s2 = 0;
+        for (float y : x) s2 += double(y) * y;
+        if (s2 > 1.0) { const float f = float(1.0 / std::sqrt(s2)); for (float& y : x) y *= f; }
+    };
+    std::vector<float> dv(size_t(ro.du), 0.0f), dW(ro.W.size(), 0.0f);
+    for (int i = 0; i < ro.du; i++)
+        for (int t = 0; t < dk; t++) {
+            dv[size_t(i)] += ro.W[size_t(i) * dk + t] * G[size_t(t)];
+            dW[size_t(i) * dk + t] = ro.v[size_t(i)] * G[size_t(t)];
+        }
+    clip(dv); clip(dW); clip(dA); clip(da); clip(dc);
+    for (int i = 0; i < ro.du; i++) ro.v[size_t(i)] -= ro.lr_v * (dv[size_t(i)] + ro.l2 * ro.v[size_t(i)]);
+    for (size_t i = 0; i < ro.W.size(); i++) ro.W[i] -= ro.lr_W * (dW[i] + ro.l2 * (ro.W[i] - ro.W0[i]));
+    for (size_t i = 0; i < ro.A.size(); i++) ro.A[i] -= ro.lr_net * (dA[i] + ro.l2 * (ro.A[i] - ro.A0[i]));
+    for (int h = 0; h < H; h++) {
+        ro.a[size_t(h)] -= ro.lr_net * (da[size_t(h)] + ro.l2 * ro.a[size_t(h)]);
+        ro.c[size_t(h)] -= ro.lr_net * (dc[size_t(h)] + ro.l2 * ro.c[size_t(h)]);
+    }
+    return float(se / n);
+}
+
 // 初めの値に戻す (学習の全消去のあと)
 KKC_API void kkc_romance_reset(kkc_engine* e) {
     if (!e || e->ro.dk == 0) return;
     e->ro.init(e->m.d_uvec, e->m.dk, e->m.Wu);
+    std::fill(e->ro.B.begin(), e->ro.B.end(), 0.0f);
     e->ro.E.clear();
 }
 

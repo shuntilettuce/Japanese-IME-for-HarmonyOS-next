@@ -33,7 +33,7 @@ namespace shunti {
 
 enum class Key {
     Char, Space, Enter, Backspace, Delete, Escape, Left, Right, Up, Down, Home, End, Tab, PageUp, PageDown,
-    F6, F7, F8, F9, F10, Henkan, Muhenkan,
+    F6, F7, F8, F9, F10, Henkan, Muhenkan, Eisu,
 };
 
 struct KeyEvent {
@@ -204,6 +204,9 @@ public:
     }
     bool composing() const { return state_ != State::Idle; }
     bool converting() const { return state_ == State::Convert; }
+    bool pending_unconverted() const {
+        return state_ == State::Input && frozen_.empty() && restore_.empty() && (!kana_.empty() || !romaji_.pending().empty());
+    }
     // かなを直接入れる (かな入力の配列: JIS かな・NICOLA・薙刀式)。゛ ゜ は前のかなに合わせる (か + ゛ -> が)
     void type_kana(const u16& s);
 
@@ -243,6 +246,11 @@ private:
         std::vector<Seg> merged;
         u16 own_reading, own_tail_r, own_tail_s;
         std::vector<u16> rephr;   // 候補のうち言い換え (右に「言い換え」と添える・学習しない)
+        // この文節の候補に入れた提案・日付 (focus のとき global に写す。選んでも学習しない)
+        std::vector<u16> sugg, sugg_typo, sugg_set, date_cands, quasi;
+        std::vector<int> sugg_kinds;
+        std::vector<std::pair<u16, u16>> proof_notes;
+        u16 typo_top;
     };
 
     void start_input();
@@ -255,6 +263,7 @@ private:
     void sync_personal();
     void convert_all();
     void enter_single(const u16& surface, std::vector<u16> cands, int sel);
+    std::vector<Word> split_compounds(const std::vector<Word>& words) const;
     std::vector<Seg> convert_phrases(const u16& ctx, const u16& reading, std::vector<u16>* whole);
     u16 left_context(size_t seg) const;
     void load_cands(size_t i);
@@ -363,12 +372,22 @@ private:
     std::vector<std::pair<u16, u16>> proof_notes_;   // 校正の候補と理由 (打っている間の候補)
     std::vector<u16> sugg_set_;           // 候補に混ぜた提案 (✦ を付けて見せる・学習しない)
     std::vector<u16> date_cands_;         // 日付・時刻の候補 (学習しない。sugg_note で日付と添える)
-    void confirm_learned(const u16& reading, const u16& surface, const u16& left, int lid = -1);   // 選び直さずに確定した表記を学習に足す
+    void confirm_learned(const u16& reading, const u16& surface, const u16& left, int lid = -1,
+                         const std::vector<u16>* extra_sugg = nullptr);   // 選び直さずに確定した表記を学習に足す
     u16 confirm_frozen();   // 固定した文節も数える。返り値はその後ろの左の文脈
     void apply_learned_words(Conversion& c, const u16& ctx);         // 文の語を学習で置き換える (Conversion は変換の結果)
     void learn_picked_words(const u16& picked);                      // 打っている間の候補を選んだ: 1 位と違う語を数える
     void confirm_live(const u16& top);                              // ライブ変換の確定: 文全体と文節を学習に足す
-    void add_datetime(const u16& reading, std::vector<u16>& list);   // 日付・時刻の候補を list の後ろに足す (学習しない)
+    void add_datetime(const u16& reading, std::vector<u16>& list, const u16& suffix = u16(), bool mark_existing = false);
+    void stow_sugg(Seg& s);
+    void activate_sugg(const Seg& s);
+    void clear_sugg();
+    void sort_sugg_flow();
+    void mix_sugg_cands(const u16& reading, std::vector<u16>& cands);
+    void add_proof_fixes(std::vector<u16>& cands);
+    void append_seg_sugg(const Conversion& c, const u16& suffix, bool clear_first);
+    void add_latin_hint(const u16& reading, const u16& typed, const u16& suffix, std::vector<u16>& cands,
+                        std::vector<u16>& fixed_extras, bool keep_first);
     int sugg_focus_ = -1;                 // 提案の列で選んでいるもの (Shift+↓ / Shift+Tab で入る。-1 = 入っていない)
     u16 live_top_;                       // 打っている間の変換そのものの 1 位 (予測・決まり文句を足す前)。ライブ変換で見せる
     std::map<size_t, u16> prev_segs_;    // 前回の 1 位の (語の区切りの読みの位置 -> そこまでの表記)

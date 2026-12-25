@@ -331,6 +331,7 @@ class QwertyKeyboardView(
                 h.handleKeyPress(if (shift > 0) c.uppercase() else c)   // かなでも Shift で大文字 (そこから英字のまま、PC と同じ)
                 if (shift == 1) shift = 0
             }
+            a.startsWith("punct:") && kana -> h.handlePunctKey(a.substringAfter(':'))
             a.startsWith("digit:") || a.startsWith("punct:") -> {
                 val c = a.substringAfter(':')
                 when {
