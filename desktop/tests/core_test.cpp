@@ -3343,6 +3343,38 @@ int main(int argc, char** argv) {
             }
             keys(pc, "{esc}{esc}");
             pc.take_commit();
+            // 丸数字 (2026-12-24): まるいち → ① は絵文字の後ろに回さず 3 番目あたり、いち → ① は 6 番目あたり。1 位は変えない
+            {
+                struct Circled { const char* keys; const char16_t* reading; const char16_t* mark; size_t lo, hi; };
+                const Circled marks[] = {
+                    {"maruichi", u"まるいち", u"①", 2, 4}, {"maruni", u"まるに", u"②", 2, 4}, {"marujuu", u"まるじゅう", u"⑩", 2, 4},
+                    {"marunijuuichi", u"まるにじゅういち", u"㉑", 2, 4}, {"marugojuu", u"まるごじゅう", u"㊿", 2, 4},
+                    {"ichi", u"いち", u"①", 5, 8}, {"juuichi", u"じゅういち", u"⑪", 5, 8},
+                };
+                for (auto& m : marks) {
+                    for (bool sugg : {false, true}) {
+                        pv.set_suggest(sugg);
+                        const auto v = pv.convert(u"", m.reading, 30);
+                        const auto n = std::count(v.cands.begin(), v.cands.end(), u16(m.mark)) + std::count(v.sugg.begin(), v.sugg.end(), u16(m.mark));
+                        if (n != 1) { printf("FAIL circled %s: %d times (suggest %d)\n", m.keys, int(n), int(sugg)); failures++; }
+                    }
+                    keys(pc, m.keys);
+                    for (const char* stage : {"live", "space"}) {
+                        if (stage[0] == 's') keys(pc, "{sp}");
+                        const auto cands = pc.view().cands;
+                        const size_t at = size_t(std::find(cands.begin(), cands.end(), u16(m.mark)) - cands.begin());
+                        if (at >= m.lo && at <= m.hi) printf("ok   circled %s %s: rank %zu\n", m.keys, stage, at + 1);
+                        else { printf("FAIL circled %s %s: rank %zu of %zu\n", m.keys, stage, at + 1, cands.size()); failures++; }
+                    }
+                    keys(pc, "{esc}{esc}{esc}");
+                    pc.take_commit();
+                }
+                const auto one = pv.convert(u"", u"まるいち", 1).cands;
+                if (one.size() != 1 || one[0] == u"①") { printf("FAIL circled max 1\n"); failures++; }
+                for (const char16_t* r : {u"まるごじゅういち", u"いっ"})
+                    for (auto& c : pv.convert(u"", r, 30).cands)
+                        if (c.size() == 1 && ((c[0] >= 0x2460 && c[0] <= 0x2473) || (c[0] >= 0x3251 && c[0] <= 0x32BF))) { printf("FAIL circled out of range\n"); failures++; }
+            }
             fs::remove(learn_file, ec);
             fs::remove(dict_file, ec);
         }

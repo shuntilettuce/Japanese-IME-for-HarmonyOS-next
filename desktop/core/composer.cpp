@@ -2181,6 +2181,15 @@ void Composer::convert_all() {
         }
         if (!live.empty()) whole_ = std::move(live);
     }
+    // まるにじゅういち は 丸|二十一 に分かれて、文全体の候補の ㉑ が出せなくなる。丸数字があるときは 1 つの文節で出す (2026-12-24)
+    if (rest.size() > 1 && std::any_of(whole_.begin(), whole_.end(), [](const u16& x) {
+            return x.size() == 1 && ((x[0] >= 0x2460 && x[0] <= 0x2473) || (x[0] >= 0x3251 && x[0] <= 0x325F) || (x[0] >= 0x32B1 && x[0] <= 0x32BF));
+        })) {
+        u16 joined;
+        for (auto& s : rest) joined += s.surface;
+        rest.assign(1, Seg{kana_, joined});
+        tree_.clear();
+    }
     // 固定した前の方を、後で打った文を後ろの文脈にして変換し直す (S8 から。後ろの文脈を学んだモデルだけ)。
     // 打っている間は後ろがまだ無かったので、後ろを見れば直る語 (きしゃ → 記者/汽車) がある。選び直した文節があれば触らない
     if (conv_ && !segs_.empty() && conv_->has_right_ctx() &&
