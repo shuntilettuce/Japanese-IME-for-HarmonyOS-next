@@ -946,9 +946,18 @@ void Composer::fork_unmerge(size_t i) {
     segs_.insert(segs_.begin() + long(i + 1), rest.begin(), rest.end());
 }
 
+void Composer::drop_cand(Seg& s, size_t at) {
+    if (at < s.scores.size()) s.scores.erase(s.scores.begin() + long(at));
+    if (int(at) < s.tree_k) s.tree_k--;
+    if (int(at) == s.fork_idx) s.fork_idx = -1;
+    else if (int(at) < s.fork_idx) s.fork_idx--;
+    s.cands.erase(s.cands.begin() + long(at));
+}
+
 bool Composer::press_convert(const KeyEvent& ev) {
     Seg& s = segs_[focus_];
     auto set_sel = [&](int i) {
+        Seg& s = segs_[focus_];   // まとめた文節を戻すと segs_ の場所が移るので、そのつど取り直す
         if (!s.loaded) load_cands(focus_);
         if (s.cands.empty()) return;
         // 最後のページに入るなら、先に続きを読む (候補が途中で切れないように)
@@ -1046,13 +1055,13 @@ bool Composer::press_convert(const KeyEvent& ev) {
                 }
                 log({"hide", s.reading, x, left_context(focus_), s.cands, s.sel});
                 const size_t at = size_t(std::find(s.cands.begin(), s.cands.end(), x) - s.cands.begin());
-                if (at < s.scores.size()) s.scores.erase(s.scores.begin() + long(at));
-                if (int(at) < s.tree_k) s.tree_k--;
-                if (int(at) == s.fork_idx) s.fork_idx = -1;
-                else if (int(at) < s.fork_idx) s.fork_idx--;
-                s.cands.erase(std::remove(s.cands.begin(), s.cands.end(), x), s.cands.end());
+                if (int(at) == s.fork_idx) fork_unmerge(focus_);   // 別の区切りを消す: まとめた文節を先に戻す (ここから s は使えない)
+                Seg& t = segs_[focus_];
+                drop_cand(t, at);
                 cand_open_ = true;
-                set_sel(std::min(s.sel, int(s.cands.size()) - 1));
+                set_sel(std::min(t.sel, int(t.cands.size()) - 1));
+                // 詰めて別の区切りの候補に来た: 番号が変わらず after_pick がまとめないので、ここでまとめる (できなければ次の候補へ)
+                if (t.sel == t.fork_idx && !fork_merge(focus_)) set_sel(t.sel + 1);
             }
             return true;
         case Key::Left:
@@ -1584,6 +1593,7 @@ void Composer::update_live() {
         for (auto it = user.rbegin(); it != user.rend(); ++it) {
             cands.erase(std::remove(cands.begin(), cands.end(), *it), cands.end());
             cands.insert(cands.begin(), *it);
+            if (*it == live_phrase_) live_phrase_.clear();   // 自分で登録した語なら予測として除かない
         }
     }
     if (cands.empty()) cands.push_back(kana_);
@@ -2171,7 +2181,7 @@ void Composer::convert_all() {
     if (!live_cands_.empty() && live_key_ == live_key_now()) {
         std::vector<u16> live;
         for (auto& x : live_cands_)
-            if (!contains(live_pred_, x)) live.push_back(x);
+            if (!contains(live_pred_, x) && (live_phrase_.empty() || x != live_phrase_)) live.push_back(x);
         u16 joined;
         for (auto& s : rest) joined += s.surface;
         if (!live.empty() && !whole_.empty() && live[0] != whole_[0] && live[0] != joined) {
@@ -2206,7 +2216,12 @@ void Composer::convert_all() {
             if (learning_->hidden(segs_[i].reading, segs_[i].surface)) {
                 segs_[i].surface.clear();   // load_cands が今の表記を先頭に入れないように
                 load_cands(i);
-                if (!segs_[i].cands.empty() && segs_[i].cands[0].empty()) segs_[i].cands.erase(segs_[i].cands.begin());
+                if (!segs_[i].cands.empty() && segs_[i].cands[0].empty()) drop_cand(segs_[i], 0);
+                if (segs_[i].fork_idx == 0) {   // 別の区切りは 1 位にしない (後ろの文節をまとめていないので二重になる)
+                    std::swap(segs_[i].cands[0], segs_[i].cands[1]);
+                    std::swap(segs_[i].scores[0], segs_[i].scores[1]);
+                    segs_[i].fork_idx = 1;
+                }
                 segs_[i].surface = segs_[i].cands.empty() ? segs_[i].reading : segs_[i].cands[0];
                 segs_[i].sel = 0;
                 segs_[i].loaded = false;

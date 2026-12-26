@@ -3348,6 +3348,116 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ---- 「削除した候補」を戻す: 学習が空になった読みを残すと壊れた JSON を書き、次に開いたとき学習が全部消えた
+    {
+        const auto f = work / "learned_unhide.json";
+        for (const bool all : {false, true}) {
+            fs::remove(f);
+            {
+                Learning l(f);
+                l.record(u"かわ", u"川");
+                l.record(u"きしゃ", u"記者");   // 選んで覚えた語を消すと、日付だけが残る
+                l.hide(u"きしゃ", u"記者", false);
+                if (all) l.unhide_all();
+                else l.unhide(u"きしゃ", u"記者");
+                l.record(u"やま", u"山");       // 項目を消した後も索引が合っている
+            }
+            Learning l(f);
+            const std::string name = all ? "unhide_all" : "unhide";
+            expect((name + ": other words kept").c_str(), l.top(u"かわ"), u"川");
+            expect((name + ": later word kept").c_str(), l.top(u"やま"), u"山");
+            if (!l.counts(u"きしゃ").empty() || !l.hidden_list().empty()) { printf("FAIL %s: entry left\n", name.c_str()); failures++; }
+        }
+        fs::remove(f);
+    }
+
+    // ---- スペース変換の決まり文句と、候補の木での Ctrl+Delete (どちらも、打っていない字や二重の字が入った)
+    {
+        Converter fc;
+        if (!fc.open(lex.data(), lex.size(), model.data(), model.size(), 1)) { printf("FAIL space/fork open\n"); failures++; }
+        const auto lf = work / "learned_fork.json", df = work / "userdict_fork.json";
+        fs::remove(lf);
+        fs::remove(df);
+        {
+            Learning fl(lf);
+            UserDict fd(df);
+            // 打った読みより長い決まり文句は、スペースでは入らない (打っている間の候補には出す)
+            const struct { const char* keys; const char16_t* phrase; } cases[] = {
+                {"otukaresama", u"お疲れ様でした"}, {"akemasite", u"あけましておめでとうございます"}, {"douzoyorosiku", u"どうぞよろしくお願いします"},
+                {"situreisi", u"失礼します"}, {"yorosikuonegai", u"よろしくお願いします"},
+            };
+            for (auto& t : cases) {
+                Composer pc(&fc, &fl, &fd);
+                keys(pc, t.keys);
+                const auto live = pc.view().cands;
+                if (live.empty() || live[0] != t.phrase) { printf("FAIL phrase %s: not offered while typing\n", t.keys); failures++; }
+                keys(pc, "{sp}");
+                const u16 got = pc.view().text;
+                const auto cands = pc.view().cands;
+                if (got != t.phrase && std::find(cands.begin(), cands.end(), t.phrase) == cands.end()) printf("ok   phrase %s: space -> %s\n", t.keys, u8(got).c_str());
+                else { printf("FAIL phrase %s: space -> %s\n", t.keys, u8(got).c_str()); failures++; }
+            }
+            {   // 同じ文を短い読みで自分で登録したときは、スペースでも入る
+                const auto rf = work / "userdict_phrase.json";
+                fs::remove(rf);
+                UserDict rd(rf);
+                const std::string e = rd.add(u"おつかれさま", u"お疲れ様でした", "noun", "");
+                if (!e.empty()) { printf("FAIL phrase userdict add: %s\n", e.c_str()); failures++; }
+                Composer pc(&fc, &fl, &rd);
+                keys(pc, "otukaresama{sp}{enter}");
+                expect("phrase registered by the user", pc.take_commit(), u"お疲れ様でした");
+                fs::remove(rf);
+            }
+
+            KeyEvent del;
+            del.key = Key::Delete;
+            del.ctrl = true;
+            const char* typed = "kyouhaisyaniiku{sp}";   // 今日は|医者に|行く。別の区切り: 今日歯医者に|行く
+            const u16 fork = u"今日歯医者に";
+            // 別の区切りの候補を選ぶ (無ければ false)
+            auto to_fork = [&](Composer& pc) {
+                for (int i = 0; i < 8 && pc.view().text.compare(0, fork.size(), fork) != 0; i++) keys(pc, "{sp}");
+                return pc.view().text == fork + u"行く";
+            };
+            {   // 別の区切りを消す: まとめた文節が戻り、後ろの「医者に」が残る
+                fl.clear();
+                Composer pc(&fc, &fl, &fd);
+                pc.options.cand_tree = true;
+                keys(pc, typed);
+                if (!to_fork(pc)) { printf("FAIL fork delete: no fork [%s]\n", u8(segs_of(pc.view())).c_str()); failures++; }
+                pc.press(del);
+                const u16 text = pc.view().text;
+                const u16 tail = u"医者に行く";
+                if (text.size() > tail.size() && text.compare(text.size() - tail.size(), tail.size(), tail) == 0 && pc.view().spans.size() == 3)
+                    printf("ok   fork delete: %s\n", u8(segs_of(pc.view())).c_str());
+                else { printf("FAIL fork delete: %s\n", u8(segs_of(pc.view())).c_str()); failures++; }
+            }
+            {   // 手前の候補を消して別の区切りに移る: 後ろの文節をまとめるので二重にならない
+                fl.clear();
+                Composer pc(&fc, &fl, &fd);
+                pc.options.cand_tree = true;
+                keys(pc, typed);
+                for (int i = 0; i < 8 && pc.view().text.compare(0, fork.size(), fork) != 0; i++) pc.press(del);
+                expect("delete moves onto the fork", pc.view().text, fork + u"行く");
+                keys(pc, "{sp}");   // 離れると元の文節に戻る
+                if (pc.view().spans.size() == 3) printf("ok   leave the fork after delete: %s\n", u8(segs_of(pc.view())).c_str());
+                else { printf("FAIL leave the fork after delete: %s\n", u8(segs_of(pc.view())).c_str()); failures++; }
+            }
+            {   // 前に消した候補を外して変換した後も、別の区切りの位置が合っている
+                fl.clear();
+                fl.hide(u"きょうは", u"今日は", false);
+                Composer pc(&fc, &fl, &fd);
+                pc.options.cand_tree = true;
+                keys(pc, typed);
+                if (pc.view().spans.size() != 3) { printf("FAIL hidden top: %s\n", u8(segs_of(pc.view())).c_str()); failures++; }
+                if (to_fork(pc)) printf("ok   fork after a hidden top: %s\n", u8(segs_of(pc.view())).c_str());
+                else { printf("FAIL fork after a hidden top: %s\n", u8(segs_of(pc.view())).c_str()); failures++; }
+            }
+        }
+        fs::remove(lf);
+        fs::remove(df);
+    }
+
     {   // 辞書の長い複合語は、空白の変換で辞書の語ごとの文節に分ける (表記は変えない。ユーザー 2026-12-25)
         Composer c(&conv, &learning, &dict);
         c.options.live_commit = false;
