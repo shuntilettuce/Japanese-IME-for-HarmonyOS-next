@@ -1966,6 +1966,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     // 2 つ目は開かない: 開いている窓を前に出すだけ
     HANDLE mutex = CreateMutexW(nullptr, TRUE, L"shunti_voice_single");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        if (wcsstr(GetCommandLineW(), L"--preload")) return 0;   // ログイン直後は複数のアプリが同時に --preload で起こす: 隠れて待つ窓を出さない
         if (HWND w = FindWindowW(L"shunti_voice", nullptr)) {
             const wchar_t* cmd = GetCommandLineW();
             const bool hold_end = wcsstr(cmd, L"--hold-end") != nullptr;
