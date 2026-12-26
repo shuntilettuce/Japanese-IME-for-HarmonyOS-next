@@ -15,51 +15,60 @@ namespace cliprules {
 namespace fs = std::filesystem;
 
 const std::vector<Template>& templates() {
+    using K = Kind;
     static const std::vector<Template> T = {
-        {"strip_common", "追跡用の部分を剥がす", "どのサイトでも追跡用の部分を剥がす",
-         "URL の後ろに付く、広告や解析のための印を消します。\nutm_・fbclid・gclid など、ページの中身には関係ない部分です。", true},
-        {"strip_youtube", "追跡用の部分を剥がす", "YouTube の共有の印を剥がす",
-         "共有ボタンでコピーした URL に付く si・pp・feature を消します。\n誰が共有したかが相手に伝わらなくなります。", true},
-        {"strip_x", "追跡用の部分を剥がす", "X の共有の印を剥がす",
-         "X の共有で付く s・t を消します。\n共有した人と端末の印です。", true},
-        {"strip_insta", "追跡用の部分を剥がす", "Instagram・Threads の共有の印を剥がす",
-         "igsh・igshid を消します。\n共有した人のアカウントの印です。", true},
-        {"strip_spotify", "追跡用の部分を剥がす", "Spotify の共有の印を剥がす",
-         "共有で付く si を消します。\n共有した人の印です。", true},
-        {"strip_tiktok", "追跡用の部分を剥がす", "TikTok の共有の印を剥がす",
-         "共有で付く端末とアカウントの印を消します。", true},
-        {"strip_amazon", "追跡用の部分を剥がす", "Amazon の URL を短くする",
-         "商品の URL を /dp/商品番号 だけにします。\n検索の言葉や、どこから来たかの印が消えます。", true},
-        {"share_url_only", "共有の宣伝文を落とす", "フリマ・通販の共有の文を URL だけにする",
-         "アプリの共有で付く宣伝の文を落として、URL だけを残します。\n対象: Yahoo!フリマ・メルカリ・ラクマ・AliExpress・Temu・SHEIN・Amazon・楽天・ヤフオク・Yahoo!ショッピング\n文の中に URL が 1 つだけのときに働きます。", true},
-        {"strip_aliexpress", "追跡用の部分を剥がす", "AliExpress の URL を短くする",
-         "商品の URL を /item/商品番号.html だけにします。", true},
-        {"unwrap", "追跡用の部分を剥がす", "転送用の URL から元の URL を取り出す",
-         "Google の検索結果や Facebook からコピーした、転送用の URL を元の URL に戻します。", true},
-        {"yt_single", "YouTube", "YouTube の再生リストを外す",
-         "再生リストから開いた曲をコピーしたとき、その 1 曲だけの URL にします。\nlist・index を外すので、開いた人が再生リストの 1 曲目に飛ばされません。", true},
-        {"yt_short", "YouTube", "YouTube の URL を短い形にする",
-         "youtube.com/watch?v=… を youtu.be/… にします。", false},
-        {"x_vx", "埋め込みを直す", "X を vxtwitter.com に替える",
-         "x.com・twitter.com を vxtwitter.com にします。\nDiscord などに貼ったとき、画像や動画が埋め込まれるようになります。", false},
-        {"x_fx", "埋め込みを直す", "X を fxtwitter.com に替える",
-         "x.com・twitter.com を fxtwitter.com にします。\nvxtwitter.com と同じ目的の別のサイトです。", false},
-        {"bsky_fx", "埋め込みを直す", "Bluesky を fxbsky.app に替える",
-         "bsky.app を fxbsky.app にします。\n貼ったときの埋め込みが直ります。", false},
-        {"insta_dd", "埋め込みを直す", "Instagram を ddinstagram.com に替える",
-         "instagram.com を ddinstagram.com にします。\n置き換え先のサイトが止まっていることがあります。", false},
-        {"tiktok_tnk", "埋め込みを直す", "TikTok を tnktok.com に替える",
-         "tiktok.com を tnktok.com にします。\n置き換え先のサイトが止まっていることがあります。", false},
-        {"reddit_ez", "埋め込みを直す", "Reddit を redditez.com に替える",
-         "reddit.com を redditez.com にします。\n置き換え先のサイトが止まっていることがあります。", false},
-        {"mobile_pc", "そのほか", "スマホ版の URL を PC 版にする",
-         "m.youtube.com・ja.m.wikipedia.org のような URL から m. を外します。", false},
-        {"decode", "そのほか", "崩れた日本語の URL を読める形にする",
-         "%E3%81%82 のようになった日本語を元の文字に戻します。", false},
-        {"pdf_join", "そのほか", "PDF の文の途中の改行をつなぐ",
-         "PDF からコピーした文の、行の途中で切れた改行をつなぎます。\n段落の区切りは残します。", false},
         {"trim", "そのほか", "前後の空白と改行を落とす",
-         "コピーした文の頭と終わりの空白・改行を消します。", false},
+         "コピーした文の頭と終わりの空白・改行を消します。", K::Special, "", "", "", false},
+        {"share_url_only", "共有の宣伝文を落とす", "フリマ・通販の共有の文を URL だけにする",
+         "アプリの共有で付く宣伝の文を落として、URL だけを残します。\n文の中に URL が 1 つだけのときに働きます。", K::UrlOnly,
+         "paypayfleamarket.yahoo.co.jp,mercari.com,merc.li,fril.jp,aliexpress.com,aliexpress.us,temu.com,shein.com,amazon.co.jp,amzn.asia,amzn.to,a.co,"
+         "rakuten.co.jp,a.r10.to,auctions.yahoo.co.jp,shopping.yahoo.co.jp", "", "", true},
+        {"unwrap", "追跡用の部分を剥がす", "転送用の URL から元の URL を取り出す",
+         "Google の検索結果や Facebook からコピーした、転送用の URL を元の URL に戻します。", K::Special,
+         "google.com,l.facebook.com,l.instagram.com", "", "", true},
+        {"mobile_pc", "そのほか", "スマホ版の URL を PC 版にする",
+         "m.youtube.com・ja.m.wikipedia.org のような URL から m. を外します。", K::Special,
+         "m.youtube.com,mobile.x.com,mobile.twitter.com,m.facebook.com,m.wikipedia.org", "", "", false},
+        {"strip_common", "追跡用の部分を剥がす", "どのサイトでも追跡用の部分を剥がす",
+         "URL の後ろに付く、広告や解析のための印を消します。\nページの中身には関係ない部分です。", K::RemoveParam, "",
+         "utm_*,fbclid,gclid,dclid,gbraid,wbraid,msclkid,yclid,mc_eid,mc_cid,_hsenc,_hsmi,mkt_tok,_ga,_gl", "", true},
+        {"strip_youtube", "追跡用の部分を剥がす", "YouTube の共有の印を剥がす",
+         "共有ボタンでコピーした URL に付く印を消します。\n誰が共有したかが相手に伝わらなくなります。", K::RemoveParam,
+         "youtube.com,youtu.be,youtube-nocookie.com", "si,pp,feature,embeds_referring_euri,embeds_referring_origin,source_ve_path", "", true},
+        {"strip_x", "追跡用の部分を剥がす", "X の共有の印を剥がす",
+         "X の共有で付く印を消します。\n共有した人と端末の印です。", K::RemoveParam, "x.com,twitter.com", "s,t,ref_src,ref_url", "", true},
+        {"strip_insta", "追跡用の部分を剥がす", "Instagram・Threads の共有の印を剥がす",
+         "共有で付く印を消します。\n共有した人のアカウントの印です。", K::RemoveParam, "instagram.com,threads.net,threads.com", "igsh,igshid", "", true},
+        {"strip_spotify", "追跡用の部分を剥がす", "Spotify の共有の印を剥がす",
+         "共有で付く印を消します。\n共有した人の印です。", K::RemoveParam, "spotify.com", "si,nd,context", "", true},
+        {"strip_tiktok", "追跡用の部分を剥がす", "TikTok の共有の印を剥がす",
+         "共有で付く端末とアカウントの印を消します。", K::RemoveParam, "tiktok.com",
+         "_r,_t,is_from_webapp,sender_device,sender_web_id,share_app_id,share_link_id,social_share_type,tt_from,u_code,timestamp,user_id,is_copy_url,web_id,_d,checksum,sec_user_id,share_item_id,utm_*", "", true},
+        {"strip_amazon", "追跡用の部分を剥がす", "Amazon の URL を短くする",
+         "商品の URL を /dp/商品番号 だけにします。\n検索の言葉や、どこから来たかの印が消えます。", K::Special, "amazon.co.jp,amazon.com", "", "", true},
+        {"strip_aliexpress", "追跡用の部分を剥がす", "AliExpress の URL を短くする",
+         "商品の URL を /item/商品番号.html だけにします。", K::Special, "aliexpress.com,aliexpress.us", "", "", true},
+        {"yt_single", "YouTube", "YouTube の再生リストを外す",
+         "再生リストから開いた曲をコピーしたとき、その 1 曲だけの URL にします。\n開いた人が再生リストの 1 曲目に飛ばされません。\n再生リストそのものの URL は変えません。", K::Special,
+         "youtube.com,youtu.be", "", "", true},
+        {"x_vx", "埋め込みを直す", "X を vxtwitter.com に替える",
+         "Discord などに貼ったとき、画像や動画が埋め込まれるようになります。", K::Host, "", "x.com,twitter.com", "vxtwitter.com", false},
+        {"x_fx", "埋め込みを直す", "X を fxtwitter.com に替える",
+         "vxtwitter.com と同じ目的の別のサイトです。", K::Host, "", "x.com,twitter.com", "fxtwitter.com", false},
+        {"bsky_fx", "埋め込みを直す", "Bluesky を fxbsky.app に替える",
+         "貼ったときの埋め込みが直ります。", K::Host, "", "bsky.app", "fxbsky.app", false},
+        {"insta_dd", "埋め込みを直す", "Instagram を ddinstagram.com に替える",
+         "貼ったときの埋め込みが直ります。\n置き換え先のサイトが止まっていることがあります。", K::Host, "", "instagram.com", "ddinstagram.com", false},
+        {"tiktok_tnk", "埋め込みを直す", "TikTok を tnktok.com に替える",
+         "貼ったときの埋め込みが直ります。\n置き換え先のサイトが止まっていることがあります。", K::Host, "", "tiktok.com", "tnktok.com", false},
+        {"reddit_ez", "埋め込みを直す", "Reddit を redditez.com に替える",
+         "貼ったときの埋め込みが直ります。\n置き換え先のサイトが止まっていることがあります。", K::Host, "", "reddit.com", "redditez.com", false},
+        {"yt_short", "YouTube", "YouTube の URL を短い形にする",
+         "youtube.com/watch?v=… を youtu.be/… にします。", K::Special, "youtube.com", "", "", false},
+        {"decode", "そのほか", "崩れた日本語の URL を読める形にする",
+         "%E3%81%82 のようになった日本語を元の文字に戻します。", K::Special, "", "", "", false},
+        {"pdf_join", "そのほか", "PDF の文の途中の改行をつなぐ",
+         "PDF からコピーした文の、行の途中で切れた改行をつなぎます。\n段落の区切りは残します。\nURL には働きません。", K::Special, "", "", "", false},
     };
     return T;
 }
@@ -71,36 +80,81 @@ const char* kind_label(Kind k) {
         case Kind::RemoveParam: return "URL の項目を消す";
         case Kind::Host: return "サイトを置き換え";
         case Kind::UrlOnly: return "URL だけ残す";
+        case Kind::Special: return "専用の処理";
     }
     return "";
 }
 
-bool Rules::is_removed(const std::string& id) const {
-    return std::find(removed.begin(), removed.end(), id) != removed.end();
+Rule from_template(const Template& t) {
+    Rule r;
+    r.id = t.id;
+    r.on = t.def;
+    r.kind = t.kind;
+    r.site = t.site;
+    r.find = t.find;
+    r.repl = t.repl;
+    r.title = t.title;
+    r.desc = t.desc;
+    return r;
 }
 
-void Rules::remove_template(const std::string& id) {
-    if (!is_removed(id)) removed.push_back(id);
-}
-
-void Rules::restore_templates() { removed.clear(); }
-
-std::string UserRule::name() const {
+std::string Rule::name() const {
     if (!title.empty()) return title;
     if (kind == Kind::UrlOnly) return site + " の URL だけ残す";
     return std::string(kind_label(kind)) + ": " + find;
 }
 
-bool Rules::is_on(const std::string& id) const {
-    if (is_removed(id)) return false;
-    for (auto& p : on) if (p.first == id) return p.second;
-    for (auto& t : templates()) if (id == t.id) return t.def;
+Rules::Rules() {
+    for (auto& t : templates()) rules.push_back(from_template(t));
+}
+
+bool Rules::has(const std::string& id) const {
+    for (auto& r : rules) if (r.id == id) return true;
     return false;
 }
 
-void Rules::set_on(const std::string& id, bool v) {
-    for (auto& p : on) if (p.first == id) { p.second = v; return; }
-    on.emplace_back(id, v);
+bool Rules::missing_templates() const {
+    for (auto& t : templates()) if (!has(t.id)) return true;
+    return false;
+}
+
+static int template_index(const std::string& id) {
+    const auto& T = templates();
+    for (size_t i = 0; i < T.size(); i++) if (id == T[i].id) return int(i);
+    return -1;
+}
+
+void Rules::restore_templates() {
+    const auto& T = templates();
+    for (size_t i = 0; i < T.size(); i++) {
+        if (has(T[i].id)) continue;
+        // 初めの並びで前にある用意した規則のすぐ後ろへ (無ければ先頭)
+        size_t at = 0;
+        for (size_t j = 0; j < rules.size(); j++) {
+            const int k = template_index(rules[j].id);
+            if (k >= 0 && k < int(i)) at = j + 1;
+        }
+        rules.insert(rules.begin() + std::ptrdiff_t(at), from_template(T[i]));
+    }
+}
+
+static Rule read_rule(const json::Value& r) {
+    Rule u;
+    if (auto* b = r.get("on"); b && b->type == json::Value::Bool) u.on = b->b;
+    if (auto* k = r.get("kind"); k && k->type == json::Value::Number) u.kind = Kind(std::clamp(int(k->num), 0, 5));
+    u.id = r.get_str("id");
+    u.site = r.get_str("site");
+    u.find = r.get_str("find");
+    u.repl = r.get_str("repl");
+    u.title = r.get_str("title");
+    u.desc = r.get_str("desc");
+    return u;
+}
+
+static bool usable(const Rule& u) {
+    if (u.kind == Kind::Special) return template_index(u.id) >= 0;
+    if (u.kind == Kind::UrlOnly) return !u.site.empty();
+    return !u.find.empty();
 }
 
 bool Rules::load(const fs::path& p) {
@@ -112,26 +166,44 @@ bool Rules::load(const fs::path& p) {
     if (!json::Parser(ss.str()).parse(v) || v.type != json::Value::Object) return false;
     if (auto* x = v.get("enabled"); x && x->type == json::Value::Bool) enabled = x->b;
     if (auto* x = v.get("notify"); x && x->type == json::Value::Bool) notify = x->b;
-    on.clear();
-    if (auto* x = v.get("templates"); x && x->type == json::Value::Object)
-        for (auto& kv : x->obj) if (kv.second.type == json::Value::Bool) on.emplace_back(kv.first, kv.second.b);
-    removed.clear();
+    const json::Value* ver = v.get("version");
+    if (ver && ver->type == json::Value::Number && ver->num >= 2) {
+        rules.clear();
+        if (auto* x = v.get("rules"); x && x->type == json::Value::Array)
+            for (auto& r : x->arr) {
+                if (r.type != json::Value::Object) continue;
+                Rule u = read_rule(r);
+                if (usable(u)) rules.push_back(u);
+            }
+        return true;
+    }
+    // 古い形: templates (オン・オフ)・removed (削除した id)・rules (自分の決まり) → 1 つの並びに
+    rules.clear();
+    std::vector<std::string> removed;
     if (auto* x = v.get("removed"); x && x->type == json::Value::Array)
         for (auto& r : x->arr) if (r.type == json::Value::String) removed.push_back(r.str);
-    rules.clear();
-    if (auto* x = v.get("rules"); x && x->type == json::Value::Array)
+    const json::Value* on = v.get("templates");
+    size_t user_at = 0;
+    for (auto& t : templates()) {
+        if (std::find(removed.begin(), removed.end(), t.id) != removed.end()) continue;
+        Rule r = from_template(t);
+        if (on && on->type == json::Value::Object)
+            if (auto* b = on->get(t.id); b && b->type == json::Value::Bool) r.on = b->b;
+        rules.push_back(r);
+        if (std::string(t.id) == "yt_single") user_at = rules.size();   // 自分の決まりは前と同じく再生リストの後に
+    }
+    if (auto* x = v.get("rules"); x && x->type == json::Value::Array) {
+        std::vector<Rule> users;
         for (auto& r : x->arr) {
             if (r.type != json::Value::Object) continue;
-            UserRule u;
-            if (auto* b = r.get("on"); b && b->type == json::Value::Bool) u.on = b->b;
-            if (auto* k = r.get("kind"); k && k->type == json::Value::Number) u.kind = Kind(std::clamp(int(k->num), 0, 4));
-            u.site = r.get_str("site");
-            u.find = r.get_str("find");
-            u.repl = r.get_str("repl");
-            u.title = r.get_str("title");
-            u.desc = r.get_str("desc");
-            if (!u.find.empty() || (u.kind == Kind::UrlOnly && !u.site.empty())) rules.push_back(u);
+            Rule u = read_rule(r);
+            u.id.clear();
+            if (u.kind == Kind::Special) continue;
+            if (usable(u)) users.push_back(u);
         }
+        if (user_at == 0) user_at = rules.size();
+        rules.insert(rules.begin() + std::ptrdiff_t(std::min(user_at, rules.size())), users.begin(), users.end());
+    }
     return true;
 }
 
@@ -149,21 +221,13 @@ static std::string jstr(const std::string& s) {
 }
 
 bool Rules::save(const fs::path& p) const {
-    std::string o = "{\n  \"enabled\": " + std::string(enabled ? "true" : "false") + ",\n  \"notify\": " + (notify ? "true" : "false") + ",\n  \"templates\": {";
-    bool first = true;
-    for (auto& t : templates()) {
-        o += first ? "\n    " : ",\n    ";
-        first = false;
-        o += jstr(t.id) + ": " + (is_on(t.id) ? "true" : "false");
-    }
-    o += "\n  },\n  \"removed\": [";
-    for (size_t i = 0; i < removed.size(); i++) o += (i ? ", " : "") + jstr(removed[i]);
-    o += "],\n  \"rules\": [";
+    std::string o = "{\n  \"version\": 2,\n  \"enabled\": " + std::string(enabled ? "true" : "false") + ",\n  \"notify\": " + (notify ? "true" : "false") + ",\n  \"rules\": [";
     for (size_t i = 0; i < rules.size(); i++) {
-        const UserRule& r = rules[i];
+        const Rule& r = rules[i];
         o += i ? ",\n    " : "\n    ";
-        o += "{\"on\": " + std::string(r.on ? "true" : "false") + ", \"kind\": " + std::to_string(int(r.kind)) + ", \"site\": " + jstr(r.site) +
-             ", \"find\": " + jstr(r.find) + ", \"repl\": " + jstr(r.repl) + ", \"title\": " + jstr(r.title) + ", \"desc\": " + jstr(r.desc) + "}";
+        o += "{\"id\": " + jstr(r.id) + ", \"on\": " + std::string(r.on ? "true" : "false") + ", \"kind\": " + std::to_string(int(r.kind)) +
+             ", \"site\": " + jstr(r.site) + ", \"find\": " + jstr(r.find) + ", \"repl\": " + jstr(r.repl) + ", \"title\": " + jstr(r.title) +
+             ", \"desc\": " + jstr(r.desc) + "}";
     }
     o += "\n  ]\n}\n";
     std::error_code ec;
@@ -321,7 +385,6 @@ struct Url {
 };
 
 bool is_youtube(const std::string& h) { return host_is(h, "youtube.com") || h == "youtu.be" || host_is(h, "youtube-nocookie.com"); }
-bool is_x(const std::string& h) { return h == "x.com" || h == "twitter.com" || h == "www.x.com" || h == "www.twitter.com" || h == "mobile.x.com" || h == "mobile.twitter.com"; }
 bool is_amazon(const std::string& h) {
     const size_t p = h.find("amazon.");
     return p != std::string::npos && (p == 0 || h[p - 1] == '.');
@@ -400,174 +463,167 @@ std::vector<std::string> urls_in(const std::string& s) {
     return o;
 }
 
-bool share_site(const std::string& h) {
-    for (const char* d : {"paypayfleamarket.yahoo.co.jp", "jp.mercari.com", "mercari.com", "merc.li", "fril.jp", "item.fril.jp", "aliexpress.com", "aliexpress.us",
-                          "a.aliexpress.com", "temu.com", "share.temu.com", "shein.com", "onelink.shein.com", "amazon.co.jp", "amzn.asia", "amzn.to", "a.co",
-                          "rakuten.co.jp", "a.r10.to", "auctions.yahoo.co.jp", "page.auctions.yahoo.co.jp", "shopping.yahoo.co.jp", "store.shopping.yahoo.co.jp"})
-        if (host_is(h, d)) return true;
+// サイトの並び (, 区切り) のどれかに当たるか。空はどこでも
+bool site_match(const std::string& host, const std::string& sites) {
+    if (sites.empty()) return true;
+    const std::string h = lower(host), s = lower(sites);
+    size_t a = 0;
+    while (a <= s.size()) {
+        size_t b = s.find(',', a);
+        if (b == std::string::npos) b = s.size();
+        std::string d = trim(s.substr(a, b - a));
+        if (!d.empty() && host_is(h, d)) return true;
+        a = b + 1;
+    }
     return false;
+}
+
+// サイトを置き換え: find の並びのどれかに当たれば repl へ。www.・m.・mobile. は repl に揃え (www. は残す)、ほかの頭 (vm. など) は残す
+bool swap_host(std::string& host, const std::string& finds, const std::string& repl) {
+    if (repl.empty()) return false;
+    const std::string h = lower(host), s = lower(finds), r = lower(repl);
+    size_t a = 0;
+    while (a <= s.size()) {
+        size_t b = s.find(',', a);
+        if (b == std::string::npos) b = s.size();
+        const std::string d = trim(s.substr(a, b - a));
+        a = b + 1;
+        if (d.empty() || !host_is(h, d)) continue;
+        if (h == d) host = r;
+        else {
+            const std::string head = h.substr(0, h.size() - d.size());   // "www." など
+            if (head == "www.") host = "www." + r;
+            else if (head == "m." || head == "mobile.") host = r;
+            else host = head + r;
+        }
+        return host != h;
+    }
+    return false;
+}
+
+// 専用の処理。s は今の文 (URL の物は 1 つの URL のとき)
+bool special(const std::string& id, std::string& s) {
+    if (id == "trim") { const std::string t = trim(s); if (t == s) return false; s = t; return true; }
+    if (id == "pdf_join") {
+        if (single_url(trim(s))) return false;
+        const std::string j = join_lines(s);
+        if (j == s) return false;
+        s = j;
+        return true;
+    }
+    const std::string t = trim(s);
+    if (!single_url(t)) return false;
+    Url u;
+    if (!u.parse(t)) return false;
+    bool hit = false;
+    if (id == "unwrap") {
+        const std::string* inner = nullptr;
+        if (host_is(u.host, "google.com") || u.host.compare(0, 7, "google.") == 0 || u.host.find(".google.") != std::string::npos) {
+            if (u.path == "/url") { inner = u.get("q"); if (!inner || inner->compare(0, 4, "http") != 0) inner = u.get("url"); }
+        } else if ((u.host == "l.facebook.com" || u.host == "lm.facebook.com" || u.host == "l.instagram.com") && u.path == "/l.php") inner = u.get("u");
+        if (inner) {
+            Url v;
+            const std::string w = unescape_all(*inner);
+            if (single_url(w) && v.parse(w)) { u = v; hit = true; }
+        }
+    } else if (id == "mobile_pc") {
+        std::string h = u.host;
+        if (h == "m.youtube.com") h = "www.youtube.com";
+        else if (h == "mobile.x.com") h = "x.com";
+        else if (h == "mobile.twitter.com") h = "twitter.com";
+        else if (h == "m.facebook.com") h = "www.facebook.com";
+        else if (h.size() > 16 && h.compare(h.size() - 16, 16, ".m.wikipedia.org") == 0) h = h.substr(0, h.size() - 16) + ".wikipedia.org";
+        if (h != u.host) { u.host = h; hit = true; }
+    } else if (id == "strip_amazon") {
+        if (!is_amazon(u.host)) return false;
+        const std::string a = asin_of(u.path);
+        if (!a.empty()) {
+            if (u.path != "/dp/" + a || !u.q.empty()) { u.path = "/dp/" + a; u.q.clear(); u.q_has_eq.clear(); hit = true; }
+        } else if (u.remove("ref,ref_,tag,pd_rd_*,pf_rd_*,linkCode,linkId,content-id,crid,sprefix,qid,sr,dib,dib_tag,_encoding")) hit = true;
+        const size_t r = u.path.find("/ref=");   // パスの後ろの /ref=… (検索の結果などの URL)
+        if (r != std::string::npos) { u.path.resize(r); hit = true; }
+    } else if (id == "strip_aliexpress") {
+        if (!host_is(u.host, "aliexpress.com") && !host_is(u.host, "aliexpress.us")) return false;
+        const size_t p = u.path.find("/item/");
+        if (p != std::string::npos && !u.q.empty()) { u.path = u.path.substr(p); u.q.clear(); u.q_has_eq.clear(); hit = true; }
+        else if (u.remove("spm,scm,aff_*,sk,terminal_id,afSmartRedirect,gatewayAdapt,algo_*,pdp_*,utparam,_randl_*,bizType,srcSns,businessType,platform,social_params,tt,mb,fromSns,shareId,sourceType,shareFrom")) hit = true;
+    } else if (id == "yt_single") {
+        if (is_youtube(u.host) && u.get("v") && u.remove("list,index,start_radio,rv,pp")) hit = true;
+    } else if (id == "yt_short") {
+        if ((u.host == "www.youtube.com" || u.host == "youtube.com" || u.host == "m.youtube.com") && u.path == "/watch") {
+            if (const std::string* v = u.get("v"); v && !v->empty()) {
+                const std::string vid = *v;
+                u.remove("v");
+                u.host = "youtu.be";
+                u.path = "/" + vid;
+                hit = true;
+            }
+        }
+    } else if (id == "decode") {
+        const std::string d = unescape_nonascii(t);
+        if (d == t) return false;
+        s = d;
+        return true;
+    }
+    if (!hit) return false;
+    s = u.str();
+    return true;
 }
 
 }  // namespace
 
 std::string Rules::apply(const std::string& text, std::vector<std::string>* applied) const {
-    auto mark = [&](const char* id) {
-        if (!applied) return;
-        for (auto& t : templates()) if (std::string(id) == t.id) { applied->push_back(t.title); return; }
-    };
-    std::string t = trim(text);
-    std::string out = text;
-    if (is_on("trim") && t != text) { out = t; mark("trim"); }
-    if (t.empty()) return out;
-    // 共有の宣伝文を落とす: URL が 1 つだけで、そのサイトが決まりに当たれば URL だけにする
-    if (!single_url(t)) {
-        const std::vector<std::string> us = urls_in(t);
-        if (us.size() == 1) {
-            Url u;
-            if (u.parse(us[0])) {
-                bool hit = is_on("share_url_only") && share_site(u.host);
-                const char* by = hit ? "share_url_only" : nullptr;
-                std::string user;
-                for (auto& r : rules)
-                    if (!hit && r.on && r.kind == Kind::UrlOnly && !r.site.empty() && host_is(u.host, lower(r.site))) { hit = true; user = r.name(); }
-                if (hit) {
-                    t = us[0];
-                    out = t;
-                    if (by) mark(by);
-                    else if (applied) applied->push_back(user);
-                }
-            }
-        }
-    }
-
-    if (single_url(t)) {
-        Url u;
-        if (!u.parse(t)) return out;
-        const std::string before = u.str();
-        // 1. 転送用の URL の中身
-        if (is_on("unwrap")) {
-            const std::string* inner = nullptr;
-            if (host_is(u.host, "google.com") || u.host.compare(0, 7, "google.") == 0 || u.host.find(".google.") != std::string::npos) {
-                if (u.path == "/url") { inner = u.get("q"); if (!inner || inner->compare(0, 4, "http") != 0) inner = u.get("url"); }
-            } else if ((u.host == "l.facebook.com" || u.host == "lm.facebook.com" || u.host == "l.instagram.com") && u.path == "/l.php") inner = u.get("u");
-            if (inner) {
-                Url v;
-                const std::string s = unescape_all(*inner);
-                if (single_url(s) && v.parse(s)) { u = v; mark("unwrap"); }
-            }
-        }
-        // 2. スマホ版 → PC 版
-        if (is_on("mobile_pc")) {
-            std::string h = u.host;
-            if (h == "m.youtube.com") h = "www.youtube.com";
-            else if (h == "mobile.x.com") h = "x.com";
-            else if (h == "mobile.twitter.com") h = "twitter.com";
-            else if (h == "m.facebook.com") h = "www.facebook.com";
-            else if (h.size() > 16 && h.compare(h.size() - 16, 16, ".m.wikipedia.org") == 0) h = h.substr(0, h.size() - 16) + ".wikipedia.org";
-            if (h != u.host) { u.host = h; mark("mobile_pc"); }
-        }
-        // 3. 追跡用の項目
-        if (is_on("strip_common") && u.remove("utm_*,fbclid,gclid,dclid,gbraid,wbraid,msclkid,yclid,mc_eid,mc_cid,_hsenc,_hsmi,mkt_tok,_ga,_gl")) mark("strip_common");
-        if (is_on("strip_youtube") && is_youtube(u.host) && u.remove("si,pp,feature,embeds_referring_euri,embeds_referring_origin,source_ve_path")) mark("strip_youtube");
-        if (is_on("strip_x") && is_x(u.host) && u.remove("s,t,ref_src,ref_url")) mark("strip_x");
-        if (is_on("strip_insta") && (host_is(u.host, "instagram.com") || host_is(u.host, "threads.net") || host_is(u.host, "threads.com")) && u.remove("igsh,igshid")) mark("strip_insta");
-        if (is_on("strip_spotify") && host_is(u.host, "spotify.com") && u.remove("si,nd,context")) mark("strip_spotify");
-        if (is_on("strip_tiktok") && host_is(u.host, "tiktok.com") &&
-            u.remove("_r,_t,is_from_webapp,sender_device,sender_web_id,share_app_id,share_link_id,social_share_type,tt_from,u_code,timestamp,user_id,is_copy_url,web_id,_d,checksum,sec_user_id,share_item_id,utm_*"))
-            mark("strip_tiktok");
-        if (is_on("strip_amazon") && is_amazon(u.host)) {
-            const std::string id = asin_of(u.path);
-            if (!id.empty()) {
-                if (u.path != "/dp/" + id || !u.q.empty()) { u.path = "/dp/" + id; u.q.clear(); u.q_has_eq.clear(); mark("strip_amazon"); }
-            } else if (u.remove("ref,ref_,tag,pd_rd_*,pf_rd_*,linkCode,linkId,content-id,crid,sprefix,qid,sr,dib,dib_tag,_encoding")) mark("strip_amazon");
-            const size_t r = u.path.find("/ref=");   // パスの後ろの /ref=… (検索の結果などの URL)
-            if (r != std::string::npos) { u.path.resize(r); mark("strip_amazon"); }
-        }
-        if (is_on("strip_aliexpress") && (host_is(u.host, "aliexpress.com") || host_is(u.host, "aliexpress.us"))) {
-            const size_t p = u.path.find("/item/");
-            if (p != std::string::npos && !u.q.empty()) { u.path = u.path.substr(p); u.q.clear(); u.q_has_eq.clear(); mark("strip_aliexpress"); }
-            else if (u.remove("spm,scm,aff_*,sk,terminal_id,afSmartRedirect,gatewayAdapt,algo_*,pdp_*,utparam,_randl_*,bizType,srcSns,businessType,platform,social_params,tt,mb,fromSns,shareId,sourceType,shareFrom")) mark("strip_aliexpress");
-        }
-        // 4. 再生リストを外す
-        if (is_on("yt_single") && is_youtube(u.host) && u.get("v") && u.remove("list,index,start_radio,rv,pp")) mark("yt_single");
-        std::string s = u.str();
-        // 5. 自分の決まり
-        for (auto& r : rules) {
-            if (!r.on || r.find.empty()) continue;
-            Url w;
-            if (!w.parse(s)) break;
-            if (!r.site.empty() && !host_is(w.host, lower(r.site))) continue;
-            const std::string old = s;
-            if (r.kind == Kind::Replace) {
-                for (size_t p = s.find(r.find); p != std::string::npos; p = s.find(r.find, p + r.repl.size())) s.replace(p, r.find.size(), r.repl);
-            } else if (r.kind == Kind::CutAfter) {
-                const size_t p = s.find(r.find);
-                if (p != std::string::npos) s.resize(p);
-            } else if (r.kind == Kind::RemoveParam) {
-                if (w.remove(r.find)) s = w.str();
-            } else if (r.kind == Kind::Host) {
-                if (host_is(w.host, lower(r.find)) && !r.repl.empty()) {
-                    w.host = w.host.size() > r.find.size() ? w.host.substr(0, w.host.size() - r.find.size()) + lower(r.repl) : lower(r.repl);
-                    s = w.str();
-                }
-            }
-            if (s != old && applied) applied->push_back(r.name());
-        }
-        // 6. 埋め込みの直るサイト
-        {
-            Url w;
-            if (w.parse(s)) {
-                std::string h = w.host;
-                const char* id = nullptr;
-                if (is_x(h) && is_on("x_vx")) { h = "vxtwitter.com"; id = "x_vx"; }
-                else if (is_x(h) && is_on("x_fx")) { h = "fxtwitter.com"; id = "x_fx"; }
-                else if ((h == "bsky.app" || h == "www.bsky.app") && is_on("bsky_fx")) { h = "fxbsky.app"; id = "bsky_fx"; }
-                else if ((h == "instagram.com" || h == "www.instagram.com") && is_on("insta_dd")) { h = "www.ddinstagram.com"; id = "insta_dd"; }
-                else if (host_is(h, "tiktok.com") && h.find("tnktok") == std::string::npos && is_on("tiktok_tnk")) { h = h == "vm.tiktok.com" || h == "vt.tiktok.com" ? h.substr(0, 3) + "tnktok.com" : "www.tnktok.com"; id = "tiktok_tnk"; }
-                else if ((h == "reddit.com" || h == "www.reddit.com" || h == "old.reddit.com") && is_on("reddit_ez")) { h = "www.redditez.com"; id = "reddit_ez"; }
-                if (id) { w.host = h; s = w.str(); mark(id); }
-            }
-        }
-        // 7. youtu.be の短い形
-        if (is_on("yt_short")) {
-            Url w;
-            if (w.parse(s) && (w.host == "www.youtube.com" || w.host == "youtube.com" || w.host == "m.youtube.com") && w.path == "/watch") {
-                if (const std::string* v = w.get("v"); v && !v->empty()) {
-                    const std::string id = *v;
-                    w.remove("v");
-                    w.host = "youtu.be";
-                    w.path = "/" + id;
-                    s = w.str();
-                    mark("yt_short");
-                }
-            }
-        }
-        // 8. 日本語を読める形に
-        if (is_on("decode")) {
-            const std::string d = unescape_nonascii(s);
-            if (d != s) { s = d; mark("decode"); }
-        }
-        if (s != before || s != t) return s == t ? out : s;
-        return out;
-    }
-
-    // URL でない文
-    std::string s = out;
-    for (auto& r : rules) {
-        if (!r.on || r.find.empty() || !r.site.empty()) continue;
+    std::string s = text;
+    bool url_touched = false;   // URL の規則が効いたら、前後の空白は落とした形で返す (前と同じ)
+    for (const Rule& r : rules) {
+        if (!r.on) continue;
         const std::string old = s;
-        if (r.kind == Kind::Replace) {
-            for (size_t p = s.find(r.find); p != std::string::npos; p = s.find(r.find, p + r.repl.size())) s.replace(p, r.find.size(), r.repl);
-        } else if (r.kind == Kind::CutAfter) {
-            const size_t p = s.find(r.find);
-            if (p != std::string::npos) s.resize(p);
+        const std::string t = trim(s);
+        const bool one = single_url(t);
+        switch (r.kind) {
+            case Kind::Special:
+                if (special(r.id, s) && one && r.id != "trim") url_touched = true;
+                break;
+            case Kind::UrlOnly: {
+                if (one || r.site.empty()) break;
+                const std::vector<std::string> us = urls_in(t);
+                Url u;
+                if (us.size() == 1 && u.parse(us[0]) && site_match(u.host, r.site)) s = us[0];
+                break;
+            }
+            case Kind::RemoveParam: {
+                Url u;
+                if (one && u.parse(t) && site_match(u.host, r.site) && u.remove(r.find)) { s = u.str(); url_touched = true; }
+                break;
+            }
+            case Kind::Host: {
+                Url u;
+                if (one && u.parse(t) && site_match(u.host, r.site) && swap_host(u.host, r.find, r.repl)) { s = u.str(); url_touched = true; }
+                break;
+            }
+            case Kind::Replace:
+            case Kind::CutAfter: {
+                if (r.find.empty()) break;
+                std::string* w = &s;
+                std::string tt = t;
+                if (!r.site.empty()) {   // サイトを決めた規則は、そのサイトの URL だけ
+                    Url u;
+                    if (!one || !u.parse(t) || !site_match(u.host, r.site)) break;
+                    w = &tt;
+                }
+                if (r.kind == Kind::Replace) {
+                    for (size_t p = w->find(r.find); p != std::string::npos; p = w->find(r.find, p + r.repl.size())) w->replace(p, r.find.size(), r.repl);
+                } else {
+                    const size_t p = w->find(r.find);
+                    if (p != std::string::npos) w->resize(p);
+                }
+                if (w == &tt && tt != t) { s = tt; url_touched = true; }
+                break;
+            }
         }
         if (s != old && applied) applied->push_back(r.name());
     }
-    if (is_on("pdf_join")) {
-        const std::string j = join_lines(s);
-        if (j != s) { s = j; mark("pdf_join"); }
-    }
+    (void)url_touched;
     return s;
 }
 

@@ -1862,7 +1862,6 @@ enum { CR_ENABLED = 900, CR_NOTIFY, CR_TPL, CR_RULES, CR_DEL, CR_KIND, CR_SITE, 
 HWND g_cr = nullptr, g_cr_rules = nullptr;
 cliprules::Rules g_crr;
 bool g_cr_loading = false;
-const LPARAM CR_USER = 10000;   // 一覧の行の lParam: 用意した規則は templates() の番号、自分の規則は CR_USER + 番号
 
 std::filesystem::path cr_path() { return g_dir / L"clip_rules.json"; }
 std::string U8(const std::wstring& w) { return to_utf8(U(w)); }
@@ -1897,85 +1896,58 @@ void cr_set_text(HWND lv, int row, int col, const std::wstring& t) {
     SendMessageW(lv, LVM_SETITEMTEXTW, WPARAM(row), LPARAM(&it));
 }
 
-LPARAM cr_row_param(int row) {
-    LVITEMW it = {};
-    it.mask = LVIF_PARAM;
-    it.iItem = row;
-    if (!ListView_GetItem(g_cr_rules, &it)) return -1;
-    return it.lParam;
-}
-
 int cr_selected() { return ListView_GetNextItem(g_cr_rules, -1, LVNI_SELECTED); }
+cliprules::Rule* cr_rule(int row) { return row >= 0 && size_t(row) < g_crr.rules.size() ? &g_crr.rules[size_t(row)] : nullptr; }
 
-// 選んだ行に合わせて、下の欄を埋める。用意した規則は説明だけ見せて、中身の欄は使えなくする
+// 選んだ行に合わせて、下の欄を埋める。専用の処理は題名と説明だけ直せる
 void cr_show_selected() {
-    const int row = cr_selected();
-    const LPARAM p = row >= 0 ? cr_row_param(row) : -1;
-    const bool tpl = p >= 0 && p < CR_USER, user = p >= CR_USER && size_t(p - CR_USER) < g_crr.rules.size();
+    const cliprules::Rule* r = cr_rule(cr_selected());
+    const bool special = r && r->kind == cliprules::Kind::Special;
     g_cr_loading = true;
-    if (tpl) {
-        const auto& t = cliprules::templates()[size_t(p)];
-        SetDlgItemTextW(g_cr, CR_TITLE, W8(t.title).c_str());
-        SetDlgItemTextW(g_cr, CR_DESC, cr_crlf(t.desc).c_str());
-        for (int id : {CR_SITE, CR_FIND, CR_REPL}) SetDlgItemTextW(g_cr, id, L"");
-    } else if (user) {
-        const auto& r = g_crr.rules[size_t(p - CR_USER)];
-        SetDlgItemTextW(g_cr, CR_TITLE, W8(r.title).c_str());
-        SetDlgItemTextW(g_cr, CR_DESC, cr_crlf(r.desc).c_str());
-        SendDlgItemMessageW(g_cr, CR_KIND, CB_SETCURSEL, WPARAM(int(r.kind)), 0);
-        SetDlgItemTextW(g_cr, CR_SITE, W8(r.site).c_str());
-        SetDlgItemTextW(g_cr, CR_FIND, W8(r.find).c_str());
-        SetDlgItemTextW(g_cr, CR_REPL, W8(r.repl).c_str());
+    if (r) {
+        SetDlgItemTextW(g_cr, CR_TITLE, W8(r->title).c_str());
+        SetDlgItemTextW(g_cr, CR_DESC, cr_crlf(r->desc).c_str());
+        SendDlgItemMessageW(g_cr, CR_KIND, CB_SETCURSEL, WPARAM(int(r->kind)), 0);
+        SetDlgItemTextW(g_cr, CR_SITE, W8(r->site).c_str());
+        SetDlgItemTextW(g_cr, CR_FIND, W8(r->find).c_str());
+        SetDlgItemTextW(g_cr, CR_REPL, W8(r->repl).c_str());
     }
     g_cr_loading = false;
-    for (int id : {CR_TITLE, CR_DESC, CR_KIND, CR_SITE, CR_FIND, CR_REPL}) {
-        EnableWindow(GetDlgItem(g_cr, id), !tpl);
-        if (id == CR_TITLE || id == CR_DESC) SendDlgItemMessageW(g_cr, id, EM_SETREADONLY, tpl, 0);
-    }
-    EnableWindow(GetDlgItem(g_cr, CR_TITLE), TRUE);
-    EnableWindow(GetDlgItem(g_cr, CR_DESC), TRUE);
-    ShowWindow(GetDlgItem(g_cr, CR_NOTE), tpl ? SW_SHOW : SW_HIDE);
-    ShowWindow(GetDlgItem(g_cr, CR_HINT), tpl ? SW_HIDE : SW_SHOW);
-    EnableWindow(GetDlgItem(g_cr, CR_UPDATE), user);
-    EnableWindow(GetDlgItem(g_cr, CR_DEL), row >= 0);
+    for (int id : {CR_KIND, CR_SITE, CR_FIND, CR_REPL}) EnableWindow(GetDlgItem(g_cr, id), !special);
+    ShowWindow(GetDlgItem(g_cr, CR_NOTE), special ? SW_SHOW : SW_HIDE);
+    ShowWindow(GetDlgItem(g_cr, CR_HINT), special ? SW_HIDE : SW_SHOW);
+    EnableWindow(GetDlgItem(g_cr, CR_UPDATE), r != nullptr);
+    EnableWindow(GetDlgItem(g_cr, CR_DEL), r != nullptr);
 }
 
 void cr_clear_form() {
     ListView_SetItemState(g_cr_rules, -1, 0, LVIS_SELECTED);
     for (int id : {CR_TITLE, CR_DESC, CR_SITE, CR_FIND, CR_REPL}) SetDlgItemTextW(g_cr, id, L"");
+    SendDlgItemMessageW(g_cr, CR_KIND, CB_SETCURSEL, 0, 0);
     cr_show_selected();
 }
 
-void cr_refresh_rules(LPARAM select = -1) {
+void cr_refresh_rules(int select = -1) {
     g_cr_loading = true;
     ListView_DeleteAllItems(g_cr_rules);
-    int row = 0, pick = -1;
-    auto add = [&](LPARAM p, const std::wstring& title, const std::wstring& kind, const std::wstring& site, bool on) {
-        LVITEMW it = {};
-        it.mask = LVIF_TEXT | LVIF_PARAM;
-        it.iItem = row;
-        it.lParam = p;
-        it.pszText = const_cast<wchar_t*>(title.c_str());
-        ListView_InsertItem(g_cr_rules, &it);
-        cr_set_text(g_cr_rules, row, 1, kind);
-        cr_set_text(g_cr_rules, row, 2, site);
-        ListView_SetCheckState(g_cr_rules, row, on);
-        if (p == select) pick = row;
-        row++;
-    };
-    const auto& tp = cliprules::templates();
-    for (size_t i = 0; i < tp.size(); i++)
-        if (!g_crr.is_removed(tp[i].id)) add(LPARAM(i), W8(tp[i].title), T(378), W8(tp[i].group), g_crr.is_on(tp[i].id));
     for (size_t i = 0; i < g_crr.rules.size(); i++) {
         const auto& r = g_crr.rules[i];
-        add(CR_USER + LPARAM(i), W8(r.name()), W8(cliprules::kind_label(r.kind)), r.site.empty() ? L"(どこでも)" : W8(r.site), r.on);
+        const std::wstring title = W8(r.name());
+        LVITEMW it = {};
+        it.mask = LVIF_TEXT;
+        it.iItem = int(i);
+        it.pszText = const_cast<wchar_t*>(title.c_str());
+        ListView_InsertItem(g_cr_rules, &it);
+        cr_set_text(g_cr_rules, int(i), 1, W8(cliprules::kind_label(r.kind)));
+        cr_set_text(g_cr_rules, int(i), 2, r.site.empty() ? L"(どこでも)" : W8(r.site));
+        ListView_SetCheckState(g_cr_rules, int(i), r.on);
     }
-    if (pick >= 0) {
-        ListView_SetItemState(g_cr_rules, pick, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-        ListView_EnsureVisible(g_cr_rules, pick, FALSE);
+    if (select >= 0 && size_t(select) < g_crr.rules.size()) {
+        ListView_SetItemState(g_cr_rules, select, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        ListView_EnsureVisible(g_cr_rules, select, FALSE);
     }
     g_cr_loading = false;
-    EnableWindow(GetDlgItem(g_cr, CR_RESTORE), !g_crr.removed.empty());
+    EnableWindow(GetDlgItem(g_cr, CR_RESTORE), g_crr.missing_templates());
     cr_show_selected();
 }
 
@@ -1985,23 +1957,24 @@ void cr_test() {
     SetDlgItemTextW(g_cr, CR_RESULT, cr_crlf(out).c_str());
 }
 
-bool cr_read_form(cliprules::UserRule& r) {
-    r.kind = cliprules::Kind(std::max(0, int(SendDlgItemMessageW(g_cr, CR_KIND, CB_GETCURSEL, 0, 0))));
+// 欄を r に読む。専用の処理は題名と説明だけ
+bool cr_read_form(cliprules::Rule& r, bool keep_kind) {
+    r.title = U8(dlg_text(g_cr, CR_TITLE));
+    r.desc = cr_lf(dlg_text(g_cr, CR_DESC));
+    if (keep_kind && r.kind == cliprules::Kind::Special) return true;
+    const int k = int(SendDlgItemMessageW(g_cr, CR_KIND, CB_GETCURSEL, 0, 0));
+    if (k < 0 || k >= cliprules::KIND_USER_N) { MessageBoxW(g_cr, T(395), T(374), MB_ICONINFORMATION); return false; }
+    r.kind = cliprules::Kind(k);
     r.site = U8(dlg_text(g_cr, CR_SITE));
     r.find = U8(dlg_text(g_cr, CR_FIND));
     r.repl = U8(dlg_text(g_cr, CR_REPL));
-    r.title = U8(dlg_text(g_cr, CR_TITLE));
-    r.desc = cr_lf(dlg_text(g_cr, CR_DESC));
     if (r.kind == cliprules::Kind::UrlOnly ? r.site.empty() : r.find.empty()) { MessageBoxW(g_cr, T(389), T(374), MB_ICONINFORMATION); return false; }
     return true;
 }
 
 void cr_add() {
-    // 用意した規則を選んだまま「足す」を押したときは、欄が空なので新しく足す扱いにしない
-    const LPARAM p = cr_selected() >= 0 ? cr_row_param(cr_selected()) : -1;
-    if (p >= 0 && p < CR_USER) { cr_clear_form(); return; }
-    cliprules::UserRule r;
-    if (!cr_read_form(r)) return;
+    cliprules::Rule r;
+    if (!cr_read_form(r, false)) return;
     g_crr.rules.push_back(r);
     cr_save();
     cr_refresh_rules();
@@ -2011,27 +1984,20 @@ void cr_add() {
 
 void cr_update() {
     const int row = cr_selected();
-    const LPARAM p = row >= 0 ? cr_row_param(row) : -1;
-    if (p < CR_USER || size_t(p - CR_USER) >= g_crr.rules.size()) return;
-    cliprules::UserRule& dst = g_crr.rules[size_t(p - CR_USER)];
-    cliprules::UserRule r;
-    if (!cr_read_form(r)) return;
-    r.on = dst.on;
-    dst = r;
+    cliprules::Rule* dst = cr_rule(row);
+    if (!dst) return;
+    cliprules::Rule r = *dst;
+    if (!cr_read_form(r, true)) return;
+    *dst = r;
     cr_save();
-    cr_refresh_rules(p);
+    cr_refresh_rules(row);
     cr_test();
 }
 
 void cr_del() {
-    std::vector<size_t> users;
-    for (int i = ListView_GetNextItem(g_cr_rules, -1, LVNI_SELECTED); i >= 0; i = ListView_GetNextItem(g_cr_rules, i, LVNI_SELECTED)) {
-        const LPARAM p = cr_row_param(i);
-        if (p >= 0 && p < CR_USER) g_crr.remove_template(cliprules::templates()[size_t(p)].id);
-        else if (p >= CR_USER) users.push_back(size_t(p - CR_USER));
-    }
-    std::sort(users.rbegin(), users.rend());
-    for (size_t u : users) if (u < g_crr.rules.size()) g_crr.rules.erase(g_crr.rules.begin() + std::ptrdiff_t(u));
+    std::vector<int> pick;
+    for (int i = ListView_GetNextItem(g_cr_rules, -1, LVNI_SELECTED); i >= 0; i = ListView_GetNextItem(g_cr_rules, i, LVNI_SELECTED)) pick.push_back(i);
+    for (auto it = pick.rbegin(); it != pick.rend(); ++it) if (size_t(*it) < g_crr.rules.size()) g_crr.rules.erase(g_crr.rules.begin() + *it);
     cr_save();
     cr_refresh_rules();
     cr_clear_form();
@@ -2078,9 +2044,7 @@ LRESULT CALLBACK cr_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             auto* iv = reinterpret_cast<NMLISTVIEW*>(l);
             if ((iv->uChanged & LVIF_STATE) && ((iv->uNewState ^ iv->uOldState) & LVIS_STATEIMAGEMASK) && iv->iItem >= 0) {
                 const bool on = ListView_GetCheckState(g_cr_rules, iv->iItem) != 0;
-                const LPARAM p = cr_row_param(iv->iItem);
-                if (p >= 0 && p < CR_USER) g_crr.set_on(cliprules::templates()[size_t(p)].id, on);
-                else if (p >= CR_USER && size_t(p - CR_USER) < g_crr.rules.size()) g_crr.rules[size_t(p - CR_USER)].on = on;
+                if (cliprules::Rule* r = cr_rule(iv->iItem)) r->on = on;
                 cr_save();
                 cr_test();
             }
@@ -2126,7 +2090,7 @@ void open_clip_rules() {
     make(L"STATIC", T(377), 0, 10, 38, 640, 20, 0);
     g_cr_rules = make(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 10, 58, 640, 260, CR_RULES);
     ListView_SetExtendedListViewStyle(g_cr_rules, LVS_EX_FULLROWSELECT | LVS_EX_CHECKBOXES | LVS_EX_DOUBLEBUFFER);
-    cr_lv_columns(g_cr_rules, {{T(380), 330}, {T(379), 130}, {T(381), 155}});
+    cr_lv_columns(g_cr_rules, {{T(380), 300}, {T(379), 130}, {T(381), 185}});
     make(L"BUTTON", T(386), BS_PUSHBUTTON | WS_TABSTOP, 10, 324, 90, 25, CR_DEL);
     make(L"BUTTON", T(392), BS_PUSHBUTTON | WS_TABSTOP, 470, 324, 180, 25, CR_RESTORE);
     make(L"BUTTON", T(384), BS_GROUPBOX, 10, 356, 640, 296, 0);
@@ -2136,7 +2100,7 @@ void open_clip_rules() {
     make(L"EDIT", L"", ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER | WS_TABSTOP, 104, 409, 532, 72, CR_DESC);
     make(L"STATIC", T(379), 0, 24, 494, 70, 20, 0);
     HWND kind = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 104, 491, 170, 200, CR_KIND);
-    for (int k = 0; k < 5; k++) SendMessageW(kind, CB_ADDSTRING, 0, LPARAM(W8(cliprules::kind_label(cliprules::Kind(k))).c_str()));
+    for (int k = 0; k <= 5; k++) SendMessageW(kind, CB_ADDSTRING, 0, LPARAM(W8(cliprules::kind_label(cliprules::Kind(k))).c_str()));
     SendMessageW(kind, CB_SETCURSEL, 0, 0);
     make(L"STATIC", T(381), 0, 290, 494, 50, 20, 0);
     make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 344, 491, 292, 23, CR_SITE);
