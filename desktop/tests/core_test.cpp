@@ -2142,6 +2142,56 @@ int main(int argc, char** argv) {
     printf("     tab sel %d: %s\n", c.view().cand_sel, c.view().cand_sel >= 0 && c.view().cand_sel < int(c.view().cands.size()) ? u8(c.view().cands[size_t(c.view().cand_sel)]).c_str() : "-");
     keys(c, "{esc}{esc}");
 
+    // ---- スペースで変換した後も、文節が 1 つなら予測を候補に足す (1 位は変えない・打った読みでは覚えない)
+    {
+        std::error_code ec;
+        fs::remove(work / "learned_pred.json", ec);
+        Learning pl(work / "learned_pred.json");
+        Composer p(&conv, &pl, &dict);
+        p.options.live_commit = false;
+        p.options.cand_tree = true;
+        const u16 phone = u"スマートフォン";
+        auto at = [&] {
+            const auto& cs = p.view().cands;
+            return int(std::find(cs.begin(), cs.end(), phone) - cs.begin());
+        };
+        auto check = [&](const char* name, bool ok) {
+            printf("%s %s\n", ok ? "ok  " : "FAIL", name);
+            if (!ok) failures++;
+        };
+        keys(p, "suma-to{sp}");
+        expect("space prediction: top", p.view().text, u"スマート");
+        keys(p, "{sp}");
+        const int n = int(p.view().cands.size()), i = at();
+        check("space prediction: in the first page, not near the top", i >= 2 && i < 9 && i < n);
+        for (int k = 1; k < i && i < n; k++) keys(p, "{sp}");
+        expect("space prediction: pick", p.view().text, phone);
+        keys(p, "{enter}");
+        expect("space prediction: commit", p.take_commit(), phone);
+        keys(p, "suma-to{sp}");
+        expect("space prediction: not learned", p.view().text, u"スマート");
+        keys(p, "{esc}{esc}{esc}");
+        keys(p, "atarasiisuma-towotukau{sp}{sp}");
+        check("space prediction: none in a sentence", at() == int(p.view().cands.size()));
+        keys(p, "{esc}{esc}{esc}");
+        // 文の途中: 打っている間は最後の文節の続きを出す。付属語で終わる文・表記の続かない語 (開始 → 会社) は出さない
+        auto has = [&](const u16& x) { const auto& cs = p.view().cands; return std::find(cs.begin(), cs.end(), x) != cs.end(); };
+        keys(p, "atarasiisuma-to");
+        check("sentence prediction: live", has(u"新しいスマートフォン") && p.view().cands[0] == u"新しいスマート");
+        keys(p, "{tab}");
+        expect("sentence prediction: tab", p.view().text, u"新しいスマートフォン");
+        keys(p, "{enter}");
+        expect("sentence prediction: commit", p.take_commit(), u"新しいスマートフォン");
+        keys(p, "atarasiisuma-to");
+        check("sentence prediction: not learned", !p.view().cands.empty() && p.view().cands[0] == u"新しいスマート");
+        keys(p, "wo");
+        check("sentence prediction: none after a particle", !has(u"新しいスマートフォンを") && !has(u"新しいスマートフォン"));
+        keys(p, "{esc}{esc}{esc}");
+        keys(p, "sigotowokaisi");
+        check("sentence prediction: surface must continue", !has(u"仕事を会社"));
+        keys(p, "{esc}{esc}{esc}");
+    }
+
     // ---- 長い文
     std::string longr;
     for (int i = 0; i < 12; i++) longr += "kyouhaiitenkidesune";

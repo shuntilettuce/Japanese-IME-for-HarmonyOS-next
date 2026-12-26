@@ -1561,6 +1561,21 @@ void Composer::update_live() {
         std::vector<u16> comp;
         if (learning_) for (auto& x : learning_->completions(kana_, 2)) push_unique(comp, x);
         for (auto& x : conv_->complete(kana_, 4)) push_unique(comp, x);
+        // 文の途中: 最後の文節が付属語の無い語なら、その表記で始まる長い語に替えた文も (新しいスマート → 新しいスマートフォン)。
+        // 表記まで続く語だけ (開始 → 会社 のような読みだけの続きは、文の中では邪魔になる) (ユーザー 2026-12-24)
+        const std::vector<Phrase> ph = group_phrases(live_words_);
+        if (ph.size() >= 2) {
+            const Phrase& p = ph.back();
+            const size_t n = p.surface.size();
+            if (p.reading.size() >= 3 && p.head_r == p.reading.size() && live_top_.size() > n && live_top_.compare(live_top_.size() - n, n, p.surface) == 0) {
+                std::vector<u16> tail_comp;
+                if (learning_) tail_comp = learning_->completions(p.reading, 2);
+                for (auto& x : conv_->complete(p.reading, 8)) push_unique(tail_comp, x);
+                for (auto& x : tail_comp)
+                    if (x.size() > n && x.compare(0, n, p.surface) == 0 && !(learning_ && learning_->hidden(p.reading, x)))
+                        push_unique(comp, live_top_.substr(0, live_top_.size() - n) + x);
+            }
+        }
         size_t at = std::min<size_t>(1, cands.size());
         int inserted = 0;
         for (auto& x : comp) {
@@ -2180,6 +2195,9 @@ void Composer::convert_all() {
             tree_.clear();   // 木は AI の 1 位の形なので合わない
         }
         if (!live.empty()) whole_ = std::move(live);
+        // 文節が 1 つなら予測も候補に (スマート → スマートフォン)。1 位と近い候補の邪魔をしないよう 4 番目から (ユーザー 2026-12-24)
+        if (segs_.empty() && rest.size() == 1)
+            whole_.insert(whole_.begin() + long(std::min<size_t>(3, whole_.size())), live_pred_.begin(), live_pred_.end());
     }
     // 固定した前の方を、後で打った文を後ろの文脈にして変換し直す (S8 から。後ろの文脈を学んだモデルだけ)。
     // 打っている間は後ろがまだ無かったので、後ろを見れば直る語 (きしゃ → 記者/汽車) がある。選び直した文節があれば触らない
