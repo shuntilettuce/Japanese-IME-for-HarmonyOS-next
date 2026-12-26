@@ -133,7 +133,6 @@ public:
     std::string layoutName() const;   // 設定のキー配列の名前 (none = ふつうのローマ字)
     bool typedStrip() const { return *config_.typedStrip && *config_.liveDisplay; }   // 読みの帯を出すか
     fcitx::Instance* instance() const { return instance_; }
-    void checkUpdate();   // 新しい版があれば通知で知らせる (1 日 1 回まで、裏で)
 
 private:
     fcitx::Instance* instance_;

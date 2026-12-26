@@ -40,6 +40,7 @@ jobs:
         run: |
           set -e
           [ -n "$APT_SIGNING_KEY" ] || { echo "no signing key, skip"; exit 0; }
+          sudo apt-get install -y -qq apt-utils >/dev/null
           tag=$(gh release list -R "$GITHUB_REPOSITORY" --limit 50 --json tagName,isDraft -q '[.[] | select(.isDraft | not) | .tagName | select(startswith("linux-v"))][0]')
           mkdir -p _out/apt/pool
           gh release download "$tag" -R "$GITHUB_REPOSITORY" -p '*.deb' -D _out/apt/pool
