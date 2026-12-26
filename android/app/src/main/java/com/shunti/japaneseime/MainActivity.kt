@@ -637,7 +637,10 @@ class MainActivity : Activity() {
         val accent = themeColor(android.R.attr.colorAccent)
         if (on) {
             background = rounded(accent, 18)
-            setTextColor(0xFFFFFFFF.toInt())
+            // 強調色が明るいとき (ダークテーマなど) は白い字が飛ぶので、明るさで字の色を選ぶ
+            val lum = 0.299 * android.graphics.Color.red(accent) + 0.587 * android.graphics.Color.green(accent) + 0.114 * android.graphics.Color.blue(accent)
+            setTextColor(if (lum > 150) 0xFF111111.toInt() else 0xFFFFFFFF.toInt())
+            typeface = Typeface.create(JpFont.get(context), Typeface.BOLD)
         } else {
             background = rounded(0, 18, stroke = themeColor(android.R.attr.textColorSecondary))
             setTextColor(themeColor(android.R.attr.textColorPrimary))
