@@ -253,16 +253,16 @@ class MainActivity : Activity() {
         val posKeys = UserDict.POS_LABELS.keys.toList()
         var pos = "noun"
         var group = "godan"
-        val groupRow = radios(listOf("五段 (書く・ググる)", "一段 (食べる)"), 0) { group = if (it == 1) "ichidan" else "godan" }
+        val groupRow = chipGroup(listOf("五段 (書く・ググる)", "一段 (食べる)"), 0) { group = if (it == 1) "ichidan" else "godan" }
         groupRow.visibility = View.GONE
         addCard.addView(text("品詞", 13f, secondary = true), lp(top = 8))
-        addCard.addView(radios(UserDict.POS_LABELS.values.toList(), 0) {
+        addCard.addView(chipGroup(UserDict.POS_LABELS.values.toList(), 0) {
             pos = posKeys[it]
             groupRow.visibility = if (pos == "verb") View.VISIBLE else View.GONE
         })
-        addCard.addView(groupRow)
+        addCard.addView(groupRow, lp(top = 8))
         val dictError = text("", 13f, secondary = true)
-        addCard.addView(button("登録") {
+        addCard.addView(filledButton("登録") {
             val err = UserDict.get(this).add(dictReading.text.toString(), dictWord.text.toString(), pos, group, dictPack ?: "")
             dictError.text = err ?: ""
             if (err == null) {
@@ -270,7 +270,7 @@ class MainActivity : Activity() {
                 dictWord.setText("")
                 refreshDict()
             }
-        })
+        }, lp(top = 12))
         addCard.addView(dictError)
 
         // 3. 一覧: 行を押すと「移す・削除」を選ぶ (ボタンを行に並べない)
@@ -622,8 +622,44 @@ class MainActivity : Activity() {
         text = label
         typeface = JpFont.get(context)
         isAllCaps = false
-        if (danger) setTextColor(0xFFD9534F.toInt())
+        val fg = if (danger) 0xFFD9534F.toInt() else themeColor(android.R.attr.colorAccent)
+        setTextColor(fg)
+        background = android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x22888888), rounded(0, 24, stroke = fg), null)
+        stateListAnimator = null
         setOnClickListener { onClick() }
+    }
+
+    /** 主のボタン: 強調色で塗る */
+    private fun filledButton(label: String, onClick: () -> Unit) = TextView(this).apply {
+        text = label
+        typeface = Typeface.create(JpFont.get(context), Typeface.BOLD)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        gravity = Gravity.CENTER
+        setPadding(0, px(12), 0, px(12))
+        val accent = themeColor(android.R.attr.colorAccent)
+        background = android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x33000000), rounded(accent, 24), null)
+        setTextColor(onColor(accent))
+        isClickable = true
+        setOnClickListener { onClick() }
+    }
+
+    private fun onColor(c: Int): Int {
+        val lum = 0.299 * android.graphics.Color.red(c) + 0.587 * android.graphics.Color.green(c) + 0.114 * android.graphics.Color.blue(c)
+        return if (lum > 150) 0xFF111111.toInt() else 0xFFFFFFFF.toInt()
+    }
+
+    /** 札を横に並べて 1 つ選ぶ (はみ出すときは横に送れる) */
+    private fun chipGroup(labels: List<String>, selected: Int, onPick: (Int) -> Unit): View {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        var cur = selected
+        fun draw() {
+            row.removeAllViews()
+            labels.forEachIndexed { i, l -> row.addView(chip(l, i == cur) { cur = i; draw(); onPick(i) }, chipLp()) }
+        }
+        draw()
+        return android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) }
     }
 
     private fun weighted(left: Int = 0) = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = px(left) }
@@ -638,8 +674,7 @@ class MainActivity : Activity() {
         if (on) {
             background = rounded(accent, 18)
             // 強調色が明るいとき (ダークテーマなど) は白い字が飛ぶので、明るさで字の色を選ぶ
-            val lum = 0.299 * android.graphics.Color.red(accent) + 0.587 * android.graphics.Color.green(accent) + 0.114 * android.graphics.Color.blue(accent)
-            setTextColor(if (lum > 150) 0xFF111111.toInt() else 0xFFFFFFFF.toInt())
+            setTextColor(onColor(accent))
             typeface = Typeface.create(JpFont.get(context), Typeface.BOLD)
         } else {
             background = rounded(0, 18, stroke = themeColor(android.R.attr.textColorSecondary))
