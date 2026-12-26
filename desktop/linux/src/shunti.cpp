@@ -370,6 +370,8 @@ void ShuntiState::apply() {
         t.setCursor(int(to_utf8(v.text.substr(0, size_t(std::max(0, v.caret)))).size()));
         if (ic_->capabilityFlags().test(fcitx::CapabilityFlag::Preedit)) panel.setClientPreedit(t);
         else panel.setPreedit(t);
+        // 読みの帯 (Windows 版の「入力中の字の上に読みを表示する」): ライブ変換で漢字になっているとき、打った読みを候補の窓の上の行に出す
+        if (engine_->typedStrip() && !v.typed.empty() && v.typed != v.text) panel.setAuxUp(fcitx::Text(to_utf8(v.typed)));
     }
     // 文の流れの続き (確定した後。Tab で 1 つ目を入れる)
     if (v.text.empty() && !v.post.empty()) {
@@ -383,7 +385,8 @@ void ShuntiState::apply() {
         std::string a = "提案 (Shift+↓):";
         for (size_t i = 0; i < v.sugg.size() && i < 6; i++)
             a += int(i) == v.sugg_sel ? "  [" + to_utf8(v.sugg[i]) + "]" : "  " + to_utf8(v.sugg[i]);
-        panel.setAuxUp(fcitx::Text(a));
+        if (panel.auxUp().empty()) panel.setAuxUp(fcitx::Text(a));
+        else panel.setAuxDown(fcitx::Text(a));
     }
     if (v.cand_open && !v.cands.empty()) {
         auto list = std::make_unique<fcitx::CommonCandidateList>();
@@ -460,8 +463,7 @@ Core& ShuntiEngine::core() {
 }
 
 void ShuntiEngine::useModel() {
-    static const char* const NAMES[] = {"light", "standard", "standard"};   // 2 (高精度 M4) は廃止、標準 (S7) に (2026-10-14)
-    if (core_) core_->use_model(NAMES[std::clamp(*config_.model, 0, 2)]);
+    if (core_) core_->use_model(*config_.model == ModelSize::Light ? "light" : "standard");
     if (core_) core_->conv.set_suggest(true);   // 提案は候補に混ぜて種類を添える (分けて出す設定は廃止、2026-10-23)
 }
 
@@ -471,11 +473,11 @@ void ShuntiEngine::applyConfig(Composer& c) const {
     c.options.live_display = *config_.liveDisplay;
     c.options.space_fullwidth = *config_.spaceFullwidth;
     c.options.digits_fullwidth = *config_.digitsFullwidth;
-    c.options.punct = *config_.punct;
+    c.options.punct = int(*config_.punct);
     c.options.punct_commit = *config_.punctCommit;
     c.options.space_literal = *config_.spaceLiteral;
     c.options.caps_alpha = *config_.capsAlpha;
-    c.options.numpad = *config_.numpad;
+    c.options.numpad = int(*config_.numpad);
     c.options.rephrase = *config_.rephrase;
     c.options.proofread = *config_.proofread;
     c.options.private_mode = *config_.privateMode;

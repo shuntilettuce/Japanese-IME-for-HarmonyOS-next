@@ -28,35 +28,39 @@ namespace fx {
 enum class LayoutChoice { None, L_act, L_asuka123, L_azik, L_dvorak, L_dvorakjp, L_gact10, L_geta, L_hachimitsu, L_hana, L_jis_kana, L_jis_kana_ext, L_kaede_asuka, L_kana_kai, L_kawasemi, L_naginata, L_nara, L_nicola, L_nicola_f, L_nicola_handaku, L_nicola_naka, L_onishi, L_orz, L_qwerty_chord, L_shin_50on, L_shin_geta, L_shin_hachimitsu, L_shin_jis, L_sky, L_tomisuke, L_tron, L_tsuki_u9, L_tuinazik, L_yodaka };
 FCITX_CONFIG_ENUM_NAME(LayoutChoice, "none", "act", "asuka123", "azik", "dvorak", "dvorakjp", "gact10", "geta", "hachimitsu", "hana", "jis_kana", "jis_kana_ext", "kaede_asuka", "kana_kai", "kawasemi", "naginata", "nara", "nicola", "nicola_f", "nicola_handaku", "nicola_naka", "onishi", "orz", "qwerty_chord", "shin_50on", "shin_geta", "shin_hachimitsu", "shin_jis", "sky", "tomisuke", "tron", "tsuki_u9", "tuinazik", "yodaka");
 
+// 選ぶ項目は、設定の画面にそのまま出る名前で持つ (数字で選ばせない。2026-12-26)
+enum class PunctStyle { A, B, C, D };
+FCITX_CONFIG_ENUM_NAME(PunctStyle, "、。", "，．", "、．", "，。");
+enum class NumpadMode { Half, Follow, Full, Direct };
+FCITX_CONFIG_ENUM_NAME(NumpadMode, "半角", "数字の設定に合わせる", "全角", "直接入力");
+enum class ModelSize { Light, Standard };
+FCITX_CONFIG_ENUM_NAME(ModelSize, "軽量", "標準");
+
 // 設定 (Fcitx5 の設定の画面から変える。~/.config/fcitx5/conf/shunti.conf)。Windows 版の設定画面と同じ項目
 FCITX_CONFIGURATION(
     ShuntiConfig,
     fcitx::Option<bool> live{this, "Live", "打っている間も候補を出す", true};
-    fcitx::Option<bool> liveDisplay{this, "LiveDisplay", "入力中の文字も変換して表示する (ライブ変換)", false};
-    fcitx::Option<bool> liveCommit{this, "LiveCommit", "長い入力の前の方を固定して変換を軽く保つ (確定はしない)", true};
-    fcitx::Option<bool> spaceFullwidth{this, "SpaceFullwidth", "空白を全角にする (Shift を押すと逆)", true};
+    fcitx::Option<bool> liveDisplay{this, "LiveDisplay", "ライブ変換", false};
+    fcitx::Option<bool> typedStrip{this, "TypedStrip", "ライブ変換のとき、打った読みを候補の窓に出す", true};
+    fcitx::Option<bool> liveCommit{this, "LiveCommit", "長い文は前の方の変換を固定して軽くする", true};
+    fcitx::Option<bool> spaceFullwidth{this, "SpaceFullwidth", "スペースを全角にする (Shift を押すと半角)", true};
     fcitx::Option<bool> digitsFullwidth{this, "DigitsFullwidth", "数字を全角にする", false};
-    fcitx::Option<int, fcitx::IntConstrain> punct{this, "Punct", "句読点 (0 = 、。 1 = ，． 2 = 、． 3 = ，。)", 0,
-                                                  fcitx::IntConstrain(0, 3)};
-    fcitx::Option<bool> punctCommit{this, "PunctCommit", "句読点 (、。！？) を打ったら確定する", false};
-    fcitx::Option<LayoutChoice> layout{this, "Layout", "キー配列 (none = ふつうのローマ字)", LayoutChoice::None};
-    fcitx::Option<bool> spaceLiteral{this, "SpaceLiteral", "スペースで変換せず空白を入れる (変換は変換キーか Shift + スペース)", false};
+    fcitx::Option<PunctStyle> punct{this, "PunctStyle", "句読点", PunctStyle::A};
+    fcitx::Option<bool> punctCommit{this, "PunctCommit", "句読点を打ったら確定する", false};
+    fcitx::Option<LayoutChoice> layout{this, "Layout", "キー配列 (none はローマ字)", LayoutChoice::None};
+    fcitx::Option<bool> spaceLiteral{this, "SpaceLiteral", "スペースで空白を入れる (変換は変換キーか Shift+スペース)", false};
     fcitx::Option<bool> capsAlpha{this, "CapsAlpha", "大文字の後は英字のまま入れる", false};
-    fcitx::Option<int, fcitx::IntConstrain> numpad{this, "Numpad",
-                                                   "テンキー (0 = 半角、1 = 数字の設定に合わせる、2 = 全角、3 = 直接入力)", 0,
-                                                   fcitx::IntConstrain(0, 3)};
-    fcitx::Option<int, fcitx::IntConstrain> pageSize{this, "PageSize", "1 ページの候補の数", 9, fcitx::IntConstrain(5, 9)};
+    fcitx::Option<NumpadMode> numpad{this, "NumpadMode", "テンキー", NumpadMode::Half};
+    fcitx::Option<int, fcitx::IntConstrain> pageSize{this, "PageSize", "1 ページに出す候補の数", 9, fcitx::IntConstrain(5, 9)};
     fcitx::Option<bool> rephrase{this, "Rephrase", "言い換えの候補を出す", true};
     fcitx::Option<bool> proofread{this, "Proofread", "校正の候補を出す (二重敬語・慣用句の誤りなど)", true};
-    fcitx::Option<bool> privateMode{this, "PrivateMode", "学習を残さない (プライベートモード)", false};
+    fcitx::Option<bool> privateMode{this, "PrivateMode", "プライベートモード (学習しない)", false};
     fcitx::ExternalOption openUserDict{this, "OpenUserDict", "ユーザー辞書を編集する", "shunti-ime-dict"};
-    fcitx::ExternalOption openExtraDicts{this, "OpenExtraDicts", "追加の辞書のフォルダ (userdict.d) を開く", "shunti-ime-open extra"};
+    fcitx::ExternalOption openExtraDicts{this, "OpenExtraDicts", "追加の辞書のフォルダを開く", "shunti-ime-open extra"};
     fcitx::Option<bool> learnUnknownWords{this, "LearnUnknownWords", "未知語を覚える", true};
     fcitx::Option<bool> inferReadings{this, "InferReadings", "読みを推し量って覚える", true};
-    fcitx::Option<bool> aiLearn{this, "AiLearn", "AI学習を使う (確定した文から、この PC の中で変換を育てる)", false};
-    fcitx::Option<int, fcitx::IntConstrain> model{this, "Model",
-                                                  "変換モデル (0 = 軽量 XS5: メモリの少ない PC 向け、1 = 標準 S8: より高精度)", 1,
-                                                  fcitx::IntConstrain(0, 2)};);
+    fcitx::Option<bool> aiLearn{this, "AiLearn", "AI学習を使う", false};
+    fcitx::Option<ModelSize> model{this, "ModelSize", "変換モデル (軽量はメモリの少ない PC 向け)", ModelSize::Standard};);
 
 // 変換エンジン・学習・ユーザー辞書 (Fcitx5 のプロセスに 1 つ)
 struct Core {
@@ -127,6 +131,7 @@ public:
     void applyConfig(Composer& c) const;
     void useModel();   // 設定の変換モデルにする (同じなら何もしない)
     std::string layoutName() const;   // 設定のキー配列の名前 (none = ふつうのローマ字)
+    bool typedStrip() const { return *config_.typedStrip && *config_.liveDisplay; }   // 読みの帯を出すか
     fcitx::Instance* instance() const { return instance_; }
     void checkUpdate();   // 新しい版があれば通知で知らせる (1 日 1 回まで、裏で)
 
