@@ -951,13 +951,20 @@ void dm_pos_changed() {
     EnableWindow(GetDlgItem(g_dm, DM_READING), !latin);
 }
 
+// 編集の間は、一覧の選び直し・削除をさせない。無効にするとダークで選んだ行の字が読めなくなるので、クリックとキーを受けないだけにする
+LRESULT CALLBACK dm_list_sub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
+    if (m == WM_NCDESTROY) RemoveWindowSubclass(h, dm_list_sub, id);
+    else if (g_dm_editing && (m == WM_KEYDOWN || m == WM_CHAR || (m >= WM_LBUTTONDOWN && m <= WM_MBUTTONDBLCLK && m != WM_LBUTTONUP))) return 0;
+    return DefSubclassProc(h, m, w, l);
+}
+
 // 編集の間は下の欄だけを使えるようにする (途中で語やパックが変わらないように)
 void dm_edit_mode(bool on) {
     g_dm_editing = on;
     SetDlgItemTextW(g_dm, DM_FORM, T(on ? 319 : 276));
     SetDlgItemTextW(g_dm, DM_ADD, T(on ? 248 : 278));
     ShowWindow(GetDlgItem(g_dm, DM_EDITCANCEL), on ? SW_SHOW : SW_HIDE);
-    for (int id : {DM_PACKS, DM_LIST, DM_NEW, DM_RENAME, DM_DROP, DM_IMPORT, DM_EXPORT, DM_FORMAT})
+    for (int id : {DM_PACKS, DM_NEW, DM_RENAME, DM_DROP, DM_IMPORT, DM_EXPORT, DM_FORMAT})
         EnableWindow(GetDlgItem(g_dm, id), !on);
     dm_move_visibility();
 }
@@ -1198,6 +1205,7 @@ void open_dict_manager() {
     // 右: 語の一覧 (いくつも選べる)
     g_dm_list = make(WC_LISTVIEWW, L"", LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 222, 10, 568, 242, DM_LIST);
     ListView_SetExtendedListViewStyle(g_dm_list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
+    SetWindowSubclass(g_dm_list, dm_list_sub, 1, 0);
     const wchar_t* cols[] = {T(115), T(116), T(117), T(256)};
     const int widths[] = {140, 160, 130, 120};
     for (int i = 0; i < 4; i++) {
