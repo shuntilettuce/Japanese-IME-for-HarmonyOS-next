@@ -24,6 +24,7 @@
 #include <thread>
 #include <vector>
 
+#include "../core/clip_rules.h"
 #include "../core/json.h"
 #include "strings.h"
 
@@ -358,9 +359,30 @@ bool is_image_file(const std::wstring& p) {
     return false;
 }
 
+bool to_clipboard(const Clip& c);
+void notify_rewrite(const std::vector<std::string>& applied, const std::wstring& result);
+
+// クリップボードの書き換え (clip_rules.json。設定の「クリップボードの書き換え」)。書き換えたら入れ直して知らせる。
+// 書き換えた後の文を返す (変えなければ text のまま)
+std::wstring rewrite_text(const std::wstring& text) {
+    cliprules::Rules r;
+    r.load(g_dir.parent_path() / L"clip_rules.json");
+    if (!r.enabled) return text;
+    std::vector<std::string> applied;
+    const std::string out = r.apply(to_utf8(text), &applied);
+    if (out.empty() || out == to_utf8(text)) return text;
+    const std::wstring w = from_utf8(out);
+    Clip c;
+    c.kind = TEXT;
+    c.text = w;
+    if (!to_clipboard(c)) return text;
+    if (r.notify) notify_rewrite(applied, w);
+    return w;
+}
+
 void record() {
     const DWORD seq = GetClipboardSequenceNumber();
-    if (seq == g_self_seq || !recording_on()) return;
+    if (seq == g_self_seq) return;
     bool opened = false;
     for (int i = 0; i < 10 && !(opened = OpenClipboard(g_wnd)); i++) Sleep(20);   // ほかのアプリが開いている間は少し待つ
     if (!opened) return;
@@ -405,6 +427,8 @@ void record() {
     }
     CloseClipboard();
 
+    if (c.kind == TEXT && !c.text.empty()) c.text = rewrite_text(c.text);
+    if (!recording_on()) return;
     if (c.kind == TEXT) {
         if (c.text.empty()) return;
         c.sig = fnv(c.text.data(), c.text.size() * sizeof(wchar_t));
@@ -540,6 +564,26 @@ bool to_clipboard(const Clip& c) {
     CloseClipboard();
     g_self_seq = GetClipboardSequenceNumber();
     return ok;
+}
+
+// 書き換えた知らせ (通知の領域のふきだし。Windows 10 以降は通知として出る)。アイコンは出してすぐ消す
+void notify_rewrite(const std::vector<std::string>& applied, const std::wstring& result) {
+    NOTIFYICONDATAW n = {sizeof n};
+    n.hWnd = g_wnd;
+    n.uID = 7;
+    n.uFlags = NIF_ICON | NIF_TIP | NIF_INFO;
+    n.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101));
+    if (!n.hIcon) n.hIcon = LoadIconW(nullptr, IDI_INFORMATION);
+    wcsncpy_s(n.szTip, L"shunti IME", _TRUNCATE);
+    wcsncpy_s(n.szInfoTitle, T(372), _TRUNCATE);
+    std::wstring body;
+    for (size_t i = 0; i < applied.size() && i < 3; i++) body += L"・" + from_utf8(applied[i]) + L"\n";
+    body += result.size() > 120 ? result.substr(0, 120) + L"…" : result;
+    wcsncpy_s(n.szInfo, body.c_str(), _TRUNCATE);
+    n.dwInfoFlags = NIIF_NONE | NIIF_RESPECT_QUIET_TIME;
+    Shell_NotifyIconW(NIM_DELETE, &n);
+    Shell_NotifyIconW(NIM_ADD, &n);
+    SetTimer(g_wnd, 9, 20000, nullptr);   // 少し後にアイコンを消す (WM_TIMER の 9)
 }
 
 void hide() {
@@ -908,6 +952,14 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_TIMER:
+            if (wp == 9) {   // 書き換えの知らせのアイコンを消す
+                KillTimer(h, 9);
+                NOTIFYICONDATAW n = {sizeof n};
+                n.hWnd = h;
+                n.uID = 7;
+                Shell_NotifyIconW(NIM_DELETE, &n);
+                return 0;
+            }
             if (wp == TIMER_READ) {
                 KillTimer(h, TIMER_READ);
                 record();
