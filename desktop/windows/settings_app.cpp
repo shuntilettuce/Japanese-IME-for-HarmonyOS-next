@@ -1398,7 +1398,6 @@ void adv_save() {
     g_s.ctx_right = std::clamp(int(GetDlgItemInt(g_adv, ADV_CTXR, nullptr, FALSE)), 0, CTX_LIMIT);
     g_s.half_symbols = g_half;
     g_s.numpad = std::clamp(selected(ADV_NUMPAD), 0, 3);
-    g_s.page_size = 5 + std::max(0, selected(ADV_PAGE));
     g_s.private_mode = checked(ADV_PRIVATE);
     g_s.app_default_open = SendDlgItemMessageW(g_adv, ADV_APPOPEN, CB_GETCURSEL, 0, 0) != 1;
     if (!g_layouts.empty()) {
@@ -1858,13 +1857,25 @@ void open_suppressed() {
 
 // ---------------------------------------------------------------- クリップボードの書き換え (12/26)
 // テンプレートのオン・オフと自分の決まり。変えるたびに clip_rules.json に書く (shunti_clip.exe がコピーのたびに読む)
-enum { CR_ENABLED = 900, CR_NOTIFY, CR_TPL, CR_RULES, CR_DEL, CR_KIND, CR_SITE, CR_FIND, CR_REPL, CR_ADD, CR_TEST, CR_RESULT };
-HWND g_cr = nullptr, g_cr_tpl = nullptr, g_cr_rules = nullptr;
+enum { CR_ENABLED = 900, CR_NOTIFY, CR_TPL, CR_RULES, CR_DEL, CR_KIND, CR_SITE, CR_FIND, CR_REPL, CR_ADD, CR_TEST, CR_RESULT,
+       CR_TITLE, CR_DESC, CR_UPDATE, CR_RESTORE, CR_NOTE, CR_HINT };
+HWND g_cr = nullptr, g_cr_rules = nullptr;
 cliprules::Rules g_crr;
 bool g_cr_loading = false;
+const LPARAM CR_USER = 10000;   // 一覧の行の lParam: 用意した規則は templates() の番号、自分の規則は CR_USER + 番号
 
 std::filesystem::path cr_path() { return g_dir / L"clip_rules.json"; }
 std::string U8(const std::wstring& w) { return to_utf8(U(w)); }
+std::wstring cr_crlf(const std::string& s) {
+    std::wstring w = W8(s), o;
+    for (wchar_t c : w) { if (c == L'\n') o += L'\r'; if (c != L'\r') o += c; }
+    return o;
+}
+std::string cr_lf(const std::wstring& w) {
+    std::wstring o;
+    for (wchar_t c : w) if (c != L'\r') o += c;
+    return U8(o);
+}
 
 void cr_save() { if (!g_cr_loading) g_crr.save(cr_path()); }
 
@@ -1886,53 +1897,150 @@ void cr_set_text(HWND lv, int row, int col, const std::wstring& t) {
     SendMessageW(lv, LVM_SETITEMTEXTW, WPARAM(row), LPARAM(&it));
 }
 
-void cr_refresh_rules() {
+LPARAM cr_row_param(int row) {
+    LVITEMW it = {};
+    it.mask = LVIF_PARAM;
+    it.iItem = row;
+    if (!ListView_GetItem(g_cr_rules, &it)) return -1;
+    return it.lParam;
+}
+
+int cr_selected() { return ListView_GetNextItem(g_cr_rules, -1, LVNI_SELECTED); }
+
+// 選んだ行に合わせて、下の欄を埋める。用意した規則は説明だけ見せて、中身の欄は使えなくする
+void cr_show_selected() {
+    const int row = cr_selected();
+    const LPARAM p = row >= 0 ? cr_row_param(row) : -1;
+    const bool tpl = p >= 0 && p < CR_USER, user = p >= CR_USER && size_t(p - CR_USER) < g_crr.rules.size();
     g_cr_loading = true;
-    ListView_DeleteAllItems(g_cr_rules);
-    for (size_t i = 0; i < g_crr.rules.size(); i++) {
-        const auto& r = g_crr.rules[i];
-        const std::wstring k = W8(cliprules::kind_label(r.kind));
-        LVITEMW it = {};
-        it.mask = LVIF_TEXT;
-        it.iItem = int(i);
-        it.pszText = const_cast<wchar_t*>(k.c_str());
-        ListView_InsertItem(g_cr_rules, &it);
-        cr_set_text(g_cr_rules, int(i), 1, r.site.empty() ? L"(どこでも)" : W8(r.site));
-        cr_set_text(g_cr_rules, int(i), 2, W8(r.find));
-        cr_set_text(g_cr_rules, int(i), 3, W8(r.repl));
-        ListView_SetCheckState(g_cr_rules, int(i), r.on);
+    if (tpl) {
+        const auto& t = cliprules::templates()[size_t(p)];
+        SetDlgItemTextW(g_cr, CR_TITLE, W8(t.title).c_str());
+        SetDlgItemTextW(g_cr, CR_DESC, cr_crlf(t.desc).c_str());
+        for (int id : {CR_SITE, CR_FIND, CR_REPL}) SetDlgItemTextW(g_cr, id, L"");
+    } else if (user) {
+        const auto& r = g_crr.rules[size_t(p - CR_USER)];
+        SetDlgItemTextW(g_cr, CR_TITLE, W8(r.title).c_str());
+        SetDlgItemTextW(g_cr, CR_DESC, cr_crlf(r.desc).c_str());
+        SendDlgItemMessageW(g_cr, CR_KIND, CB_SETCURSEL, WPARAM(int(r.kind)), 0);
+        SetDlgItemTextW(g_cr, CR_SITE, W8(r.site).c_str());
+        SetDlgItemTextW(g_cr, CR_FIND, W8(r.find).c_str());
+        SetDlgItemTextW(g_cr, CR_REPL, W8(r.repl).c_str());
     }
     g_cr_loading = false;
-    EnableWindow(GetDlgItem(g_cr, CR_DEL), FALSE);
+    for (int id : {CR_TITLE, CR_DESC, CR_KIND, CR_SITE, CR_FIND, CR_REPL}) {
+        EnableWindow(GetDlgItem(g_cr, id), !tpl);
+        if (id == CR_TITLE || id == CR_DESC) SendDlgItemMessageW(g_cr, id, EM_SETREADONLY, tpl, 0);
+    }
+    EnableWindow(GetDlgItem(g_cr, CR_TITLE), TRUE);
+    EnableWindow(GetDlgItem(g_cr, CR_DESC), TRUE);
+    ShowWindow(GetDlgItem(g_cr, CR_NOTE), tpl ? SW_SHOW : SW_HIDE);
+    ShowWindow(GetDlgItem(g_cr, CR_HINT), tpl ? SW_HIDE : SW_SHOW);
+    EnableWindow(GetDlgItem(g_cr, CR_UPDATE), user);
+    EnableWindow(GetDlgItem(g_cr, CR_DEL), row >= 0);
+}
+
+void cr_clear_form() {
+    ListView_SetItemState(g_cr_rules, -1, 0, LVIS_SELECTED);
+    for (int id : {CR_TITLE, CR_DESC, CR_SITE, CR_FIND, CR_REPL}) SetDlgItemTextW(g_cr, id, L"");
+    cr_show_selected();
+}
+
+void cr_refresh_rules(LPARAM select = -1) {
+    g_cr_loading = true;
+    ListView_DeleteAllItems(g_cr_rules);
+    int row = 0, pick = -1;
+    auto add = [&](LPARAM p, const std::wstring& title, const std::wstring& kind, const std::wstring& site, bool on) {
+        LVITEMW it = {};
+        it.mask = LVIF_TEXT | LVIF_PARAM;
+        it.iItem = row;
+        it.lParam = p;
+        it.pszText = const_cast<wchar_t*>(title.c_str());
+        ListView_InsertItem(g_cr_rules, &it);
+        cr_set_text(g_cr_rules, row, 1, kind);
+        cr_set_text(g_cr_rules, row, 2, site);
+        ListView_SetCheckState(g_cr_rules, row, on);
+        if (p == select) pick = row;
+        row++;
+    };
+    const auto& tp = cliprules::templates();
+    for (size_t i = 0; i < tp.size(); i++)
+        if (!g_crr.is_removed(tp[i].id)) add(LPARAM(i), W8(tp[i].title), T(378), W8(tp[i].group), g_crr.is_on(tp[i].id));
+    for (size_t i = 0; i < g_crr.rules.size(); i++) {
+        const auto& r = g_crr.rules[i];
+        add(CR_USER + LPARAM(i), W8(r.name()), W8(cliprules::kind_label(r.kind)), r.site.empty() ? L"(どこでも)" : W8(r.site), r.on);
+    }
+    if (pick >= 0) {
+        ListView_SetItemState(g_cr_rules, pick, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        ListView_EnsureVisible(g_cr_rules, pick, FALSE);
+    }
+    g_cr_loading = false;
+    EnableWindow(GetDlgItem(g_cr, CR_RESTORE), !g_crr.removed.empty());
+    cr_show_selected();
 }
 
 void cr_test() {
     const std::string in = U8(dlg_text(g_cr, CR_TEST));
     const std::string out = in.empty() ? "" : g_crr.apply(in);
-    std::wstring w = W8(out);
-    std::wstring crlf;
-    for (wchar_t c : w) { if (c == L'\n') crlf += L'\r'; crlf += c; }
-    SetDlgItemTextW(g_cr, CR_RESULT, crlf.c_str());
+    SetDlgItemTextW(g_cr, CR_RESULT, cr_crlf(out).c_str());
 }
 
-void cr_add() {
-    cliprules::UserRule r;
+bool cr_read_form(cliprules::UserRule& r) {
     r.kind = cliprules::Kind(std::max(0, int(SendDlgItemMessageW(g_cr, CR_KIND, CB_GETCURSEL, 0, 0))));
     r.site = U8(dlg_text(g_cr, CR_SITE));
     r.find = U8(dlg_text(g_cr, CR_FIND));
     r.repl = U8(dlg_text(g_cr, CR_REPL));
-    if (r.kind == cliprules::Kind::UrlOnly ? r.site.empty() : r.find.empty()) { MessageBoxW(g_cr, T(389), T(374), MB_ICONINFORMATION); return; }
+    r.title = U8(dlg_text(g_cr, CR_TITLE));
+    r.desc = cr_lf(dlg_text(g_cr, CR_DESC));
+    if (r.kind == cliprules::Kind::UrlOnly ? r.site.empty() : r.find.empty()) { MessageBoxW(g_cr, T(389), T(374), MB_ICONINFORMATION); return false; }
+    return true;
+}
+
+void cr_add() {
+    // 用意した規則を選んだまま「足す」を押したときは、欄が空なので新しく足す扱いにしない
+    const LPARAM p = cr_selected() >= 0 ? cr_row_param(cr_selected()) : -1;
+    if (p >= 0 && p < CR_USER) { cr_clear_form(); return; }
+    cliprules::UserRule r;
+    if (!cr_read_form(r)) return;
     g_crr.rules.push_back(r);
     cr_save();
     cr_refresh_rules();
-    for (int id : {CR_SITE, CR_FIND, CR_REPL}) SetDlgItemTextW(g_cr, id, L"");
+    cr_clear_form();
+    cr_test();
+}
+
+void cr_update() {
+    const int row = cr_selected();
+    const LPARAM p = row >= 0 ? cr_row_param(row) : -1;
+    if (p < CR_USER || size_t(p - CR_USER) >= g_crr.rules.size()) return;
+    cliprules::UserRule& dst = g_crr.rules[size_t(p - CR_USER)];
+    cliprules::UserRule r;
+    if (!cr_read_form(r)) return;
+    r.on = dst.on;
+    dst = r;
+    cr_save();
+    cr_refresh_rules(p);
     cr_test();
 }
 
 void cr_del() {
-    std::vector<int> pick;
-    for (int i = ListView_GetNextItem(g_cr_rules, -1, LVNI_SELECTED); i >= 0; i = ListView_GetNextItem(g_cr_rules, i, LVNI_SELECTED)) pick.push_back(i);
-    for (auto it = pick.rbegin(); it != pick.rend(); ++it) if (size_t(*it) < g_crr.rules.size()) g_crr.rules.erase(g_crr.rules.begin() + *it);
+    std::vector<size_t> users;
+    for (int i = ListView_GetNextItem(g_cr_rules, -1, LVNI_SELECTED); i >= 0; i = ListView_GetNextItem(g_cr_rules, i, LVNI_SELECTED)) {
+        const LPARAM p = cr_row_param(i);
+        if (p >= 0 && p < CR_USER) g_crr.remove_template(cliprules::templates()[size_t(p)].id);
+        else if (p >= CR_USER) users.push_back(size_t(p - CR_USER));
+    }
+    std::sort(users.rbegin(), users.rend());
+    for (size_t u : users) if (u < g_crr.rules.size()) g_crr.rules.erase(g_crr.rules.begin() + std::ptrdiff_t(u));
+    cr_save();
+    cr_refresh_rules();
+    cr_clear_form();
+    cr_test();
+}
+
+void cr_restore() {
+    if (MessageBoxW(g_cr, T(394), T(374), MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    g_crr.restore_templates();
     cr_save();
     cr_refresh_rules();
     cr_test();
@@ -1944,31 +2052,39 @@ LRESULT CALLBACK cr_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_COMMAND) {
         const int id = LOWORD(w), code = HIWORD(w);
         if (id == IDCANCEL) DestroyWindow(h);
-        else if (id == IDOK) { const HWND f = GetFocus(); if (f == GetDlgItem(h, CR_FIND) || f == GetDlgItem(h, CR_REPL) || f == GetDlgItem(h, CR_SITE)) cr_add(); }
+        else if (id == IDOK) {
+            const HWND f = GetFocus();
+            if (f == GetDlgItem(h, CR_FIND) || f == GetDlgItem(h, CR_REPL) || f == GetDlgItem(h, CR_SITE) || f == GetDlgItem(h, CR_TITLE)) {
+                if (IsWindowEnabled(GetDlgItem(h, CR_UPDATE))) cr_update(); else cr_add();
+            }
+        }
         else if ((id == CR_ENABLED || id == CR_NOTIFY) && code == BN_CLICKED) {
             g_crr.enabled = IsDlgButtonChecked(h, CR_ENABLED) == BST_CHECKED;
             g_crr.notify = IsDlgButtonChecked(h, CR_NOTIFY) == BST_CHECKED;
             cr_save();
         }
         else if (id == CR_ADD) cr_add();
+        else if (id == CR_UPDATE) cr_update();
         else if (id == CR_DEL) cr_del();
+        else if (id == CR_RESTORE) cr_restore();
         else if (id == CR_TEST && code == EN_CHANGE) cr_test();
         return 0;
     }
     if (m == WM_NOTIFY) {
         auto* nm = reinterpret_cast<NMHDR*>(l);
-        if (g_dark && nm->code == NM_CUSTOMDRAW && (nm->hwndFrom == g_cr_tpl || nm->hwndFrom == g_cr_rules))
+        if (g_dark && nm->code == NM_CUSTOMDRAW && nm->hwndFrom == g_cr_rules)
             return dark_listview_customdraw(reinterpret_cast<NMLVCUSTOMDRAW*>(l));
-        if (nm->code == LVN_ITEMCHANGED && !g_cr_loading) {
+        if (nm->idFrom == CR_RULES && nm->code == LVN_ITEMCHANGED && !g_cr_loading) {
             auto* iv = reinterpret_cast<NMLISTVIEW*>(l);
             if ((iv->uChanged & LVIF_STATE) && ((iv->uNewState ^ iv->uOldState) & LVIS_STATEIMAGEMASK) && iv->iItem >= 0) {
-                const bool on = ListView_GetCheckState(nm->hwndFrom, iv->iItem) != 0;
-                if (nm->idFrom == CR_TPL && size_t(iv->iItem) < cliprules::templates().size()) g_crr.set_on(cliprules::templates()[size_t(iv->iItem)].id, on);
-                if (nm->idFrom == CR_RULES && size_t(iv->iItem) < g_crr.rules.size()) g_crr.rules[size_t(iv->iItem)].on = on;
+                const bool on = ListView_GetCheckState(g_cr_rules, iv->iItem) != 0;
+                const LPARAM p = cr_row_param(iv->iItem);
+                if (p >= 0 && p < CR_USER) g_crr.set_on(cliprules::templates()[size_t(p)].id, on);
+                else if (p >= CR_USER && size_t(p - CR_USER) < g_crr.rules.size()) g_crr.rules[size_t(p - CR_USER)].on = on;
                 cr_save();
                 cr_test();
             }
-            if (nm->idFrom == CR_RULES) EnableWindow(GetDlgItem(h, CR_DEL), ListView_GetSelectedCount(g_cr_rules) > 0);
+            if ((iv->uChanged & LVIF_STATE) && ((iv->uNewState ^ iv->uOldState) & LVIS_SELECTED)) cr_show_selected();
         }
         if (nm->idFrom == CR_RULES && nm->code == LVN_KEYDOWN && reinterpret_cast<NMLVKEYDOWN*>(l)->wVKey == VK_DELETE) cr_del();
         return 0;
@@ -1998,7 +2114,7 @@ void open_clip_rules() {
     }
     g_crr = cliprules::Rules();
     g_crr.load(cr_path());
-    RECT r = {0, 0, S(660), S(720)};
+    RECT r = {0, 0, S(660), S(790)};
     AdjustWindowRectExForDpi(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE, 0, g_dpi);
     g_cr = CreateWindowExW(0, L"ShuntiImeClipRules", T(374), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
                            CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, g_wnd, nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -2007,47 +2123,40 @@ void open_clip_rules() {
     g_wnd = g_cr;
     make(L"BUTTON", T(375), BS_AUTOCHECKBOX | WS_TABSTOP, 10, 8, 300, 22, CR_ENABLED);
     make(L"BUTTON", T(376), BS_AUTOCHECKBOX | WS_TABSTOP, 320, 8, 300, 22, CR_NOTIFY);
-    make(L"STATIC", T(377), 0, 10, 38, 300, 20, 0);
-    g_cr_tpl = make(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 10, 58, 640, 250, CR_TPL);
-    ListView_SetExtendedListViewStyle(g_cr_tpl, LVS_EX_FULLROWSELECT | LVS_EX_CHECKBOXES | LVS_EX_DOUBLEBUFFER);
-    cr_lv_columns(g_cr_tpl, {{T(379), 175}, {T(380), 435}});
-    make(L"STATIC", T(378), 0, 10, 318, 300, 20, 0);
-    g_cr_rules = make(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 10, 338, 560, 110, CR_RULES);
+    make(L"STATIC", T(377), 0, 10, 38, 640, 20, 0);
+    g_cr_rules = make(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 10, 58, 640, 260, CR_RULES);
     ListView_SetExtendedListViewStyle(g_cr_rules, LVS_EX_FULLROWSELECT | LVS_EX_CHECKBOXES | LVS_EX_DOUBLEBUFFER);
-    cr_lv_columns(g_cr_rules, {{T(379), 130}, {T(381), 110}, {T(382), 150}, {T(383), 150}});
-    make(L"BUTTON", T(386), BS_PUSHBUTTON | WS_TABSTOP, 580, 338, 70, 25, CR_DEL);
-    make(L"BUTTON", T(384), BS_GROUPBOX, 10, 456, 640, 120, 0);
-    HWND kind = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 24, 478, 150, 200, CR_KIND);
+    cr_lv_columns(g_cr_rules, {{T(380), 330}, {T(379), 130}, {T(381), 155}});
+    make(L"BUTTON", T(386), BS_PUSHBUTTON | WS_TABSTOP, 10, 324, 90, 25, CR_DEL);
+    make(L"BUTTON", T(392), BS_PUSHBUTTON | WS_TABSTOP, 470, 324, 180, 25, CR_RESTORE);
+    make(L"BUTTON", T(384), BS_GROUPBOX, 10, 356, 640, 296, 0);
+    make(L"STATIC", T(380), 0, 24, 381, 70, 20, 0);
+    make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 104, 378, 532, 23, CR_TITLE);
+    make(L"STATIC", T(390), 0, 24, 412, 70, 20, 0);
+    make(L"EDIT", L"", ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER | WS_TABSTOP, 104, 409, 532, 72, CR_DESC);
+    make(L"STATIC", T(379), 0, 24, 494, 70, 20, 0);
+    HWND kind = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 104, 491, 170, 200, CR_KIND);
     for (int k = 0; k < 5; k++) SendMessageW(kind, CB_ADDSTRING, 0, LPARAM(W8(cliprules::kind_label(cliprules::Kind(k))).c_str()));
     SendMessageW(kind, CB_SETCURSEL, 0, 0);
-    make(L"STATIC", T(381), 0, 184, 481, 50, 20, 0);
-    make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 236, 478, 140, 23, CR_SITE);
-    make(L"STATIC", T(382), 0, 24, 512, 80, 20, 0);
-    make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 104, 509, 200, 23, CR_FIND);
-    make(L"STATIC", T(383), 0, 316, 512, 70, 20, 0);
-    make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 388, 509, 170, 23, CR_REPL);
-    make(L"BUTTON", T(385), BS_PUSHBUTTON | WS_TABSTOP, 566, 508, 70, 25, CR_ADD);
-    make(L"STATIC", T(388), 0, 24, 538, 612, 34, 0);
-    make(L"STATIC", T(387), 0, 10, 584, 640, 20, 0);
-    make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 10, 604, 640, 23, CR_TEST);
-    make(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_BORDER | WS_VSCROLL, 10, 632, 640, 50, CR_RESULT);
-    make(L"BUTTON", T(71), BS_DEFPUSHBUTTON | WS_TABSTOP, 570, 690, 80, 25, IDCANCEL);
+    make(L"STATIC", T(381), 0, 290, 494, 50, 20, 0);
+    make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 344, 491, 292, 23, CR_SITE);
+    make(L"STATIC", T(382), 0, 24, 525, 80, 20, 0);
+    make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 104, 522, 230, 23, CR_FIND);
+    make(L"STATIC", T(383), 0, 344, 525, 70, 20, 0);
+    make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 414, 522, 222, 23, CR_REPL);
+    make(L"STATIC", T(388), 0, 24, 552, 612, 54, CR_HINT);
+    make(L"STATIC", T(393), 0, 24, 552, 612, 54, CR_NOTE);
+    make(L"BUTTON", T(385), BS_PUSHBUTTON | WS_TABSTOP, 466, 614, 80, 27, CR_ADD);
+    make(L"BUTTON", T(391), BS_PUSHBUTTON | WS_TABSTOP, 556, 614, 80, 27, CR_UPDATE);
+    make(L"STATIC", T(387), 0, 10, 662, 640, 20, 0);
+    make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 10, 682, 640, 23, CR_TEST);
+    make(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_BORDER | WS_VSCROLL, 10, 710, 640, 44, CR_RESULT);
+    make(L"BUTTON", T(71), BS_DEFPUSHBUTTON | WS_TABSTOP, 570, 760, 80, 25, IDCANCEL);
     g_wnd = keep;
 
     g_cr_loading = true;
     CheckDlgButton(g_cr, CR_ENABLED, g_crr.enabled ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_cr, CR_NOTIFY, g_crr.notify ? BST_CHECKED : BST_UNCHECKED);
-    const auto& tp = cliprules::templates();
-    for (size_t i = 0; i < tp.size(); i++) {
-        const std::wstring g = W8(tp[i].group);
-        LVITEMW it = {};
-        it.mask = LVIF_TEXT;
-        it.iItem = int(i);
-        it.pszText = const_cast<wchar_t*>(g.c_str());
-        ListView_InsertItem(g_cr_tpl, &it);
-        cr_set_text(g_cr_tpl, int(i), 1, W8(tp[i].label));
-        ListView_SetCheckState(g_cr_tpl, int(i), g_crr.is_on(tp[i].id));
-    }
     g_cr_loading = false;
     cr_refresh_rules();
     apply_window_theme(g_cr);
@@ -2249,14 +2358,13 @@ void create_advanced_controls() {
     for (int i = 0; SYMS[i]; i++)
         make(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 24 + (i % 8) * 54, y + 24 + (i / 8) * 28, 50, 25, ADV_SYM0 + i);
     y += 146;
-    group(T(50), y, 114);
+    group(T(50), y, 84);
     make(L"STATIC", T(51), 0, 24, y + 27, 120, 20, 0);
     combo(150, y + 23, 300, ADV_NUMPAD, {T(52), T(53), T(54), T(313)});
-    make(L"STATIC", T(55), 0, 24, y + 57, 120, 20, 0);
-    combo(150, y + 53, 100, ADV_PAGE, {L"5", L"6", L"7", L"8", L"9"});
-    make(L"STATIC", T(56), 0, 24, y + 87, 120, 20, 0);
-    combo(150, y + 83, 300, ADV_APPOPEN, {T(57), T(58)});
-    y += 122;
+    // 候補の窓の数は「見た目を編集」へ移した (12/27 ユーザー)
+    make(L"STATIC", T(56), 0, 24, y + 57, 120, 20, 0);
+    combo(150, y + 53, 300, ADV_APPOPEN, {T(57), T(58)});
+    y += 92;
     // 変換: 打ち間違いの直しの強さ・文脈を読む字数 (ユーザー 2026-11-06。打ち間違いは typo_bias_of、字数は数字で)
     group(T(222), y, 106);
     make(L"STATIC", T(223), 0, 24, y + 27, 120, 20, 0);
@@ -2379,7 +2487,6 @@ void create_advanced_controls() {
     select(ADV_TYPOLV, std::clamp(g_s.typo_level, 0, 2));
     SetDlgItemInt(g_adv, ADV_CTXL, UINT(std::clamp(g_s.ctx_left, 0, CTX_LIMIT)), FALSE);
     SetDlgItemInt(g_adv, ADV_CTXR, UINT(std::clamp(g_s.ctx_right, 0, CTX_LIMIT)), FALSE);
-    select(ADV_PAGE, std::clamp(g_s.page_size, 5, 9) - 5);
     check(ADV_PRIVATE, g_s.private_mode);
     select(ADV_APPOPEN, g_s.app_default_open ? 0 : 1);
     select(ADV_KEYMAP, g_s.keymap == "atok" ? 1 : g_s.keymap == "kotoeri" ? 2 : 0);
@@ -2405,7 +2512,7 @@ enum {
     TE_PREVIEW = 900, TE_LIGHT, TE_DARK, TE_PREVIEW_LABEL,
     TE_COLOR0 = 910,
     TE_FONT = 930, TE_FONT_LABEL, TE_RADIUS, TE_SPACING, TE_SCALE, TE_OPACITY,
-    TE_RESET = 940, TE_SAVE, TE_CLOSE, TE_EXPORT, TE_IMPORT,
+    TE_RESET = 940, TE_SAVE, TE_CLOSE, TE_EXPORT, TE_IMPORT, TE_PAGE,
 };
 struct TeColorDef { int label; std::string ThemeSet::* field; };
 const TeColorDef TE_COLORS[] = {
@@ -2608,6 +2715,13 @@ void te_build_controls(HWND h) {
     num(334, 186, fy + 58, TE_SPACING);
     num(335, 16, fy + 88, TE_SCALE);
     num(336, 186, fy + 88, TE_OPACITY);
+    // 候補の窓の数 (12/27 ユーザー「デザイン編集にあるべき」)。テーマではなく settings.json の page_size に保存する
+    make(L"STATIC", T(55), 0, 186, fy + 28, 100, 20, 0);
+    {
+        HWND pc = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 286, fy + 24, 44, 200, TE_PAGE);
+        for (const wchar_t* n : {L"5", L"6", L"7", L"8", L"9"}) SendMessageW(pc, CB_ADDSTRING, 0, LPARAM(n));
+        SendMessageW(pc, CB_SETCURSEL, WPARAM(std::clamp(g_s.page_size, 5, 9) - 5), 0);
+    }
     const int wy = 426;   // 設定の画面の色
     make(L"STATIC", T(364), 0, 16, wy + 2, 140, 20, 0);
     // 4 色を空 (Windowsに合わせる) に戻すボタン。色のボタンと見分けが付くよう、短い文で右に寄せる (12/25「一番上だけボタンなのが分かりにくい」)
@@ -2655,6 +2769,7 @@ void te_save(HWND h) {
     te_refresh_controls(h);
     g_s.theme_custom = g_te_theme;
     g_s.theme = "custom";
+    g_s.page_size = 5 + std::max(0, int(SendDlgItemMessageW(h, TE_PAGE, CB_GETCURSEL, 0, 0)));
     if (!save_settings(g_dir / L"settings.json", g_s)) {
         MessageBoxW(h, T(12), L"shunti IME", MB_ICONWARNING);
         return;
