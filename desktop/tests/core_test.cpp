@@ -1133,6 +1133,42 @@ int main(int argc, char** argv) {
             else printf("ok   forget recent learning\n");
         }
     }
+    // ---- 期間を選んで学習を消すと、その期間に組み立てて覚えた未知語も消える (前は全期間のときだけ消えた)
+    {
+        const auto d = work / "forget_unknown";
+        std::error_code ec;
+        fs::remove_all(d, ec);
+        fs::create_directories(d, ec);
+        const auto file = d / "unknown_words.json";
+        auto unknown = [](const u16&, const u16&) { return false; };
+        auto assemble = [&](const u16& r1, const u16& s1, const u16& r2, const u16& s2, const u16& typed_first = u16(), bool forget = false) {
+            UnknownWordLearner w(file);
+            if (!typed_first.empty()) w.note_abandoned_reading(typed_first);   // 変換せずに消した読み: 確度の印が付く
+            w.observe(r1, s1, unknown);
+            w.observe(r2, s2, unknown);
+            w.end_run(unknown);
+            if (!typed_first.empty() && !w.confirm_inferred()) { printf("FAIL forget unknown: no inferred reading\n"); failures++; }
+            if (forget) w.forget(r1 + r2, s1 + s2);
+            w.save();
+        };
+        assemble(u"ほし", u"星", u"ぐま", u"熊");
+        std::string rec;
+        read_file(d / RECENT_FILE, rec);
+        write_file_atomic(d / RECENT_FILE, "1000" + rec.substr(std::min(rec.size(), rec.find('\t'))));   // 1 回目は前のこと
+        assemble(u"ほし", u"星", u"ぐま", u"熊", u"ほしぐま");
+        assemble(u"つき", u"月", u"うさ", u"兎");
+        assemble(u"つき", u"月", u"うさ", u"兎");
+        assemble(u"ゆき", u"雪", u"いぬ", u"犬", u16(), true);   // 途中で自分で消した語は戻らない
+        const int before = UnknownWordLearner(file).count(u"ほしぐま", u"星熊");
+        const int n = forget_recent(d, 2000);
+        UnknownWordLearner w(file);
+        const int old_word = w.count(u"ほしぐま", u"星熊"), new_word = w.count(u"つきうさ", u"月兎"), gone = w.count(u"ゆきいぬ", u"雪犬");
+        read_file(d / RECENT_FILE, rec);
+        if (before == 3 && n == 5 && old_word == 1 && !w.is_inferred(u"ほしぐま", u"星熊") && new_word == 0 && gone == 0 && rec.find(to_utf8(u"月兎")) == std::string::npos)
+            printf("ok   forget_recent drops unknown words\n");
+        else { printf("FAIL forget unknown: before %d n %d old %d inferred %d new %d gone %d\n", before, n, old_word, int(w.is_inferred(u"ほしぐま", u"星熊")), new_word, gone); failures++; }
+        fs::remove_all(d, ec);
+    }
     {   // 学習は読み 500 個を超えても消えない (以前は 500 で押し出されていた)・最後に選んだ日を覚えて、読み直しても残る
         Learning big(work / "learned_big.json");
         big.clear();

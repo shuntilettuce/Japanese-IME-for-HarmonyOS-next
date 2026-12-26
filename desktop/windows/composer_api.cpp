@@ -155,6 +155,22 @@ std::atomic<bool> g_remote_incompatible{false};
 bool remote_incompatible() { return g_remote_incompatible.load(std::memory_order_relaxed); }
 void mark_remote_incompatible() { g_remote_incompatible.store(true, std::memory_order_relaxed); }
 
+// つないだ相手が、この DLL と同じフォルダの shunti_host.exe か (同じ名前のパイプを作った別のプロセスに、打った字を渡さない)
+bool is_our_host(HANDLE pipe) {
+    ULONG pid = 0;
+    if (!GetNamedPipeServerProcessId(pipe, &pid)) return false;
+    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!p) return false;
+    std::wstring exe(32768, L'\0');
+    DWORD n = DWORD(exe.size());
+    const bool ok = QueryFullProcessImageNameW(p, 0, exe.data(), &n);
+    CloseHandle(p);
+    if (!ok) return false;
+    exe.resize(n);
+    std::error_code ec;   // 別の書き方のパス (リンクなど) でも同じファイルなら通す
+    return std::filesystem::equivalent(exe, module_dir() / L"shunti_host.exe", ec) && !ec;
+}
+
 class RemoteComposer : public ComposerApi {
 public:
     ~RemoteComposer() override {
@@ -167,13 +183,18 @@ public:
         const std::wstring name = host::pipe_name();
         const auto until = GetTickCount64() + wait_ms;
         for (;;) {
-            pipe_ = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+            pipe_ = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                                FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
             if (pipe_ != INVALID_HANDLE_VALUE) break;
             const DWORD e = GetLastError();
             if (GetTickCount64() >= until) return ConnectResult::Unavailable;
             if (e == ERROR_PIPE_BUSY) WaitNamedPipeW(name.c_str(), 200);
             else if (e == ERROR_FILE_NOT_FOUND) Sleep(50);
             else return ConnectResult::Unavailable;   // 入れない (サンドボックスの中など)
+        }
+        if (!is_our_host(pipe_)) {
+            close_pipe();
+            return ConnectResult::Unavailable;
         }
         if (!ev_) ev_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         app_ = app;
@@ -312,8 +333,15 @@ private:
                     Romaji() = default;
                     Romaji(bool e, bool c, std::vector<std::pair<u16, u16>> p) : extended(e), clear_base(c), pairs(std::move(p)), set(true) {} };
 
-    // 予備 (このプロセスの中の組み立て) に替えてあれば、それを返す
-    ComposerApi* fb() { return fb_.get(); }
+    // 予備 (このプロセスの中の組み立て) に替えてあれば、それを返す。TextService が書くのはこちらの options なので、
+    // 使うたびに写す (写さないと、替えた後のプライベート・パスワードの欄・設定の変更が届かない)
+    ComposerApi* fb() {
+        if (fb_) {
+            fb_->options = options;
+            fb_->layout_name = layout_name;
+        }
+        return fb_.get();
+    }
 
     // 要求の頭: 命令と手元の文脈 (左の文・配列・設定は変わったときだけ)
     wire::Writer begin(host::Op op) {
@@ -387,8 +415,6 @@ private:
         f->layout_units_ok = layout_units_ok;
         if (romaji_.set) f->set_romaji(romaji_.extended, romaji_.clear_base, romaji_.pairs);
         fb_ = std::move(f);
-        // 予備の options は TextService が書く options と同じものを使う
-        fb_->options = options;
         state_ = 0;
         view_ = View();
     }

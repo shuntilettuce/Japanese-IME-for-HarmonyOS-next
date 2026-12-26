@@ -675,8 +675,15 @@ bool checked(int id) { return SendDlgItemMessageW(g_wnd, id, BM_GETCHECK, 0, 0) 
 void select(int id, int i) { SendDlgItemMessageW(g_wnd, id, CB_SETCURSEL, WPARAM(i), 0); }
 int selected(int id) { return int(SendDlgItemMessageW(g_wnd, id, CB_GETCURSEL, 0, 0)); }
 
+// プライベートはショートカットキー (IME 側) でも変わる。ほかの設定を保存するときは、ファイルの今の値を残す
+void keep_private() {
+    Settings now;
+    if (load_settings(g_dir / L"settings.json", now)) g_s.private_mode = now.private_mode;
+}
+
 void save() {
     if (g_loading) return;
+    keep_private();
     g_s.punct = std::max(0, selected(ID_PUNCT));
     g_s.space_fullwidth = checked(ID_SPACE);
     g_s.digits_fullwidth = checked(ID_DIGITS);
@@ -1288,6 +1295,7 @@ void load_layouts() {
 int layout_index(const std::string& id);
 
 void adv_layout_relayout(bool resize_window);
+void show_advanced_settings();
 
 int layout_index(const std::string& id) {
     for (size_t i = 0; i < g_layouts.size(); i++)
@@ -1385,7 +1393,7 @@ void reregister_icon() {
                     L"shunti IME", MB_ICONINFORMATION);
 }
 
-void adv_save() {
+void adv_save(bool private_clicked = false) {
     if (g_loading) return;
     HWND keep = g_wnd;
     g_wnd = g_adv;
@@ -1398,7 +1406,9 @@ void adv_save() {
     g_s.half_symbols = g_half;
     g_s.numpad = std::clamp(selected(ADV_NUMPAD), 0, 3);
     g_s.page_size = 5 + std::max(0, selected(ADV_PAGE));
-    g_s.private_mode = checked(ADV_PRIVATE);
+    if (private_clicked) g_s.private_mode = checked(ADV_PRIVATE);
+    else keep_private();
+    check(ADV_PRIVATE, g_s.private_mode);
     g_s.app_default_open = SendDlgItemMessageW(g_adv, ADV_APPOPEN, CB_GETCURSEL, 0, 0) != 1;
     if (!g_layouts.empty()) {
         g_s.layout = g_layouts[size_t(std::clamp(selected(ADV_LAYOUT), 0, int(g_layouts.size()) - 1))].id;
@@ -1879,7 +1889,12 @@ LRESULT CALLBACK adv_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     if (m == WM_VSCROLL) { scroll_vscroll(h, g_adv_scroll, w); return 0; }
     if (m == WM_MOUSEWHEEL) { scroll_wheel(h, g_adv_scroll, w); return 0; }
-    if (m == WM_ACTIVATE && LOWORD(w) != WA_INACTIVE) load_settings(g_dir / L"settings.json", g_s);   // メインの窓と同じ。古い値で書き戻さない
+    if (m == WM_ACTIVATE && LOWORD(w) != WA_INACTIVE) {   // メインの窓と同じ。古い値で書き戻さない
+        const std::string layout = g_s.layout;
+        load_settings(g_dir / L"settings.json", g_s);
+        show_advanced_settings();
+        if (g_s.layout != layout) adv_layout_relayout(false);
+    }
     if (m == WM_COMMAND) {
         int id = LOWORD(w), code = HIWORD(w);
         if (id == ADV_CLOSE || id == IDCANCEL) DestroyWindow(h);
@@ -1901,7 +1916,7 @@ LRESULT CALLBACK adv_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             sym_label(id - ADV_SYM0);
             adv_save();
         }
-        else if (id == ADV_PRIVATE && code == BN_CLICKED) adv_save();
+        else if (id == ADV_PRIVATE && code == BN_CLICKED) adv_save(true);
         else if (id == ADV_ROMAJI) open_romaji_table();
         else if ((id == ADV_LAYOUT || id == ADV_LTHUMBS) && code == CBN_SELCHANGE) { adv_save(); adv_layout_relayout(false); }
         else if ((id == ADV_LCONT || id == ADV_LTAP || id == ADV_LREP) && code == BN_CLICKED) adv_save();
@@ -2043,6 +2058,33 @@ LRESULT CALLBACK hotkey_sub(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DW
     return DefSubclassProc(h, msg, wp, lp);
 }
 
+// 詳細設定の部品に g_s の値を映す (開いたときと、前に出て設定を読み直したとき)
+void show_advanced_settings() {
+    HWND keep = g_wnd;
+    g_wnd = g_adv;
+    g_loading = true;
+    g_half = g_s.half_symbols;
+    for (int i = 0; SYMS[i]; i++) sym_label(i);
+    select(ADV_THEME, g_s.theme == "light" ? 1 : g_s.theme == "dark" ? 2 : g_s.theme == "custom" ? 3 : 0);
+    check(ADV_STRIP, g_s.typed_strip);
+    select(ADV_NUMPAD, g_s.numpad);
+    select(ADV_TYPOLV, std::clamp(g_s.typo_level, 0, 2));
+    SetDlgItemInt(g_adv, ADV_CTXL, UINT(std::clamp(g_s.ctx_left, 0, CTX_LIMIT)), FALSE);
+    SetDlgItemInt(g_adv, ADV_CTXR, UINT(std::clamp(g_s.ctx_right, 0, CTX_LIMIT)), FALSE);
+    select(ADV_PAGE, std::clamp(g_s.page_size, 5, 9) - 5);
+    check(ADV_PRIVATE, g_s.private_mode);
+    select(ADV_APPOPEN, g_s.app_default_open ? 0 : 1);
+    select(ADV_KEYMAP, g_s.keymap == "atok" ? 1 : g_s.keymap == "kotoeri" ? 2 : 0);
+    select(ADV_LAYOUT, layout_index(g_s.layout));
+    select(ADV_LTHUMBS, g_s.layout_thumbs);
+    check(ADV_LCONT, g_s.layout_continuous);
+    check(ADV_LTAP, g_s.layout_thumb_tap);
+    check(ADV_LREP, g_s.layout_repeat);
+    if (!g_layouts.empty()) SetWindowTextW(GetDlgItem(g_adv, ADV_LAYOUT_NOTE), g_layouts[size_t(layout_index(g_s.layout))].note.c_str());
+    g_loading = false;
+    g_wnd = keep;
+}
+
 void create_advanced_controls() {
     int y = 8;
     group(T(49), y, 138);
@@ -2170,27 +2212,8 @@ void create_advanced_controls() {
     make(L"BUTTON", T(90), BS_PUSHBUTTON | WS_TABSTOP, 26, 88, 160, 25, ADV_ATOGGLE);
     make(L"BUTTON", T(91), BS_PUSHBUTTON | WS_TABSTOP, 194, 88, 120, 25, ADV_ADEL);
     apps_refresh();
-    g_loading = true;
-    g_half = g_s.half_symbols;
-    for (int i = 0; SYMS[i]; i++) sym_label(i);
-    select(ADV_THEME, g_s.theme == "light" ? 1 : g_s.theme == "dark" ? 2 : g_s.theme == "custom" ? 3 : 0);
-    check(ADV_STRIP, g_s.typed_strip);
-    select(ADV_NUMPAD, g_s.numpad);
-    select(ADV_TYPOLV, std::clamp(g_s.typo_level, 0, 2));
-    SetDlgItemInt(g_adv, ADV_CTXL, UINT(std::clamp(g_s.ctx_left, 0, CTX_LIMIT)), FALSE);
-    SetDlgItemInt(g_adv, ADV_CTXR, UINT(std::clamp(g_s.ctx_right, 0, CTX_LIMIT)), FALSE);
-    select(ADV_PAGE, std::clamp(g_s.page_size, 5, 9) - 5);
-    check(ADV_PRIVATE, g_s.private_mode);
-    select(ADV_APPOPEN, g_s.app_default_open ? 0 : 1);
-    select(ADV_KEYMAP, g_s.keymap == "atok" ? 1 : g_s.keymap == "kotoeri" ? 2 : 0);
-    select(ADV_LAYOUT, layout_index(g_s.layout));
-    select(ADV_LTHUMBS, g_s.layout_thumbs);
-    check(ADV_LCONT, g_s.layout_continuous);
-    check(ADV_LTAP, g_s.layout_thumb_tap);
-    check(ADV_LREP, g_s.layout_repeat);
+    show_advanced_settings();
     adv_layout_relayout(true);
-    if (!g_layouts.empty()) SetWindowTextW(GetDlgItem(g_wnd, ADV_LAYOUT_NOTE), g_layouts[size_t(layout_index(g_s.layout))].note.c_str());
-    g_loading = false;
 }
 
 // ---------------- 見た目の編集 (別の窓): 候補の窓・読みの帯・モードの表示の色と形 ----------------
@@ -2453,6 +2476,7 @@ void te_rebuild_for_dpi(HWND h, UINT dpi) {
 void te_save(HWND h) {
     te_apply_numeric(h);
     te_refresh_controls(h);
+    keep_private();
     g_s.theme_custom = g_te_theme;
     g_s.theme = "custom";
     if (!save_settings(g_dir / L"settings.json", g_s)) {
@@ -2751,7 +2775,7 @@ void forget_recent_learning() {
         return;
     }
     if (MessageBoxW(g_wnd, T(175), T(174), MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
-    const int n = forget_recent(g_dir, since, "LHSFC");
+    const int n = forget_recent(g_dir, since);
     const std::wstring msg = n > 0 ? std::to_wstring(n) + T(176) : std::wstring(T(177));
     MessageBoxW(g_wnd, msg.c_str(), L"shunti IME", MB_ICONINFORMATION);
 }
