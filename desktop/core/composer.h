@@ -266,11 +266,13 @@ private:
     std::vector<Word> split_compounds(const std::vector<Word>& words) const;
     std::vector<Seg> convert_phrases(const u16& ctx, const u16& reading, std::vector<u16>* whole);
     u16 left_context(size_t seg) const;
+    void replace_hidden(size_t from);   // 消した候補が 1 位の文節を次の候補に替える
     void load_cands(size_t i);
     void load_more(size_t i);   // 最後のページに来た: 候補の続き (変換の上位をもっと + その読みの辞書の語を全部) を足す
     void resize_focus(int delta);
     bool fork_merge(size_t i);     // 候補の木の二股: 文節 i から区間の終わりまでを 1 つにまとめる
     void fork_unmerge(size_t i);   // まとめたのを元の文節に戻す
+    static void drop_cand(Seg& s, size_t at);   // 候補を 1 つ外す (候補の木の数・強さ・二股の位置も合わせる)
     bool has_latin_word(const u16& raw) const;
     void simulate_raw(u16& sim, std::vector<int32_t>& span) const;
     u16 live_key_now() const;
@@ -281,7 +283,7 @@ private:
     u16 alpha_source(const u16& reading) const;
     void back_to_input();
     bool cancel_reconvert();
-    void after_pick(Seg& s, int old);
+    void after_pick(int old);
     bool quiet() const { return options.private_mode || options.secure_field; }   // 打った文を何も残さない
     bool is_completion(const u16& reading, const u16& surface) const;
     void commit_all();
