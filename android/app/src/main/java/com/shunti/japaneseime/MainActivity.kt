@@ -150,6 +150,7 @@ class MainActivity : Activity() {
                 requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_MIC)
         }, lp(top = 8))
         col.addView(text("何も入力していない時、候補バーの左端にマイクが出ます。押して話し、もう一度押すと変換します。声はこの端末の中だけで変換し、外には送りません。初めて使う時は準備に 30 秒ほどかかります", 12f, secondary = true))
+        col.addView(switch("マイクを候補バーの右端に置く", settings.micRight) { settings.micRight = it }, lp(top = 8))
         col.addView(switch("声の入力の学習", settings.voiceLearn) { settings.voiceLearn = it }, lp(top = 8))
         col.addView(text("文節の候補を選び直すと、その語と聞き間違いの癖を少しずつ覚えます", 12f, secondary = true))
         col.addView(button("声の学習をリセット") {
@@ -219,6 +220,8 @@ class MainActivity : Activity() {
         col.addView(switch("フローティング (画面の上の好きな所に小さく出す)", settings.floating) { settings.floating = it }, lp(top = 8))
         col.addView(text("フローティングは上端のつまみで動かせます。片手・フローティングは、キーボードの ⚙ からも切り替えられます。", 12f, secondary = true))
         col.addView(switch("フリックの上下左右の字を出す", settings.flickHints) { settings.flickHints = it }, lp(top = 8))
+        col.addView(switch("トグル入力 (同じキーを続けて押すと あ→い→う)", settings.toggleInput) { settings.toggleInput = it }, lp(top = 8))
+        col.addView(text("フリックと一緒に使えます。別の字を続けたい時は、少し待つか別のキーを押します。", 12f, secondary = true))
         col.addView(text("見た目の変更は、キーボードを次に開いたときに反映されます。", 12f, secondary = true))
 
         section("ユーザー辞書")

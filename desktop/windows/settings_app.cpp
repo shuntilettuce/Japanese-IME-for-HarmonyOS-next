@@ -1234,7 +1234,8 @@ void import_words(HWND owner) {
 const wchar_t SYMS[] = L"!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
 enum { ADV_SYM0 = 500, ADV_NUMPAD = 600, ADV_PAGE, ADV_APPOPEN, ADV_PRIVATE, ADV_ROMAJI, ADV_EXPORT, ADV_CLOSE, ADV_TYPOLV, ADV_CTXL, ADV_CTXR,
        ADV_KEYMAP = 710, ADV_LAYOUT = 711, ADV_LAYOUT_NOTE = 712, ADV_LTHUMBS = 713, ADV_LCONT, ADV_LTAP, ADV_LREP, ADV_RLIST = 720, ADV_RKEY, ADV_RKANA, ADV_RADD, ADV_RDEL, ADV_ALIST = 730, ADV_ATOGGLE, ADV_ADEL, ADV_THEME = 740, ADV_ICON, ADV_STRIP, ADV_THEME_EDIT,
-       ADV_SLIST = 800, ADV_SKEY, ADV_SFUNC, ADV_SADD, ADV_SCHG, ADV_SDEL, ADV_SUP, ADV_SDOWN, ADV_SRESET, ADV_SKIND };
+       ADV_SLIST = 800, ADV_SKEY, ADV_SFUNC, ADV_SADD, ADV_SCHG, ADV_SDEL, ADV_SUP, ADV_SDOWN, ADV_SRESET, ADV_SKIND,
+       ADV_DATETOP = 750, ADV_DATEPAREN };
 // キー割り当ての型 (Google 日本語入力 = Mozc の keymap と同じ字)
 struct Keymap { const char* id; const wchar_t* name; };
 const std::vector<Keymap>& keymaps() {
@@ -1398,6 +1399,8 @@ void adv_save() {
     g_s.ctx_right = std::clamp(int(GetDlgItemInt(g_adv, ADV_CTXR, nullptr, FALSE)), 0, CTX_LIMIT);
     g_s.half_symbols = g_half;
     g_s.numpad = std::clamp(selected(ADV_NUMPAD), 0, 3);
+    g_s.date_top = std::clamp(selected(ADV_DATETOP), 0, 13) - 1;
+    g_s.date_full_paren = checked(ADV_DATEPAREN);
     g_s.private_mode = checked(ADV_PRIVATE);
     g_s.app_default_open = SendDlgItemMessageW(g_adv, ADV_APPOPEN, CB_GETCURSEL, 0, 0) != 1;
     if (!g_layouts.empty()) {
@@ -2156,7 +2159,7 @@ LRESULT CALLBACK adv_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_COMMAND) {
         int id = LOWORD(w), code = HIWORD(w);
         if (id == ADV_CLOSE || id == IDCANCEL) DestroyWindow(h);
-        else if ((id == ADV_NUMPAD || id == ADV_PAGE || id == ADV_APPOPEN || id == ADV_THEME || id == ADV_TYPOLV) && code == CBN_SELCHANGE) {
+        else if ((id == ADV_NUMPAD || id == ADV_DATETOP || id == ADV_PAGE || id == ADV_APPOPEN || id == ADV_THEME || id == ADV_TYPOLV) && code == CBN_SELCHANGE) {
             adv_save();
             if (id == ADV_THEME) {   // カスタムに替えた・外したら、設定の画面の色も替える
                 refresh_window_colors();
@@ -2166,7 +2169,7 @@ LRESULT CALLBACK adv_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         else if (id == ADV_THEME_EDIT) open_theme_editor();
         else if ((id == ADV_CTXL || id == ADV_CTXR) && code == EN_CHANGE) adv_save();
         else if (id == ADV_ICON) reregister_icon();
-        else if (id == ADV_STRIP && code == BN_CLICKED) adv_save();
+        else if ((id == ADV_STRIP || id == ADV_DATEPAREN) && code == BN_CLICKED) adv_save();
         else if (id >= ADV_SYM0 && id < ADV_SYM0 + 64 && code == BN_CLICKED) {   // 押すたびに全角 ⇔ 半角
             const char c = char(SYMS[id - ADV_SYM0]);
             const size_t at = g_half.find(c);
@@ -2322,13 +2325,18 @@ void create_advanced_controls() {
     for (int i = 0; SYMS[i]; i++)
         make(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 24 + (i % 8) * 54, y + 24 + (i / 8) * 28, 50, 25, ADV_SYM0 + i);
     y += 146;
-    group(T(50), y, 84);
+    group(T(50), y, 140);
     make(L"STATIC", T(51), 0, 24, y + 27, 120, 20, 0);
     combo(150, y + 23, 300, ADV_NUMPAD, {T(52), T(53), T(54), T(313)});
     // 候補の窓の数は「見た目を編集」へ移した (12/27 ユーザー)
     make(L"STATIC", T(56), 0, 24, y + 57, 120, 20, 0);
     combo(150, y + 53, 300, ADV_APPOPEN, {T(57), T(58)});
-    y += 92;
+    // 日付の候補 (issue #92): 先頭に出す形と、曜日のカッコを全角に。並びは date_forms の番号 (先頭の「決めない」が -1)
+    make(L"STATIC", T(396), 0, 24, y + 87, 120, 20, 0);
+    combo(150, y + 83, 300, ADV_DATETOP, {T(397), L"2026年1月7日", L"2026年1月7日(木)", L"1月7日", L"1月7日(木)", L"1月7日(木曜日)",
+                                          L"1/7", L"1/7(木)", L"2026/1/7", L"2026-1-7", L"令和8年1月7日", L"令和8年1月7日(木)", L"20260107", L"260107"});
+    make(L"BUTTON", T(398), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 113, 430, 22, ADV_DATEPAREN);
+    y += 148;
     // 変換: 打ち間違いの直しの強さ・文脈を読む字数 (ユーザー 2026-11-06。打ち間違いは typo_bias_of、字数は数字で)
     group(T(222), y, 106);
     make(L"STATIC", T(223), 0, 24, y + 27, 120, 20, 0);
@@ -2448,6 +2456,8 @@ void create_advanced_controls() {
     select(ADV_THEME, g_s.theme == "light" ? 1 : g_s.theme == "dark" ? 2 : g_s.theme == "custom" ? 3 : 0);
     check(ADV_STRIP, g_s.typed_strip);
     select(ADV_NUMPAD, g_s.numpad);
+    select(ADV_DATETOP, std::clamp(g_s.date_top, -1, 12) + 1);
+    check(ADV_DATEPAREN, g_s.date_full_paren);
     select(ADV_TYPOLV, std::clamp(g_s.typo_level, 0, 2));
     SetDlgItemInt(g_adv, ADV_CTXL, UINT(std::clamp(g_s.ctx_left, 0, CTX_LIMIT)), FALSE);
     SetDlgItemInt(g_adv, ADV_CTXR, UINT(std::clamp(g_s.ctx_right, 0, CTX_LIMIT)), FALSE);
