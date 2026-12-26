@@ -41,7 +41,7 @@ FCITX_CONFIGURATION(
     ShuntiConfig,
     fcitx::Option<bool> live{this, "Live", "打っている間も候補を出す", true};
     fcitx::Option<bool> liveDisplay{this, "LiveDisplay", "ライブ変換", false};
-    fcitx::Option<bool> typedStrip{this, "TypedStrip", "ライブ変換のとき、打った読みを候補の窓に出す", true};
+    fcitx::Option<bool> typedStrip{this, "TypedStrip", "ライブ変換のとき、打った読みを候補の窓に出す", false};
     fcitx::Option<bool> liveCommit{this, "LiveCommit", "長い文は前の方の変換を固定して軽くする", true};
     fcitx::Option<bool> spaceFullwidth{this, "SpaceFullwidth", "スペースを全角にする (Shift を押すと半角)", true};
     fcitx::Option<bool> digitsFullwidth{this, "DigitsFullwidth", "数字を全角にする", false};

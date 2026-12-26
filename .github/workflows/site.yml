@@ -4,6 +4,9 @@ on:
   push:
     branches: [claude/harmonyos-japanese-ime-app-3OaxO]
     paths: ['site/**', 'docs/**', '.github/workflows/site.yml']
+  # Linux 版を出したら apt のリポジトリを作り直す
+  release:
+    types: [published]
   workflow_dispatch:
 permissions:
   contents: read
@@ -28,6 +31,29 @@ jobs:
           source: ./docs
           destination: ./_out
       - run: sudo chown -R "$(id -u)" _out && cp -r site/. _out/
+      # apt のリポジトリ (_out/apt)。最新の Linux 版の .deb を Release から取り、索引を作って署名する。
+      # .deb はリポジトリに入れない (毎回 Release から取る)。署名の鍵は secrets.APT_SIGNING_KEY、公開鍵は site/apt-key.gpg
+      - name: apt repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          set -e
+          [ -n "$APT_SIGNING_KEY" ] || { echo "no signing key, skip"; exit 0; }
+          tag=$(gh release list -R "$GITHUB_REPOSITORY" --limit 50 --json tagName,isDraft -q '[.[] | select(.isDraft | not) | .tagName | select(startswith("linux-v"))][0]')
+          mkdir -p _out/apt/pool
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" -p '*.deb' -D _out/apt/pool
+          cp site/apt-key.gpg _out/apt/shunti-ime.gpg
+          cd _out/apt
+          apt-ftparchive packages pool > Packages
+          gzip -9k Packages
+          apt-ftparchive -o APT::FTPArchive::Release::Origin=shunti-ime -o APT::FTPArchive::Release::Label=shunti-ime \
+            -o APT::FTPArchive::Release::Suite=stable -o APT::FTPArchive::Release::Codename=stable release . > Release
+          export GNUPGHOME=$(mktemp -d)
+          echo "$APT_SIGNING_KEY" | gpg --batch --import
+          gpg --batch --yes --clearsign -o InRelease Release
+          gpg --batch --yes -abs -o Release.gpg Release
+          ls -la
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _out
