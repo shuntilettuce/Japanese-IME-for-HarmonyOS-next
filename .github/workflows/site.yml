@@ -12,11 +12,21 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  actions: write
 concurrency:
   group: pages
   cancel-in-progress: true
 jobs:
+  # Release の出来事は tag の上で動くので、Pages の保護 (既定のブランチだけ) に断られる。既定のブランチで出し直させる
+  redeploy:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run site.yml -R "$GITHUB_REPOSITORY" --ref claude/harmonyos-japanese-ime-app-3OaxO
   deploy:
+    if: github.event_name != 'release'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
