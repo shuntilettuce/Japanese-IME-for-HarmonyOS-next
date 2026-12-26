@@ -137,20 +137,49 @@ class UserDict private constructor(private val file: File) {
         return added to bad
     }
 
-    /** 書き出し (読み<TAB>単語<TAB>品詞、UTF-8)。PC 版・MS-IME・Google 日本語入力でも読める形 */
-    /** pack が null なら全部、空文字なら未収録だけ、それ以外はそのパックだけ (PC 版の export_bytes と同じ) */
+    /** 書き出しの形 (PC 版の UserDict::Format と同じ 3 つ) */
+    enum class Format { MSIME, CSV, MOZC }
+
+    /** MS-IME の品詞名 (CSV も同じ名前。PC 版 ms_label と同じ) */
+    private fun msLabel(e: Entry) = when (e.pos) {
+        "person" -> "人名"
+        "place" -> "地名その他"
+        "verb" -> if (e.group == "ichidan") "動詞一段" else "動詞五段"
+        "adjective" -> "形容詞"
+        else -> "名詞"
+    }
+
+    /** Google 日本語入力 / Mozc の品詞名。五段の動詞は行まで (PC 版 mozc_label と同じ) */
+    private fun mozcLabel(e: Entry): String {
+        if (e.pos == "place") return "地名"
+        if (e.pos != "verb") return msLabel(e)
+        if (e.group == "ichidan") return "動詞一段"
+        val row = mapOf('う' to "ワ", 'く' to "カ", 'ぐ' to "ガ", 'す' to "サ", 'つ' to "タ", 'ぬ' to "ナ", 'ぶ' to "バ", 'む' to "マ", 'る' to "ラ")
+        return "動詞" + (row[e.reading.lastOrNull()] ?: "ラ") + "行五段"
+    }
+
+    /** 書き出すバイト列 (PC 版 export_bytes と同じ中身)。MS-IME は UTF-16 (BOM つき)、CSV は BOM つき UTF-8、Mozc は UTF-8 */
     @Synchronized
-    fun exportText(pack: String? = null): String = buildString {
-        for (e in entries) {
-            if (pack != null && e.pack != pack) continue
-            val label = when (e.pos) {
-                "person" -> "人名"
-                "place" -> "地名その他"
-                "verb" -> if (e.group == "ichidan") "一段動詞" else "五段動詞"
-                "adjective" -> "形容詞"
-                else -> "名詞"
+    fun exportBytes(f: Format, pack: String? = null): ByteArray {
+        val want = entries.filter { pack == null || it.pack == pack }
+        return when (f) {
+            Format.MSIME -> {
+                val o = StringBuilder("!Microsoft IME Dictionary Tool\r\n!shunti IME から書き出し\r\n")
+                if (!pack.isNullOrEmpty()) o.append("!パック: ").append(pack).append("\r\n")
+                for (e in want) o.append(e.reading).append('\t').append(e.word).append('\t').append(msLabel(e)).append("\r\n")
+                byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + o.toString().toByteArray(Charsets.UTF_16LE)
             }
-            append(e.reading).append('\t').append(e.word).append('\t').append(label).append('\n')
+            Format.CSV -> {
+                fun q(t: String) = if (t.none { it == ',' || it == '"' || it == '\r' || it == '\n' }) t else "\"" + t.replace("\"", "\"\"") + "\""
+                val o = StringBuilder("\uFEFF")
+                for (e in want) o.append(q(e.reading)).append(',').append(q(e.word)).append(',').append(msLabel(e)).append("\r\n")
+                o.toString().toByteArray(Charsets.UTF_8)
+            }
+            Format.MOZC -> {
+                val o = StringBuilder()
+                for (e in want) o.append(e.reading).append('\t').append(e.word).append('\t').append(mozcLabel(e)).append("\t\n")
+                o.toString().toByteArray(Charsets.UTF_8)
+            }
         }
     }
 

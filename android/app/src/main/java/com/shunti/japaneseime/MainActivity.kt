@@ -289,11 +289,7 @@ class MainActivity : Activity() {
         }, weighted())
         io.addView(flatButton("書き出す") {
             if (UserDict.get(this).list(dictPack).isEmpty()) { dictFileResult.text = "書き出す語がありません"; return@flatButton }
-            startActivityForResult(
-                Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("text/plain")
-                    .putExtra(Intent.EXTRA_TITLE, "shunti-userdict.txt"),
-                REQ_DICT_EXPORT,
-            )
+            chooseExportFormat()
         }, weighted(left = 8))
         fileCard.addView(io, lp(top = 8))
         dictFileResult = text("", 13f, secondary = true)
@@ -428,7 +424,7 @@ class MainActivity : Activity() {
             REQ_DICT_EXPORT -> {
                 val dict = UserDict.get(this)
                 val ok = runCatching {
-                    contentResolver.openOutputStream(uri, "wt")?.use { it.write(dict.exportText(dictPack).toByteArray(Charsets.UTF_8)) } != null
+                    contentResolver.openOutputStream(uri, "wt")?.use { it.write(dict.exportBytes(exportFormat, dictPack)) } != null
                 }.getOrDefault(false)
                 out?.text = if (ok) "${dict.list(dictPack).size} 語を書き出しました。" else "書き出せませんでした"
             }
@@ -535,6 +531,23 @@ class MainActivity : Activity() {
             dictList.addView(row)
         }
         if (shown.isEmpty()) dictList.addView(text(if (dictPack == null) "まだ登録していません" else "このパックには語がありません", 13f, secondary = true))
+    }
+
+    private var exportFormat = UserDict.Format.MSIME
+
+    /** 書き出しの形を選ぶ (PC 版と同じ 3 つ・同じ順) */
+    private fun chooseExportFormat() {
+        val items = arrayOf("MS-IME (.txt・UTF-16)", "CSV (.csv)", "Google 日本語入力・Mozc (.txt)")
+        AlertDialog.Builder(this).setTitle("書き出す形").setItems(items) { _, i ->
+            exportFormat = UserDict.Format.values()[i]
+            val csv = exportFormat == UserDict.Format.CSV
+            startActivityForResult(
+                Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType(if (csv) "text/csv" else "text/plain")
+                    .putExtra(Intent.EXTRA_TITLE, if (csv) "shunti-userdict.csv" else "shunti-userdict.txt"),
+                REQ_DICT_EXPORT,
+            )
+        }.setNegativeButton("キャンセル", null).show()
     }
 
     private fun entryMenu(e: UserDict.Entry) {
