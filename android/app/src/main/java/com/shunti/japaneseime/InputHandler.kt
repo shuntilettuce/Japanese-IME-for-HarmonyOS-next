@@ -430,7 +430,7 @@ class InputHandler(
         // 英字 (と数字の入力欄の数字) は、入力中の文字があれば足して一緒に変換する (ぱちんこ + CR -> パチンコCR)。
         // 無ければそのまま入れる。数字パッドの数字は入力中の文字として組み立てる (2000 -> 2,000・二千)
         val direct = (inputMode == InputMode.ALPHANUMERIC && subMode != SubMode.NUMERIC) || numericField
-        if (direct && composingText.isEmpty()) {
+        if (direct && composingText.isEmpty() && !(settings.alphaConvert && !numericField)) {
             commitPending()
             insertText(kana)
             return
@@ -473,12 +473,13 @@ class InputHandler(
         dismissPendingInferred()
         if (inputMode == InputMode.ALPHANUMERIC) {
             // 入力中の文字があれば英字も足して一緒に変換する (ぱちんこ + CR -> パチンコCR)。無ければそのまま入れる (英文)
-            if (composingText.isEmpty()) {
+            if (composingText.isEmpty() && !settings.alphaConvert) {
                 commitPending()
                 insertText(key)
                 return
             }
             if (inputState == InputState.SELECTING || inputState == InputState.BUNSETSU) commitTopCandidate()
+            beginIfIdle()
             composingText += romaji.flushPending() + key   // 打ちかけのローマ字は英字の前に
             inputState = InputState.COMPOSING
             conversionEnd = 0
@@ -1786,6 +1787,9 @@ class InputHandler(
         }
         if (fullKatakana !in cands) cands.add(fullKatakana)
         if (target !in cands) cands.add(target)
+        // 英数字の全角 (issue #101: 全角数字を打つ手段が無かった)
+        val wide = buildString { for (ch in target) append(if (ch in '!'..'~') ch + 0xFEE0 else ch) }
+        if (wide != target && wide !in cands) cands.add(wide)
         // 日付・時刻と数字の書き換えは 1 位のすぐ後ろに
         var insAt = if (cands.isNotEmpty()) 1 else 0
         for (u in UnknownWordLearner.candidates(target)) {

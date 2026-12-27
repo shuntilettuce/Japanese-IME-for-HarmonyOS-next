@@ -221,6 +221,9 @@ class MainActivity : Activity() {
         col.addView(text("フローティングは上端のつまみで動かせます。片手・フローティングは、キーボードの ⚙ からも切り替えられます。", 12f, secondary = true))
         col.addView(switch("フリックの上下左右の字を出す", settings.flickHints) { settings.flickHints = it }, lp(top = 8))
         col.addView(switch("トグル入力 (同じキーを続けて押すと あ→い→う)", settings.toggleInput) { settings.toggleInput = it }, lp(top = 8))
+        col.addView(text("候補の行の数", 14f, secondary = true), lp(top = 8))
+        col.addView(radios(listOf("1 行", "2 行", "3 行"), (settings.candRows - 1).coerceIn(0, 2)) { settings.candRows = it + 1 })
+        col.addView(switch("英数モードで打った字も変換する (全角の英数字など)", settings.alphaConvert) { settings.alphaConvert = it }, lp(top = 8))
         col.addView(text("フリックと一緒に使えます。別の字を続けたい時は、少し待つか別のキーを押します。", 12f, secondary = true))
         col.addView(text("見た目の変更は、キーボードを次に開いたときに反映されます。", 12f, secondary = true))
 
@@ -281,7 +284,8 @@ class MainActivity : Activity() {
         dictCount = text("", 12f, secondary = true)
         listCard.addView(dictCount)
         dictList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        listCard.addView(dictList)
+        // 一覧は別の画面に (issue #97: 語が増えると設定の画面が長くなった)
+        listCard.addView(flatButton("一覧を開く") { showDictList() }, lp(top = 8))
 
         // 4. ファイル (issue #87)。形は userdict.json・読み<TAB>単語<TAB>品詞・CSV (MS-IME・Google 日本語入力・PC 版の書き出しも)
         val fileCard = card("ファイル")
@@ -495,6 +499,30 @@ class MainActivity : Activity() {
                 else -> { UserDict.get(this).moveToPack(e, pick); if (pick == dictPackNew) dictPackNew = null; refreshDict() }
             }
         }.show()
+    }
+
+    private var dictDialog: android.app.Dialog? = null
+    private var dictDialogTitle: TextView? = null
+
+    private fun showDictList() {
+        val d = dictDialog ?: android.app.Dialog(this, if (isDark()) android.R.style.Theme_DeviceDefault_NoActionBar else android.R.style.Theme_DeviceDefault_Light_NoActionBar).also { dlg ->
+            val root = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(px(20), px(16), px(20), px(16))
+            }
+            val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val title = text("登録した単語", 20f, bold = true)
+            head.addView(title, weighted())
+            head.addView(flatButton("閉じる") { dlg.dismiss() })
+            root.addView(head)
+            root.addView(android.widget.ScrollView(this).apply { addView(dictList) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = px(8) })
+            dlg.setContentView(root)
+            dictDialogTitle = title
+            dictDialog = dlg
+        }
+        dictDialogTitle?.text = "登録した単語  ${packLabel(dictPack)}"
+        d.show()
     }
 
     private fun refreshDict() {

@@ -49,6 +49,12 @@ class Settings(context: Context) {
         set(v) = p.edit().putInt("bottomExtraDp", v).apply()
 
     /** フリックの上下左右の小さい字 */
+    var candRows: Int   // 候補の帯の行の数 1〜3 (issue #96)
+        get() = p.getInt("candRows", 1)
+        set(v) = p.edit().putInt("candRows", v).apply()
+    var alphaConvert: Boolean   // 英数モードで打った字も入力中にして変換する (全角など。issue #101)
+        get() = p.getBoolean("alphaConvert", false)
+        set(v) = p.edit().putBoolean("alphaConvert", v).apply()
     var toggleInput: Boolean   // トグル入力 (issue #93)
         get() = p.getBoolean("toggleInput", false)
         set(v) = p.edit().putBoolean("toggleInput", v).apply()

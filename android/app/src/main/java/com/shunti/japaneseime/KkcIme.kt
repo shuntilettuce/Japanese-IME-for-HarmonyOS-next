@@ -60,7 +60,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
     private var suggRow: LinearLayout? = null
     private var suggKey = ""
     private val suggShow = Runnable { showSuggestions() }
-    private var scroll: HorizontalScrollView? = null
+    private var scroll: FrameLayout? = null   // 1 行なら横に、2 行以上なら縦に動かす (issue #96)
     private var flick: KeyboardView? = null
     private var qwerty: QwertyKeyboardView? = null
     private var godan: GodanKeyboardView? = null
@@ -170,7 +170,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
 
     // ---------------------------------------------------------------- 画面の組み立て
     private fun sig() = listOf(
-        settings.isDark(this), settings.heightPercent, settings.flickHints, settings.toggleInput, settings.widthPercent, settings.offsetPercent, settings.bottomExtraDp,
+        settings.isDark(this), settings.heightPercent, settings.flickHints, settings.toggleInput, settings.candRows, settings.widthPercent, settings.offsetPercent, settings.bottomExtraDp,
         settings.oneHanded, settings.floating, resources.configuration.orientation,
     ).joinToString("/")
 
@@ -207,8 +207,12 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
             addView(vp)
         }
         // 候補の帯 (横に動かせる) と、右端の ⚙
-        val b = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val sc = HorizontalScrollView(this).apply {
+        val rows = settings.candRows.coerceIn(1, 3)
+        val b: LinearLayout = if (rows > 1) WrapRow(this) else LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val sc: FrameLayout = if (rows > 1) android.widget.ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(b, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        } else HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             addView(b)
         }
@@ -233,7 +237,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         }
         val strip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(sc, LinearLayout.LayoutParams(0, (44 * dp).toInt(), 1f))
+            addView(sc, LinearLayout.LayoutParams(0, (44 * rows * dp).toInt(), 1f))
             addView(gear, LinearLayout.LayoutParams((44 * dp).toInt(), (44 * dp).toInt()))
         }
         // 提案の行: 「提案」+ 札を横に (はみ出したら横に動かせる)。打ち間違いの直しは左寄せ、ほかは右寄せ
@@ -1153,7 +1157,49 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         }
         suggBox?.visibility = View.GONE   // 提案の行は使わない (候補の帯に入れた)
         // 選んでいる候補が見えるように
-        if (sel >= 0) b.post { b.getChildAt(sel)?.let { scroll?.smoothScrollTo(maxOf(0, it.left - (40 * dp).toInt()), 0) } }
+        if (sel >= 0) b.post {
+            b.getChildAt(sel)?.let {
+                when (val sv = scroll) {
+                    is android.widget.ScrollView -> sv.smoothScrollTo(0, it.top)
+                    is HorizontalScrollView -> sv.smoothScrollTo(maxOf(0, it.left - (40 * dp).toInt()), 0)
+                    else -> {}
+                }
+            }
+        }
         else scroll?.scrollTo(0, 0)
+    }
+}
+
+/** 候補を折り返して何行かに並べる (issue #96)。子は横に詰め、幅を超えたら次の行へ */
+private class WrapRow(ctx: android.content.Context) : LinearLayout(ctx) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val w = MeasureSpec.getSize(widthMeasureSpec)
+        var x = 0
+        var y = 0
+        var rowH = 0
+        for (i in 0 until childCount) {
+            val c = getChildAt(i)
+            val lp = c.layoutParams
+            val hSpec = if (lp.height > 0) MeasureSpec.makeMeasureSpec(lp.height, MeasureSpec.EXACTLY) else MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+            c.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.AT_MOST), hSpec)
+            if (x > 0 && x + c.measuredWidth > w) { x = 0; y += rowH; rowH = 0 }
+            x += c.measuredWidth
+            rowH = maxOf(rowH, c.measuredHeight)
+        }
+        setMeasuredDimension(w, y + rowH)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val w = r - l
+        var x = 0
+        var y = 0
+        var rowH = 0
+        for (i in 0 until childCount) {
+            val c = getChildAt(i)
+            if (x > 0 && x + c.measuredWidth > w) { x = 0; y += rowH; rowH = 0 }
+            c.layout(x, y, x + c.measuredWidth, y + c.measuredHeight)
+            x += c.measuredWidth
+            rowH = maxOf(rowH, c.measuredHeight)
+        }
     }
 }
