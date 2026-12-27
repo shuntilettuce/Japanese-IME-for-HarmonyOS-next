@@ -266,6 +266,7 @@ private:
     std::vector<Word> split_compounds(const std::vector<Word>& words) const;
     std::vector<Seg> convert_phrases(const u16& ctx, const u16& reading, std::vector<u16>* whole);
     u16 left_context(size_t seg) const;
+    void drop_hidden(const u16& reading, Conversion& c);
     void load_cands(size_t i);
     void load_more(size_t i);   // 最後のページに来た: 候補の続き (変換の上位をもっと + その読みの辞書の語を全部) を足す
     void resize_focus(int delta);

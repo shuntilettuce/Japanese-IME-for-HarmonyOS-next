@@ -1484,6 +1484,7 @@ void Composer::update_live() {
     perf_mark("live_convert");
     live_paths_ = c.paths;
     apply_learned_words(c, conv_ctx());
+    drop_hidden(kana_, c);
     perf_mark("live_learned");
     live_words_ = c.words;
     heat_update(c);
@@ -2122,13 +2123,41 @@ std::vector<Word> Composer::split_compounds(const std::vector<Word>& words) cons
     return out;
 }
 
+// 隠した語を含む文の候補を外す。1 位の語の並びに隠した語があれば 1 位も外し、語の並びは捨てる (固めない)
+void Composer::drop_hidden(const u16& reading, Conversion& c) {
+    if (!learning_ || c.cands.empty()) return;
+    const auto list = learning_->hidden_list();
+    if (list.empty()) return;
+    // 文の候補は語の区切りが分からないので、読みに隠した読みが、表記に隠した表記が両方含まれていれば外す
+    auto in_sentence = [&](const u16& s) {
+        if (learning_->hidden(reading, s)) return true;
+        for (auto& h : list)
+            if (!h.second.empty() && s.find(h.second) != u16::npos && (h.first.empty() || reading.find(h.first) != u16::npos)) return true;
+        return false;
+    };
+    bool top_hidden = in_sentence(c.cands[0]);
+    for (auto& w : c.words) if (learning_->hidden(w.reading, w.surface)) { top_hidden = true; break; }
+    std::vector<u16> keep;
+    for (size_t i = 0; i < c.cands.size(); i++) {
+        if (i == 0 ? top_hidden : in_sentence(c.cands[i])) continue;
+        keep.push_back(c.cands[i]);
+    }
+    if (!top_hidden && keep.size() == c.cands.size()) return;
+    if (keep.empty()) keep.push_back(reading);
+    if (top_hidden) { c.words.clear(); c.paths.clear(); }
+    c.cands.swap(keep);
+}
+
 std::vector<Composer::Seg> Composer::convert_phrases(const u16& ctx, const u16& reading, std::vector<u16>* whole) {
     std::vector<Seg> out;
     if (conv_) prime_keys(reading);
     Conversion c = conv_ ? conv_->convert(ctx, reading, kCandidates) : Conversion();
     last_tree_ = std::move(c.tree);
     if (whole) {
-        *whole = c.cands;
+        Conversion w;
+        w.cands = c.cands;
+        drop_hidden(reading, w);
+        *whole = std::move(w.cands);
         prefer_greetings(reading, *whole);
     }
     std::vector<Word> words = split_compounds(c.words);
@@ -2372,6 +2401,26 @@ void Composer::load_cands(size_t i) {
             }
     }
     scores.resize(list.size(), -1.f);
+    if (learning_) {   // 隠した語は、文節の表記に含まれていても候補に出さない (12/27 ブログの報告: 「愛は」で 愛 が出た)
+        size_t k = 0;
+        int tree_k = s.tree_k, fork = s.fork_idx;
+        for (size_t j = 0; j < list.size(); j++) {
+            if (!list[j].empty() && learning_->hidden(s.reading, list[j])) {
+                if (int(j) < s.tree_k) tree_k--;
+                if (int(j) < s.fork_idx) fork--;
+                else if (int(j) == s.fork_idx) fork = -1;
+                continue;
+            }
+            list[k] = std::move(list[j]);
+            scores[k] = scores[j];
+            k++;
+        }
+        list.resize(k);
+        scores.resize(k);
+        s.tree_k = std::max(0, tree_k);
+        s.fork_idx = fork;
+        if (list.empty()) { list.push_back(s.reading); scores.push_back(-1.f); }
+    }
     s.scores = std::move(scores);
     s.cands = std::move(list);
     s.sel = 0;

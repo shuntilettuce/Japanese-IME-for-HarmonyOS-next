@@ -1184,6 +1184,28 @@ int main(int argc, char** argv) {
     c.options.live_commit = false;   // リアルタイム確定は下でまとめて試す
     c.set_rephrase(&syn, &proof);
 
+    // ---- 隠した語: 文の途中・文節の候補にも出さない (12/27 ブログの報告「愛はあるじゃないか」)
+    {
+        learning.hide_manual(u"あい", u"愛");
+        auto any_ai = [&](const View& v) {
+            if (v.text.find(u"愛は") != u16::npos) return true;
+            for (auto& x : v.cands) if (x.find(u"愛は") != u16::npos) { printf("     hidden shown: %s\n", u8(x).c_str()); return true; }
+            return false;
+        };
+        keys(c, "aihaarujanaika");
+        const bool live_bad = any_ai(c.view());
+        printf("     hidden live: %s\n", u8(c.view().text).c_str());
+        keys(c, "{sp}");
+        bool seg_bad = any_ai(c.view());
+        keys(c, "{sp}");
+        seg_bad = seg_bad || any_ai(c.view());
+        printf("     hidden conv: %s\n", u8(c.view().text).c_str());
+        if (live_bad || seg_bad) { printf("FAIL hidden in sentence (live %d conv %d)\n", live_bad, seg_bad); failures++; }
+        else printf("ok   hidden in sentence\n");
+        keys(c, "{esc}{esc}{esc}");
+        c.take_commit();
+        learning.unhide(u"あい", u"愛");
+    }
     // ---- 校正: 打っている間の候補に直した文と理由 (1 位は変えない) 2026-11-28
     {
         keys(c, "senseigaossyarareta");

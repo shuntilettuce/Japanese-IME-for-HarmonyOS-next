@@ -532,10 +532,19 @@ bool Learning::hidden(const u16& reading, const u16& surface) {
     if (Entry* g = reading.empty() ? nullptr : find(u16()))   // 読みに関係なく隠す表記 (設定アプリで足したもの)
         for (auto& c : g->counts)
             if (c.second < 0 && !c.first.empty() && surface.find(c.first) != u16::npos) return true;
-    Entry* e = find(reading);
-    if (!e) return false;
-    for (auto& c : e->counts)
-        if (c.first == surface) return c.second < 0;
+    if (Entry* e = find(reading))
+        for (auto& c : e->counts)
+            if (c.first == surface) return c.second < 0;
+    // 文節に助詞や送りが付いた形も隠す: 読み あい・表記 愛 なら あいは・愛は (後ろの仮名が読みと表記で同じとき) 12/27
+    for (size_t k = 1; k < reading.size(); k++) {
+        const u16 tail = reading.substr(k);
+        if (surface.size() <= tail.size() || surface.compare(surface.size() - tail.size(), tail.size(), tail) != 0) continue;
+        Entry* e = find(reading.substr(0, k));
+        if (!e) continue;
+        const u16 head = surface.substr(0, surface.size() - tail.size());
+        for (auto& c : e->counts)
+            if (c.second < 0 && c.first == head) return true;
+    }
     return false;
 }
 
