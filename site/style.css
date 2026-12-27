@@ -829,3 +829,29 @@ kbd {
 .btn-copy.copied .icon-copy { display: none; }
 .btn-copy.copied .icon-done { display: block; color: #6fd08c; }
 
+
+/* What's new・リリースノート (tools/site_releases.py が Release の本文から作る) */
+.news-row .row-title { margin-bottom: 2px; }
+.news-date { margin: 0 0 8px; color: var(--text-subtle); font-size: 0.8rem; }
+.news-date a { color: var(--link); }
+.notes { font-size: 0.9rem; line-height: 1.8; overflow-wrap: anywhere; }
+.notes h4, .notes h5, .notes h6 { margin: 14px 0 4px; font-size: 0.92rem; font-weight: 700; }
+.notes > :first-child { margin-top: 0; }
+.notes p { margin: 6px 0; }
+.notes ul, .notes ol { margin: 4px 0; padding-left: 1.4em; }
+.notes li + li { margin-top: 2px; }
+.notes a { color: var(--link); }
+.notes pre { margin: 8px 0; }
+.table-wrap { overflow-x: auto; margin: 8px 0; }
+.notes table { border-collapse: collapse; font-size: 0.84rem; }
+.notes th, .notes td { padding: 4px 10px; border: 1px solid var(--divider); text-align: left; vertical-align: top; }
+.notes th { background: var(--bg-soft); }
+.news-row .row-link { display: inline-block; margin-top: 8px; }
+.more-link { margin: 12px 0 0 6px; }
+.page-title { margin: 8px 0 14px 6px; font-size: 1.5rem; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 8px 6px; }
+.chip { padding: 4px 12px; border-radius: 999px; background: var(--chip-bg); color: var(--text); font-size: 0.85rem; text-decoration: none; }
+.chip:hover { background: var(--chip-hover-bg); color: var(--chip-hover-text); }
+#releases-page .section-label { margin-top: 24px; }
+.section-label[id] { scroll-margin-top: 72px; }
+.news-row[id] { scroll-margin-top: 72px; }

@@ -21,6 +21,9 @@
 #include <filesystem>
 
 #include "../../core/release_info.h"
+#include "../../core/json.h"
+#include <clipboard_public.h>
+#include <ctime>
 
 
 namespace fs = std::filesystem;
@@ -152,6 +155,30 @@ private:
     ShuntiEngine* engine_;
     bool add_;
 };
+
+// クリップボードの履歴の 1 つ (マウスで選んだとき)
+class ClipCandidate : public fcitx::CandidateWord {
+public:
+    ClipCandidate(ShuntiEngine* engine, int index, const std::string& text)
+        : fcitx::CandidateWord(fcitx::Text(text)), engine_(engine), index_(index) {}
+    void select(fcitx::InputContext* ic) const override { engine_->state(ic)->selectClip(index_); }
+
+private:
+    ShuntiEngine* engine_;
+    int index_;
+};
+
+// 候補の窓に出す見本 (改行は ⏎ に、長ければ 40 字で切る)
+std::string clip_preview(const std::string& t) {
+    u16 s = from_utf8(t);
+    u16 o;
+    for (char16_t c : s) {
+        if (c == u'\r') continue;
+        o.push_back(c == u'\n' ? u'⏎' : c == u'\t' ? u' ' : c);
+        if (o.size() >= 40) { o += u"…"; break; }
+    }
+    return to_utf8(o);
+}
 
 }  // namespace
 
@@ -319,7 +346,92 @@ void ShuntiState::layoutApply(const std::vector<Layout::Out>& outs) {
     apply();
 }
 
+void ShuntiState::focusIn() {
+    composer_.reset_history();
+    engine_->recordClip(ic_);
+}
+
+bool ShuntiState::clipKey(fcitx::KeyEvent& event) {
+    if (event.isRelease()) return clip_open_;
+    auto& clips = engine_->clips();
+    if (!clip_open_) {
+        if (composer_.composing() || !engine_->clipEnabled() || !event.key().checkKeyList(engine_->clipKeys())) return false;
+        engine_->recordClip(ic_);
+        clip_open_ = true;
+        clip_sel_ = 0;
+        applyClip();
+        event.filterAndAccept();
+        return true;
+    }
+    const fcitx::Key k = event.key();
+    const int n = int(clips.size());
+    const int page = Composer::PAGE;
+    if (k.check(FcitxKey_Escape) || k.checkKeyList(engine_->clipKeys())) clip_open_ = false;
+    else if (k.check(FcitxKey_Down) || k.check(FcitxKey_Tab)) clip_sel_ = n ? (clip_sel_ + 1) % n : 0;
+    else if (k.check(FcitxKey_Up) || k.check(FcitxKey_ISO_Left_Tab, fcitx::KeyState::Shift)) clip_sel_ = n ? (clip_sel_ + n - 1) % n : 0;
+    else if (k.check(FcitxKey_Page_Down)) clip_sel_ = std::min(n - 1, (clip_sel_ / page + 1) * page);
+    else if (k.check(FcitxKey_Page_Up)) clip_sel_ = std::max(0, (clip_sel_ / page - 1) * page);
+    else if (k.check(FcitxKey_Return) || k.check(FcitxKey_KP_Enter) || k.check(FcitxKey_space)) { selectClip(clip_sel_); event.filterAndAccept(); return true; }
+    else if (k.check(FcitxKey_Delete)) { if (clip_sel_ < n) engine_->removeClip(size_t(clip_sel_)); clip_sel_ = std::min(clip_sel_, int(clips.size()) - 1); }
+    else if (k.check(FcitxKey_p, fcitx::KeyState::Ctrl)) { if (clip_sel_ < n) engine_->pinClip(size_t(clip_sel_)); }
+    else if (k.sym() >= FcitxKey_1 && k.sym() <= FcitxKey_9 && !k.states().testAny(fcitx::KeyStates{fcitx::KeyState::Ctrl, fcitx::KeyState::Alt})) {
+        const int i = clip_sel_ / page * page + int(k.sym() - FcitxKey_1);
+        if (i < n && int(k.sym() - FcitxKey_1) < page) { selectClip(i); event.filterAndAccept(); return true; }
+    } else if (k.isModifier()) {
+        return true;   // Shift などだけでは閉じない
+    } else {
+        clip_open_ = false;   // ほかのキー: 閉じてから、そのキーはふつうに扱う
+        applyClip();
+        return false;
+    }
+    if (clip_sel_ < 0) clip_sel_ = 0;
+    applyClip();
+    event.filterAndAccept();
+    return true;
+}
+
+void ShuntiState::selectClip(int index) {
+    auto& clips = engine_->clips();
+    clip_open_ = false;
+    if (index >= 0 && index < int(clips.size())) {
+        const std::string t = clips[size_t(index)].text;
+        engine_->useClip(size_t(index));
+        applyClip();
+        ic_->commitString(t);
+        return;
+    }
+    applyClip();
+}
+
+void ShuntiState::applyClip() {
+    auto& panel = ic_->inputPanel();
+    panel.reset();
+    auto& clips = engine_->clips();
+    if (clip_open_) {
+        panel.setAuxUp(fcitx::Text(clips.empty() ? "クリップボードの履歴はまだありません" : "クリップボードの履歴"));
+        if (!clips.empty()) {
+            panel.setAuxDown(fcitx::Text("数字・Enter で入れる  Delete で消す  Ctrl+P で固定  Esc で閉じる"));
+            auto list = std::make_unique<fcitx::CommonCandidateList>();
+            list->setPageSize(Composer::PAGE);
+            list->setLayoutHint(fcitx::CandidateLayoutHint::Vertical);
+            std::vector<std::string> labels;
+            for (int i = 1; i <= Composer::PAGE; i++) labels.push_back(std::to_string(i) + ". ");
+            list->setLabels(labels);
+            for (size_t i = 0; i < clips.size(); i++)
+                list->append<ClipCandidate>(engine_, int(i), (clips[i].pinned ? "[固定] " : "") + clip_preview(clips[i].text));
+            const int sel = std::clamp(clip_sel_, 0, int(clips.size()) - 1);
+            list->setPage(sel / Composer::PAGE);
+            list->setGlobalCursorIndex(sel);
+            panel.setCandidateList(std::move(list));
+        }
+    }
+    ic_->updatePreedit();
+    ic_->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+}
+
 void ShuntiState::keyEvent(fcitx::KeyEvent& event) {
+    if (clipKey(event)) return;
+    if (!event.isRelease()) engine_->recordClip(ic_);
     if (!composer_.composing()) useLayout(engine_->layoutName());
     if (layoutKey(event)) return;
     if (event.isRelease()) return;
@@ -483,6 +595,94 @@ void ShuntiEngine::applyConfig(Composer& c) const {
     c.options.infer_readings = *config_.inferReadings && *config_.learnUnknownWords;
     // AI学習 (既定オフ)。変わらなければ何もしない
     if (core_) core_->conv.set_ai_learn(*config_.aiLearn ? user_dir() / "ai_learn.bin" : fs::path());
+}
+
+// ---------------------------------------------------------------- クリップボードの履歴
+
+namespace {
+constexpr size_t CLIP_MAX_ITEMS = 50;
+constexpr int64_t CLIP_MAX_AGE = 30LL * 24 * 3600;
+constexpr size_t CLIP_MAX_BYTES = 64 * 1024;   // これより長い文は残さない
+}  // namespace
+
+void ShuntiEngine::loadClips() {
+    if (clips_loaded_) return;
+    clips_loaded_ = true;
+    std::string s;
+    json::Value v;
+    if (!read_file(user_dir() / "clips.json", s) || !json::Parser(s).parse(v)) return;
+    const json::Value* items = v.get("items");
+    if (!items || items->type != json::Value::Array) return;
+    for (const auto& e : items->arr) {
+        ClipItem c;
+        c.text = e.get_str("text");
+        if (const json::Value* t = e.get("time"); t && t->type == json::Value::Number) c.time = int64_t(t->num);
+        if (const json::Value* p = e.get("pinned"); p && p->type == json::Value::Bool) c.pinned = p->b;
+        if (!c.text.empty()) clips_.push_back(std::move(c));
+    }
+    if (!clips_.empty()) last_clip_ = clips_.front().text;
+    trimClips();
+}
+
+void ShuntiEngine::saveClips() {
+    std::string o = "{\"items\": [";
+    for (size_t i = 0; i < clips_.size(); i++) {
+        if (i) o += ",";
+        o += "\n  {\"text\": " + json::quote(clips_[i].text) + ", \"time\": " + std::to_string(clips_[i].time) +
+             ", \"pinned\": " + (clips_[i].pinned ? "true" : "false") + "}";
+    }
+    o += "\n]}\n";
+    write_file_atomic(user_dir() / "clips.json", o);
+}
+
+void ShuntiEngine::trimClips() {
+    const int64_t old = int64_t(std::time(nullptr)) - CLIP_MAX_AGE;
+    std::vector<ClipItem> keep;
+    size_t n = 0;
+    for (auto& c : clips_) {
+        if (c.pinned || (c.time >= old && n < CLIP_MAX_ITEMS)) {
+            if (!c.pinned) n++;
+            keep.push_back(std::move(c));
+        }
+    }
+    clips_ = std::move(keep);
+}
+
+void ShuntiEngine::recordClip(fcitx::InputContext* ic) {
+    if (!*config_.clipHistory || *config_.privateMode) return;
+    loadClips();
+    auto* cb = clipboard();
+    if (!cb) return;
+    std::string t = cb->call<fcitx::IClipboard::clipboard>(ic);
+    if (t.empty() || t == last_clip_ || t.size() > CLIP_MAX_BYTES) return;
+    last_clip_ = t;
+    bool pinned = false;
+    for (size_t i = 0; i < clips_.size(); i++)
+        if (clips_[i].text == t) { pinned = clips_[i].pinned; clips_.erase(clips_.begin() + long(i)); break; }
+    clips_.insert(clips_.begin(), ClipItem{t, int64_t(std::time(nullptr)), pinned});
+    trimClips();
+    saveClips();
+}
+
+void ShuntiEngine::useClip(size_t i) {
+    if (i >= clips_.size()) return;
+    ClipItem c = clips_[i];
+    clips_.erase(clips_.begin() + long(i));
+    c.time = int64_t(std::time(nullptr));
+    clips_.insert(clips_.begin(), c);
+    saveClips();
+}
+
+void ShuntiEngine::removeClip(size_t i) {
+    if (i >= clips_.size()) return;
+    clips_.erase(clips_.begin() + long(i));
+    saveClips();
+}
+
+void ShuntiEngine::pinClip(size_t i) {
+    if (i >= clips_.size()) return;
+    clips_[i].pinned = !clips_[i].pinned;
+    saveClips();
 }
 
 std::string ShuntiEngine::layoutName() const { return LayoutChoiceToString(*config_.layout); }

@@ -4,6 +4,7 @@
 #include <cstdlib>
 
 namespace shunti {
+DateStyle g_date_style;
 namespace {
 
 const char16_t* DOW = u"日月火水木金土";                       // 日〜土 (tm_wday と同じ並び)
@@ -196,25 +197,31 @@ std::vector<u16> date_forms(int64_t days) {
     civil_from_days(days, y, m, d);
     const int w = wday_of_days(days);
     const u16 Y = num(y), M = num(m), D = num(d);
-    const u16 dow1(1, DOW[w]);
-    const u16 dowf = DOW_FULL[w];
-    std::vector<u16> out = {
-        Y + u"年" + M + u"月" + D + u"日",
-        Y + u"年" + M + u"月" + D + u"日(" + dow1 + u")",
-        M + u"月" + D + u"日",
-        M + u"月" + D + u"日(" + dow1 + u")",
-        M + u"月" + D + u"日(" + dowf + u")",
-        M + u"/" + D,
-        M + u"/" + D + u"(" + dow1 + u")",
-        Y + u"/" + M + u"/" + D,
-        Y + u"-" + M + u"-" + D,
+    const u16 op = g_date_style.full_paren ? u"（" : u"(", cp = g_date_style.full_paren ? u"）" : u")";
+    const u16 dow1 = op + u16(1, DOW[w]) + cp;
+    const u16 dowf = op + u16(DOW_FULL[w]) + cp;
+    // 形の番号 (DateStyle::top で先頭に出す形を選ぶ。番号は変えないこと: settings.json に残る)
+    std::vector<std::pair<int, u16>> f = {
+        {0, Y + u"年" + M + u"月" + D + u"日"},
+        {1, Y + u"年" + M + u"月" + D + u"日" + dow1},
+        {2, M + u"月" + D + u"日"},
+        {3, M + u"月" + D + u"日" + dow1},
+        {4, M + u"月" + D + u"日" + dowf},
+        {5, M + u"/" + D},
+        {6, M + u"/" + D + dow1},
+        {7, Y + u"/" + M + u"/" + D},
+        {8, Y + u"-" + M + u"-" + D},
     };
     const u16 w_ = wareki(y, m, d);
     if (!w_.empty()) {
-        out.push_back(w_ + M + u"月" + D + u"日");
-        out.push_back(w_ + M + u"月" + D + u"日(" + dow1 + u")");
+        f.push_back({9, w_ + M + u"月" + D + u"日"});
+        f.push_back({10, w_ + M + u"月" + D + u"日" + dow1});
     }
-    out.push_back(Y + num2(m) + num2(d));   // 数字 8 桁 (20261021。8 桁から日付にする向きの逆。ユーザー 2026-10-20)
+    f.push_back({11, Y + num2(m) + num2(d)});                 // 数字 8 桁 (20261021。ユーザー 2026-10-20)
+    f.push_back({12, num2(y % 100) + num2(m) + num2(d)});     // 数字 6 桁 (261226。issue #92)
+    std::vector<u16> out;
+    for (auto& e : f) if (e.first == g_date_style.top) out.push_back(e.second);
+    for (auto& e : f) if (e.first != g_date_style.top) out.push_back(e.second);
     return out;
 }
 
@@ -223,14 +230,20 @@ std::vector<u16> date_dow_forms(int y, int m, int d) {
     const int64_t days = days_from_civil(y, m, d);
     const int w = wday_of_days(days);
     const u16 Y = num(y), M = num(m), D = num(d);
-    const u16 dow1(1, DOW[w]);
-    const u16 dowf = DOW_FULL[w];
-    return {
-        M + u"月" + D + u"日(" + dow1 + u")",
-        M + u"月" + D + u"日(" + dowf + u")",
-        M + u"/" + D + u"(" + dow1 + u")",
-        Y + u"年" + M + u"月" + D + u"日(" + dow1 + u")",
+    const u16 op = g_date_style.full_paren ? u"（" : u"(", cp = g_date_style.full_paren ? u"）" : u")";
+    const u16 dow1 = op + u16(1, DOW[w]) + cp;
+    const u16 dowf = op + u16(DOW_FULL[w]) + cp;
+    std::vector<u16> out = {
+        M + u"月" + D + u"日" + dow1,
+        M + u"月" + D + u"日" + dowf,
+        M + u"/" + D + dow1,
+        Y + u"年" + M + u"月" + D + u"日" + dow1,
     };
+    // 先頭に選んだ形がこの 4 つにあれば前へ (3 = 月日(曜)・4 = 月日(曜日)・6 = 月/日(曜)・1 = 年月日(曜))
+    const int ids[] = {3, 4, 6, 1};
+    for (int i = 0; i < 4; i++)
+        if (ids[i] == g_date_style.top && i > 0) { u16 t = out[i]; out.erase(out.begin() + i); out.insert(out.begin(), t); }
+    return out;
 }
 
 std::vector<u16> time_forms(int y, int m, int d, int hh, int mi) {
@@ -474,6 +487,36 @@ std::vector<u16> datetime_predict(const u16& reading, std::time_t now) {
             }
         }
     }
+    // 1/7・2027/1/7 (数字と / の日付。issue #92)。年が無ければ <数>がつ<数>にち と同じく近い方の年
+    {
+        int v[3] = {0, 0, 0}, n = 0, digs = 0;
+        bool ok = !reading.empty();
+        for (char16_t c : reading) {
+            int dg = -1;
+            if (c >= u'0' && c <= u'9') dg = c - u'0';
+            else if (c >= 0xFF10 && c <= 0xFF19) dg = c - 0xFF10;
+            if (dg >= 0) {
+                if (digs >= 4) { ok = false; break; }
+                v[n] = v[n] * 10 + dg;
+                digs++;
+            } else if (c == u'/' || c == u'／' || c == u'・') {
+                if (digs == 0 || n >= 2) { ok = false; break; }
+                n++;
+                digs = 0;
+            } else { ok = false; break; }
+        }
+        if (ok && n >= 1 && digs > 0) {
+            int yy = 0, mm, dd;
+            bool hy = n == 2;
+            if (hy) { yy = v[0]; mm = v[1]; dd = v[2]; } else { mm = v[0]; dd = v[1]; }
+            if (hy && yy < 100) yy += 2000;
+            if (mm >= 1 && mm <= 12 && dd >= 1 && (!hy || (yy >= 1900 && yy <= 2100))) {
+                int year = hy ? yy : y;
+                if (!hy && today - days_from_civil(year, mm, dd) >= 60) year = y + 1;
+                if (dd <= days_in_month(year, mm)) return date_forms(days_from_civil(year, mm, dd));
+            }
+        }
+    }
     {
         std::vector<u16> nf = number_forms(reading);
         if (!nf.empty()) return nf;
@@ -484,7 +527,7 @@ std::vector<u16> datetime_predict(const u16& reading, std::time_t now) {
     for (auto* t : TIME_READINGS)
         if (reading == t) return time_forms(y, mo, d, hh, mi);
     if (reading == u"ようび" || reading == u"なんようび")
-        return {u16(DOW_FULL[wday]), u16(1, DOW[wday]), u16(u"(") + char16_t(DOW[wday]) + u")"};
+        return {u16(DOW_FULL[wday]), u16(1, DOW[wday]), u16(g_date_style.full_paren ? u"（" : u"(") + char16_t(DOW[wday]) + (g_date_style.full_paren ? u"）" : u")")};
     if (find_offset(WEEK_RANGES, sizeof(WEEK_RANGES) / sizeof(WEEK_RANGES[0]), reading, off))
         return week_range_forms(today - (wday + 6) % 7 + off * 7);
     if (find_offset(MONTH_OFFSETS, sizeof(MONTH_OFFSETS) / sizeof(MONTH_OFFSETS[0]), reading, off)) {

@@ -170,7 +170,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
 
     // ---------------------------------------------------------------- 画面の組み立て
     private fun sig() = listOf(
-        settings.isDark(this), settings.heightPercent, settings.flickHints, settings.widthPercent, settings.offsetPercent, settings.bottomExtraDp,
+        settings.isDark(this), settings.heightPercent, settings.flickHints, settings.toggleInput, settings.widthPercent, settings.offsetPercent, settings.bottomExtraDp,
         settings.oneHanded, settings.floating, resources.configuration.orientation,
     ).joinToString("/")
 
@@ -190,6 +190,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         val kb = KeyboardView(this, input, tables, ::tick, ::special).also {
             it.theme = theme
             it.hints = settings.flickHints
+            it.toggle = settings.toggleInput
             it.rowH = rowH
         }
         val qw = QwertyKeyboardView(this, input, tables, ::tick, ::special).also { it.theme = theme; it.totalH = kbH; it.glide = settings.glideEnabled }
@@ -1046,8 +1047,8 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
                 }
             }
         } else {
-            // 声の入力: 左端にマイク (録音中は止めるボタン)。結果の文はその後ろに並べる
-            if (settings.voiceEnabled) {
+            // 声の入力: 左端にマイク (録音中は止めるボタン)。結果の文はその後ろに並べる。設定で右端にも (issue #93)
+            if (settings.voiceEnabled && !settings.micRight) {
                 val label = when (voice?.state) {
                     VoiceEngine.State.RECORDING -> "止める"
                     VoiceEngine.State.BUSY -> "変換中…"
@@ -1069,6 +1070,16 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
             for ((i, s) in input.predictions.withIndex()) chips.add(s to { input.commitPrediction(i) })
             // 新しいコピーのチップが無いときも、帯の端にいつも「貼り付け」を置く (中身を読めない端末でも、ここから貼り付けられる)
             if (freshClip == null) chips.add(CLIP_PREFIX to { pasteFromClipboard() })
+            if (settings.voiceEnabled && settings.micRight) {
+                val label = when (voice?.state) {
+                    VoiceEngine.State.RECORDING -> "止める"
+                    VoiceEngine.State.BUSY -> "変換中…"
+                    VoiceEngine.State.LOADING -> "準備中…"
+                    else -> MIC_MARK
+                }
+                chips.add(label to { onMic() })
+                micAt = chips.size - 1
+            }
         }
         b.removeAllViews()
         // 候補のチップ (提案を除く) が何番目の候補か。長押しの「候補から削除」用 (HarmonyOS 版と同じ)
