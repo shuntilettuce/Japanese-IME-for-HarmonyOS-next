@@ -2,7 +2,7 @@
 #   cmake -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release && cmake --build build -j && sudo cmake --install build
 # 辞書とモデル (entry/src/main/resources/rawfile/kkc_*.bin) は share/shunti-ime に入る (python tools/fetch_ai_assets.py で取得)。
 cmake_minimum_required(VERSION 3.16)
-project(fcitx5-shunti VERSION 1.0.0 LANGUAGES CXX)
+project(fcitx5-shunti VERSION 1.0.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)   # Fcitx5 5.1 の見出し (std::span など) が C++20 を要る
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -66,8 +66,10 @@ set(CPACK_PACKAGE_NAME "fcitx5-shunti")
 set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
 set(CPACK_PACKAGE_CONTACT "shuntilettuce")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "shunti IME: AI kana-kanji conversion (shuntelligence) for Fcitx5")
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "fcitx5")
-set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+# 依存は手で書く (dpkg-shlibdeps に任せると Qt が t64 の名前だけになり、Ubuntu 26.04・Debian sid では
+# libqt6gui6・libqt6widgets6 に名前が戻ったので入らない。issue #95・#99)。中身は 24.04 で shlibdeps が出した物と同じ
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "fcitx5, libc6 (>= 2.34), libfcitx5config6 (>= 5.1.7), libfcitx5core7 (>= 5.1.7), libfcitx5utils2 (>= 5.1.7), libgcc-s1 (>= 3.0), libqt6core6t64 (>= 6.4.0) | libqt6core6 (>= 6.4.0), libqt6gui6t64 (>= 6.1.2) | libqt6gui6 (>= 6.1.2), libqt6widgets6t64 (>= 6.3.0) | libqt6widgets6 (>= 6.3.0), libstdc++6 (>= 13.1)")
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS OFF)
 set(CPACK_DEBIAN_PACKAGE_SECTION "utils")
 set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 include(CPack)
