@@ -32,6 +32,11 @@ class KeyboardView(
     private val threshold = 20 * dp
     var rowH = 56 * dp
     var hints = true   // フリックの上下左右の小さい字を出すか (設定)
+    var toggle = false // トグル入力 (同じキーを続けてタップすると あ→い→う→え→お。フリックと併用。issue #93)
+    private var togR = -1
+    private var togC = -1
+    private var togIdx = 0
+    private var togAt = 0L
 
     private val bg = Paint()
     private val keyPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -273,6 +278,29 @@ class KeyboardView(
             return
         }
         val key = grid().getOrNull(r)?.getOrNull(c - 1) ?: return
+        // トグル入力: 同じキーを 1 秒以内にタップしたら、前の字を消して次の字に (タップ → 左 → 上 → 右 → 下 の字の順)
+        val prevR = togR
+        val prevC = togC
+        togR = -1
+        val togglable = toggle && d == 0 && key.special.isNullOrEmpty() && h.subMode != InputHandler.SubMode.NUMERIC
+        if (togglable) {
+            val cycle = (0..4).map { key.at(it) }.filter { it.isNotEmpty() }.distinct()
+            val now = System.currentTimeMillis()
+            if (cycle.size > 1 && prevR == r && prevC == c && now - togAt < TOGGLE_MS) {
+                togIdx = (togIdx + 1) % cycle.size
+                h.handleBackspace()
+                val s = cycle[togIdx]
+                if (h.inputMode == InputHandler.InputMode.ALPHANUMERIC) {
+                    val t = if (s.length == 1 && s[0].isLetter()) s.lowercase() else s
+                    if (h.inputState == InputHandler.InputState.IDLE) h.insertText(t) else h.handleKeyPress(t)
+                    lastAlpha = if (t.length == 1 && t[0] in 'a'..'z') t else ""
+                } else h.handleDirectKana(s)
+                togR = r; togC = c; togAt = now
+                return
+            }
+            togIdx = 0
+            togR = r; togC = c; togAt = now
+        }
         when {
             key.special == "dakuten" -> when (d) {   // 上 = ゜、下 = 小 (キーに出している字のとおり)。タップと左右は順に切り替え
                 2 -> h.handleVariantTo(InputHandler.Variant.HANDAKU)
@@ -328,6 +356,7 @@ class KeyboardView(
     }
 
     companion object {
+        private const val TOGGLE_MS = 1000L
         const val LONG_MS = 450L
         private val ASCII_PUNCT = mapOf("、" to ",", "。" to ".", "！" to "!", "？" to "?", "…" to "...")
     }

@@ -41,6 +41,13 @@ jobs:
           source: ./docs
           destination: ./_out
       - run: sudo chown -R "$(id -u)" _out && cp -r site/. _out/
+      # What's new (トップの下) とリリースノート (releases.html) を Release の本文から作る
+      - name: release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > releases.json
+          python3 tools/site_releases.py releases.json _out
       # apt のリポジトリ (_out/apt)。最新の Linux 版の .deb を Release から取り、索引を作って署名する。
       # .deb はリポジトリに入れない (毎回 Release から取る)。署名の鍵は secrets.APT_SIGNING_KEY、公開鍵は site/apt-key.gpg
       - name: apt repository
