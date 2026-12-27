@@ -2027,11 +2027,11 @@ int main(int argc, char** argv) {
     if (!c.start_reconvert(back, rc_text)) { printf("FAIL start_reconvert original\n"); failures++; }
     keys(c, "{bs}{esc}");   // 読みに戻してからやめても元の文に戻る
     expect("reconvert cancelled", c.take_commit(), rc_text);
-    if (c.reading_of(u"ほかで入れた漢字") != u"") { printf("FAIL reading_of unknown\n"); failures++; }
+    expect("reading_of unknown", c.reading_of(u"ほかで入れた漢字"), u"ほかでいれたかんじ");   // 確定の記録に無い文は辞書から推し量る
     c.options.private_mode = true;
-    keys(c, "himitunokotoba{sp}{enter}");
+    keys(c, "himitunokotoba{f10}{enter}");   // 英字は辞書から推し量らないので、読みが返れば確定の記録が残っている
     u16 secret = c.take_commit();
-    if (!c.reading_of(secret).empty() && secret.find(u'密') != u16::npos) { printf("FAIL private kept\n"); failures++; }
+    if (secret.empty() || !c.reading_of(secret).empty()) { printf("FAIL private kept\n"); failures++; }
     c.options.private_mode = false;
     c.add_romaji(u"xn", u"ん");
     keys(c, "kaxn{enter}");
@@ -2039,6 +2039,75 @@ int main(int argc, char** argv) {
     c.reset_romaji();   // 足した綴りを外すと元の表 (xn は ん にならない)
     keys(c, "kaxn{enter}");
     if (c.take_commit() == u"かん") { printf("FAIL reset romaji\n"); failures++; }
+    {   // ---- 再変換: 確定の記録に無い文の読みと、元の語を先頭に
+        auto check = [&](const char* name, bool ok, const std::string& note = "") {
+            printf("%s %s%s%s\n", ok ? "ok  " : "FAIL", name, note.empty() ? "" : ": ", note.c_str());
+            if (!ok) failures++;
+        };
+        auto key = [](Composer& c, Key k, bool shift = false) { KeyEvent e; e.key = k; e.shift = shift; c.press(e); };
+        Converter conv;
+        conv.open(lex.data(), lex.size(), model.data(), model.size(), 1);
+        conv.set_suggest(true);
+        fs::remove(work / "ud_reading.json");
+        struct Case { const char16_t *text, *want; };
+        const Case cases[] = {
+            {u"今日は天気がいい", u"きょうはてんきがいい"},
+            {u"会議の資料を確認しました", u"かいぎのしりょうをかくにんしました"},
+            {u"お世話になっております", u"おせわになっております"},
+            {u"東京都千代田区", u"とうきょうとちよだく"},
+            {u"人々", u"ひとびと"},
+            {u"スマートフォンの設定", u"すまーとふぉんのせってい"},
+            {u"資料", u"しりょう"},
+            {u"Windowsの更新を確認", u"Windowsのこうしんをかくにん"},
+            {u"3月の予定", u"さんがつのよてい"},
+            {u"12月25日に発売", u"じゅうにがつ25にちにはつばい"},
+            {u"食べられなかった", u"たべられなかった"},
+            {u"。", u""},
+        };
+        UserDict dict(work / "ud_reading.json");
+        dict.add(u"しゅんてぃ", u"俊亭", "noun", "");
+        Composer c(&conv, nullptr, &dict, work / "unk.json");
+        for (auto& x : cases) {
+            const auto t0 = std::chrono::steady_clock::now();
+            const u16 r = c.reading_of(x.text);
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            char b[32];
+            snprintf(b, sizeof b, " (%.0f ms)", ms);
+            check("reading", r == x.want, to_utf8(x.text) + " -> " + to_utf8(r) + b);
+        }
+        check("reading user dict", c.reading_of(u"俊亭") == u"しゅんてぃ");
+        check("reading ascii only", c.reading_of(u"hello 123").empty());
+        check("reading newline", c.reading_of(u"今日\n明日").empty());
+        // 読みに戻して変換し、やめたら元の文に戻る
+        check("reconvert start", c.start_reconvert(c.reading_of(u"会議の資料"), u"会議の資料") && c.converting(), to_utf8(c.view().text));
+        key(c, Key::Escape);
+        check("reconvert cancel", c.take_commit() == u"会議の資料" && !c.composing());
+        {   // 再変換の始まりは元の表記のまま。次の候補で変わり、Enter ならそのまま、Esc でも元に戻る
+            fs::remove(work / "ud_orig.json");
+            fs::remove(work / "learn_orig.json");
+            UserDict dict(work / "ud_orig.json");
+            Learning learn(work / "learn_orig.json");
+            Composer c(&conv, &learn, &dict, work / "unk_orig.json");
+            conv.set_typo(true, -1.f);   // 打ち間違いの直しを強めても、元の語が別の語にならない
+            for (const char16_t* t : {u"記者", u"帰社", u"史料", u"会議の史料を確認した", u"記者が帰社した", u"Windowsの更新", u"髙橋さん", u"食べられる", u"12月25日に発売"}) {
+                const u16 text = t, r = c.reading_of(text);
+                const bool started = c.start_reconvert(r, text);
+                const View v = c.view();
+                check("original first", started && v.text == text && v.cand_open && !v.cands.empty() && v.cand_sel == 0 && text.compare(0, v.cands[0].size(), v.cands[0]) == 0,
+                      to_utf8(text) + " [" + std::to_string(v.spans.size()) + "] " + to_utf8(v.cands.size() > 1 ? v.cands[1] : u16()) + " " + to_utf8(v.cands.size() > 2 ? v.cands[2] : u16()));
+                key(c, Key::Space);
+                check("original next", c.view().text != text && c.converting());
+                key(c, Key::Escape);
+                check("original escape", c.take_commit() == text && !c.composing());
+                c.start_reconvert(r, text);
+                key(c, Key::Enter);
+                check("original enter", c.take_commit() == text && !c.composing());
+            }
+            check("original kana converts", c.start_reconvert(u"かいぎのしりょう", u"かいぎのしりょう") && c.view().text == u"会議の資料", to_utf8(c.view().text));
+            c.cancel();
+            conv.set_typo(true);
+        }
+    }
     {   // AZIK: ; : を打っても記号にならず っ ー に (Backspace で打ち直しても同じ)
         c.reset_romaji();
         c.set_romaji_extended(true);

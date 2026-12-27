@@ -646,6 +646,13 @@ u16 Converter::latin_word(const u16& key) const {
     return n > 0 ? u16(reinterpret_cast<const char16_t*>(buf), size_t(n)) : u16();
 }
 
+u16 Converter::reading_of(const u16& text) const {
+    if (!e_ || text.empty()) return u16();
+    std::vector<uint16_t> buf(text.size() * 8 + 64);
+    const int n = kkc_reading_of(e_, p16(text), int(text.size()), buf.data(), int(buf.size()));
+    return n > 0 ? u16(reinterpret_cast<const char16_t*>(buf.data()), size_t(n)) : u16();
+}
+
 bool Converter::has_word(const u16& reading, const u16& surface) const {
     return e_ && !reading.empty() && !surface.empty() && kkc_has_word(e_, p16(reading), int(reading.size()), p16(surface), int(surface.size()));
 }

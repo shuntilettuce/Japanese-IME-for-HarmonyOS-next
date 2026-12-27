@@ -164,16 +164,18 @@ public:
     bool undo_commit();
     // 選んだ英字 (日本語をローマ字で打ったもの) の読み。ローマ字として読めなければ空
     u16 romaji_reading(const u16& text) const;
-    // 再変換: 確定した文を読みに戻せるか (読みが分からなければ空)。かなだけの文はそのまま、漢字まじりはこれまで確定した記録から
+    // 再変換: 文を読みに戻せるか (読みが分からなければ空)。かなだけの文はそのまま、漢字まじりはこれまで確定した記録、
+    // 無ければユーザー辞書と変換の辞書から推し量る
     u16 reading_of(const u16& text) const;
-    // 再変換を始める (読みを入れて変換した状態にする)。始めたら true。original = 置き換えた元の文 (Esc で戻す)
-    bool start_reconvert(const u16& reading, const u16& original = u16());
+    // 再変換を始める (読みを入れて変換した状態にする)。始めたら true。original = 置き換えた元の文 (Esc で戻す)。
+    // keep_original = 漢字のある元の文なら、元の表記のまま見せて候補の先頭にする
+    bool start_reconvert(const u16& reading, const u16& original = u16(), bool keep_original = true);
     // ローマ字の表に足す (詳細設定の「ローマ字の表」)
     void add_romaji(const u16& key, const u16& kana) { romaji_.add_pair(key, kana); }
     void reset_romaji() { romaji_ = Romaji(); }   // 足した綴りを外して元の表に
     void set_romaji_extended(bool on) { romaji_.set_extended(on); }
     void clear_romaji_table() { romaji_.clear_table(); }   // 元の表を空に (gACT10。Romaji::clear_table)   // 拡張ローマ字 (AZIK など。Romaji::set_extended)
-    void clear_recent() { recent_.clear(); }      // 再変換のために覚えた (表記, 読み) を消す (プライベートにしたとき)
+    void clear_recent() { recent_.clear(); reading_memo_ = {}; }      // 再変換のために覚えた (表記, 読み) を消す (プライベートにしたとき)
     // 文の流れの予測 (無ければ使わない)。確定した文字を覚え、確定の後に続きを view().post に出す
     SentenceFlow* flow = nullptr;
     // 何も打っていないときに、こちらで扱わずアプリへ渡したキー (Backspace・Enter・矢印など)。文の流れに知らせる
@@ -280,6 +282,7 @@ private:
     void transform(Key f);
     u16 alpha_source(const u16& reading) const;
     void back_to_input();
+    void show_original(const u16& reading, const u16& original);   // 再変換の始まりを元の表記にする
     bool cancel_reconvert();
     void after_pick(Seg& s, int old);
     bool quiet() const { return options.private_mode || options.secure_field; }   // 打った文を何も残さない
@@ -337,6 +340,7 @@ private:
     // 入力ログで 23 件中 22 件が 10 秒以内)。同じ表記を打ち直したときは何もしない
     struct Retype { u16 reading, surface, left; int chars = 0; bool erased = false; std::chrono::steady_clock::time_point at; } retype_;
     std::vector<std::pair<u16, u16>> recent_;   // 最近確定した (表記, 読み)。再変換で読みに戻すため (200 件まで)
+    mutable std::pair<u16, u16> reading_memo_;  // 直前に推し量った (表記, 読み)
     u16 commit_;
     View view_;
 
