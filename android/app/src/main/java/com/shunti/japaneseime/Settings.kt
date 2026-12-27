@@ -49,6 +49,12 @@ class Settings(context: Context) {
         set(v) = p.edit().putInt("bottomExtraDp", v).apply()
 
     /** フリックの上下左右の小さい字 */
+    var toggleInput: Boolean   // トグル入力 (issue #93)
+        get() = p.getBoolean("toggleInput", false)
+        set(v) = p.edit().putBoolean("toggleInput", v).apply()
+    var micRight: Boolean      // 声の入力のマイクを候補バーの右端に (issue #93)
+        get() = p.getBoolean("micRight", false)
+        set(v) = p.edit().putBoolean("micRight", v).apply()
     var flickHints: Boolean
         get() = p.getBoolean("flickHints", true)
         set(v) = p.edit().putBoolean("flickHints", v).apply()

@@ -225,6 +225,8 @@ bool load_settings(const fs::path& p, Settings& s) {
     if (const json::Value* x = v.get("ctx_right"); x && x->type == json::Value::Number) s.ctx_right = std::clamp(int(x->num), 0, CTX_LIMIT);
     if (const json::Value* x = v.get("numpad"); x && x->type == json::Value::Number) s.numpad = std::clamp(int(x->num), 0, 3);
     if (const json::Value* x = v.get("page_size"); x && x->type == json::Value::Number) s.page_size = std::clamp(int(x->num), 5, 9);
+    boolean("date_full_paren", s.date_full_paren);
+    if (const json::Value* x = v.get("date_top"); x && x->type == json::Value::Number) s.date_top = std::clamp(int(x->num), -1, 12);
     boolean("muhenkan_off", s.muhenkan_off);
     boolean("reconvert", s.reconvert);
     boolean("private_mode", s.private_mode);
@@ -329,6 +331,8 @@ std::string settings_json(const Settings& s) {
     o += "  \"ctx_left\": " + std::to_string(s.ctx_left) + ",\n";
     o += "  \"ctx_right\": " + std::to_string(s.ctx_right) + ",\n";
     o += "  \"page_size\": " + std::to_string(s.page_size) + ",\n";
+    o += std::string("  \"date_full_paren\": ") + b(s.date_full_paren) + ",\n";
+    o += "  \"date_top\": " + std::to_string(s.date_top) + ",\n";
     o += std::string("  \"private_mode\": ") + b(s.private_mode) + ",\n";
     o += std::string("  \"app_default_open\": ") + b(s.app_default_open) + ",\n";
     o += "  \"keymap\": " + json::quote(s.keymap) + ",\n";

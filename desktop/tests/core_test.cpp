@@ -622,7 +622,20 @@ int main(int argc, char** argv) {
         expect("datetime きょう[9]", at(ky, 9), u"令和8年10月17日");
         expect("datetime きょう[10]", at(ky, 10), u"令和8年10月17日(土)");
         expect("datetime きょう 8 桁", at(ky, 11), u"20261017");
-        if (ky.size() != 12) { printf("FAIL datetime きょう count %zu\n", ky.size()); failures++; }   // 11 形 + 数字 8 桁
+        expect("datetime きょう 6 桁", at(ky, 12), u"261017");
+        if (ky.size() != 13) { printf("FAIL datetime きょう count %zu\n", ky.size()); failures++; }   // 11 形 + 数字 8 桁・6 桁
+        // 1/7 (issue #92): 60 日より前なら来年。2026/10/17 から見て 1/7 は 2027 年の木曜
+        auto has = [](const std::vector<u16>& v, const char16_t* w) { return std::find(v.begin(), v.end(), u16(w)) != v.end(); };
+        if (!has(pred("1/7"), u"1月7日(木)")) { printf("FAIL datetime 1/7\n"); failures++; }
+        expect("datetime 10/20", at(pred("10/20"), 3), u"10月20日(火)");
+        expect("datetime 2025/1/7", at(pred("2025/1/7"), 0), u"2025年1月7日");
+        if (!pred("13/1").empty() || !pred("2/30").empty() || !pred("1/").empty()) { printf("FAIL datetime slash reject\n"); failures++; }
+        // 全角のカッコと先頭の形
+        g_date_style.full_paren = true;
+        g_date_style.top = 3;
+        expect("datetime 全角カッコ・先頭", at(pred("きょう"), 0), u"10月17日（土）");
+        expect("datetime 全角 ようび", at(pred("ようび"), 2), u"（土）");
+        g_date_style = DateStyle{};
 
         expect("datetime あした", at(pred("あした"), 0), u"2026年10月18日");
         expect("datetime しあさって", at(pred("しあさって"), 0), u"2026年10月20日");
