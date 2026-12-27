@@ -2,7 +2,7 @@
 #   cmake -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release && cmake --build build -j && sudo cmake --install build
 # 辞書とモデル (entry/src/main/resources/rawfile/kkc_*.bin) は share/shunti-ime に入る (python tools/fetch_ai_assets.py で取得)。
 cmake_minimum_required(VERSION 3.16)
-project(fcitx5-shunti VERSION 0.8.0 LANGUAGES CXX)
+project(fcitx5-shunti VERSION 1.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)   # Fcitx5 5.1 の見出し (std::span など) が C++20 を要る
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -23,13 +23,24 @@ add_library(shunti MODULE
   ${ROOT}/entry/src/main/cpp/engine.cpp ${ROOT}/entry/src/main/cpp/glide.cpp ${ROOT}/entry/src/main/cpp/glide_nn.cpp)
 target_include_directories(shunti PRIVATE ${ROOT}/entry/src/main/cpp)
 target_link_libraries(shunti PRIVATE Fcitx5::Core Threads::Threads)
-target_compile_definitions(shunti PRIVATE SHUNTI_VERSION="${PROJECT_VERSION}")   # 更新の確認で今の版と比べる
+target_compile_definitions(shunti PRIVATE SHUNTI_VERSION="${PROJECT_VERSION}")
 set_target_properties(shunti PROPERTIES PREFIX "")
 
 configure_file(shunti-addon.conf.in ${CMAKE_CURRENT_BINARY_DIR}/shunti-addon.conf @ONLY)
 install(TARGETS shunti DESTINATION "${FCITX_INSTALL_ADDONDIR}")
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/shunti-addon.conf RENAME shunti.conf DESTINATION "${FCITX_INSTALL_PKGDATADIR}/addon")
 install(FILES shunti.conf DESTINATION "${FCITX_INSTALL_PKGDATADIR}/inputmethod")
+# キー配列の表 (Windows 版と同じ desktop/layouts/*.tsv)
+file(GLOB LAYOUTS ${ROOT}/desktop/layouts/*.tsv)
+install(FILES ${LAYOUTS} DESTINATION "${CMAKE_INSTALL_DATADIR}/shunti-ime/layouts")
+# ユーザー辞書の編集 (shunti-ime-dict、Qt。Fcitx5 の設定アプリと同じ Qt 6)
+find_package(Qt6 REQUIRED COMPONENTS Widgets)
+add_executable(shunti-ime-dict src/dict_app.cpp ${CORE}/store.cpp ${CORE}/text.cpp)
+target_link_libraries(shunti-ime-dict PRIVATE Qt6::Widgets)
+install(TARGETS shunti-ime-dict DESTINATION "${CMAKE_INSTALL_BINDIR}")
+install(FILES shunti-ime-dict.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
+# 設定の画面のボタン (辞書のフォルダを開く)
+install(PROGRAMS tools/shunti-ime-open DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(FILES icons/shunti-ime.png DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/64x64/apps")
 # ライセンスの表記は Windows 版と同じもの (見出しだけ Linux 版に)
 file(READ ${ROOT}/desktop/windows/LICENSE.txt LICENSE_TEXT)

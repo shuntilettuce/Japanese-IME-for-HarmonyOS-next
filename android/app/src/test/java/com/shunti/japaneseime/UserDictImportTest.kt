@@ -48,8 +48,13 @@ class UserDictImportTest {
     fun exportRoundTrips() {
         val a = fresh()
         a.importText("かお\t(^_^)\t名詞\nたべる\t食べる\t一段動詞\nやまだ\t山田\t人名\n")
-        val b = fresh()
-        assertEquals(3, b.importText(a.exportText()).first)
-        assertEquals(a.list().map { Triple(it.reading, it.word, it.pos + it.group) }, b.list().map { Triple(it.reading, it.word, it.pos + it.group) })
+        a.importText("かく\t書く\t五段動詞\n")
+        for (f in UserDict.Format.values()) {
+            val bytes = a.exportBytes(f)
+            val text = if (f == UserDict.Format.MSIME) String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE) else String(bytes, Charsets.UTF_8)
+            val b = fresh()
+            assertEquals(4, b.importText(text).first)
+            assertEquals(a.list().map { Triple(it.reading, it.word, it.pos + it.group) }, b.list().map { Triple(it.reading, it.word, it.pos + it.group) })
+        }
     }
 }

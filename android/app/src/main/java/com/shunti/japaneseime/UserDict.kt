@@ -95,7 +95,7 @@ class UserDict private constructor(private val file: File) {
      * 保存は 1 回だけ。(登録できた数, 登録できなかった行の説明)
      */
     @Synchronized
-    fun importText(text: String): Pair<Int, List<String>> {
+    fun importText(text: String, pack: String = ""): Pair<Int, List<String>> {
         val body = text.removePrefix("\uFEFF").trim()
         val rows = ArrayList<Triple<String, String, String>>()   // 読み, 単語, 品詞 (名前のまま)
         val groups = ArrayList<String>()
@@ -130,27 +130,97 @@ class UserDict private constructor(private val file: File) {
             }
             if (err != null) { bad.add("${row.first} → ${row.second} ($err)"); continue }
             if (entries.any { it.reading == r && it.word == w }) continue   // もうある語は数えずに飛ばす
-            entries.add(Entry(r, w, pos, if (pos == "verb") group else "", ""))
+            entries.add(Entry(r, w, pos, if (pos == "verb") group else "", pack))
             added++
         }
         if (added > 0) save()
         return added to bad
     }
 
-    /** 書き出し (読み<TAB>単語<TAB>品詞、UTF-8)。PC 版・MS-IME・Google 日本語入力でも読める形 */
+    /** 書き出しの形 (PC 版の UserDict::Format と同じ 3 つ) */
+    enum class Format { MSIME, CSV, MOZC }
+
+    /** MS-IME の品詞名 (CSV も同じ名前。PC 版 ms_label と同じ) */
+    private fun msLabel(e: Entry) = when (e.pos) {
+        "person" -> "人名"
+        "place" -> "地名その他"
+        "verb" -> if (e.group == "ichidan") "動詞一段" else "動詞五段"
+        "adjective" -> "形容詞"
+        else -> "名詞"
+    }
+
+    /** Google 日本語入力 / Mozc の品詞名。五段の動詞は行まで (PC 版 mozc_label と同じ) */
+    private fun mozcLabel(e: Entry): String {
+        if (e.pos == "place") return "地名"
+        if (e.pos != "verb") return msLabel(e)
+        if (e.group == "ichidan") return "動詞一段"
+        val row = mapOf('う' to "ワ", 'く' to "カ", 'ぐ' to "ガ", 'す' to "サ", 'つ' to "タ", 'ぬ' to "ナ", 'ぶ' to "バ", 'む' to "マ", 'る' to "ラ")
+        return "動詞" + (row[e.reading.lastOrNull()] ?: "ラ") + "行五段"
+    }
+
+    /** 書き出すバイト列 (PC 版 export_bytes と同じ中身)。MS-IME は UTF-16 (BOM つき)、CSV は BOM つき UTF-8、Mozc は UTF-8 */
     @Synchronized
-    fun exportText(): String = buildString {
-        for (e in entries) {
-            val label = when (e.pos) {
-                "person" -> "人名"
-                "place" -> "地名その他"
-                "verb" -> if (e.group == "ichidan") "一段動詞" else "五段動詞"
-                "adjective" -> "形容詞"
-                else -> "名詞"
+    fun exportBytes(f: Format, pack: String? = null): ByteArray {
+        val want = entries.filter { pack == null || it.pack == pack }
+        return when (f) {
+            Format.MSIME -> {
+                val o = StringBuilder("!Microsoft IME Dictionary Tool\r\n!shunti IME から書き出し\r\n")
+                if (!pack.isNullOrEmpty()) o.append("!パック: ").append(pack).append("\r\n")
+                for (e in want) o.append(e.reading).append('\t').append(e.word).append('\t').append(msLabel(e)).append("\r\n")
+                byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + o.toString().toByteArray(Charsets.UTF_16LE)
             }
-            append(e.reading).append('\t').append(e.word).append('\t').append(label).append('\n')
+            Format.CSV -> {
+                fun q(t: String) = if (t.none { it == ',' || it == '"' || it == '\r' || it == '\n' }) t else "\"" + t.replace("\"", "\"\"") + "\""
+                val o = StringBuilder("\uFEFF")
+                for (e in want) o.append(q(e.reading)).append(',').append(q(e.word)).append(',').append(msLabel(e)).append("\r\n")
+                o.toString().toByteArray(Charsets.UTF_8)
+            }
+            Format.MOZC -> {
+                val o = StringBuilder()
+                for (e in want) o.append(e.reading).append('\t').append(e.word).append('\t').append(mozcLabel(e)).append("\t\n")
+                o.toString().toByteArray(Charsets.UTF_8)
+            }
         }
     }
+
+    // ---- パック (PC 版の UserDict と同じ操作。2026-12-26)
+
+    /** パックの名前 (名前の順)。未収録 (空) は入れない */
+    @Synchronized
+    fun packs(): List<String> = entries.map { it.pack }.filter { it.isNotEmpty() }.distinct().sorted()
+
+    /** pack が null なら全部、空文字なら未収録、それ以外はそのパックの語 */
+    @Synchronized
+    fun list(pack: String?): List<Entry> = if (pack == null) entries.toList() else entries.filter { it.pack == pack }
+
+    /** パックの名前を変える (同じ名前のパックがあればまとまる) */
+    @Synchronized
+    fun renamePack(from: String, to: String) {
+        val t = to.trim()
+        if (from.isEmpty() || t.isEmpty() || from == t) return
+        for (i in entries.indices) if (entries[i].pack == from) entries[i] = entries[i].copyWith(pack = t)
+        save()
+    }
+
+    /** パックを消す。withWords なら中の語も消し、そうでなければ語は残して未収録に戻す。消した語の数 */
+    @Synchronized
+    fun removePack(name: String, withWords: Boolean): Int {
+        if (name.isEmpty()) return 0
+        var n = 0
+        if (withWords) { val before = entries.size; entries.removeAll { it.pack == name }; n = before - entries.size }
+        else for (i in entries.indices) if (entries[i].pack == name) entries[i] = entries[i].copyWith(pack = "")
+        save()
+        return n
+    }
+
+    /** 語を別のパックへ移す (空文字なら未収録へ) */
+    @Synchronized
+    fun moveToPack(e: Entry, pack: String) {
+        for (i in entries.indices) if (entries[i].reading == e.reading && entries[i].word == e.word) entries[i] = entries[i].copyWith(pack = pack.trim())
+        save()
+    }
+
+    private fun Entry.copyWith(pack: String) = Entry(reading, word, pos, group, pack)
 
     @Synchronized
     fun remove(e: Entry) {

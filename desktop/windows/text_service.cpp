@@ -336,7 +336,10 @@ STDMETHODIMP TextService::ActivateEx(ITfThreadMgr* tm, TfClientId cid, DWORD) {
     Settings st;   // Core はまだ作らない (起動を軽く) ので、設定は直接読む
     load_settings(user_dir() / L"settings.json", st);
     set_open(app_open_state(st.app_default_open));
-    if (st.clip_history) start_clip_listener();   // クリップボードの履歴の記録 (常駐していなければ 1 回だけ起動)
+    // クリップボードの履歴の記録と書き換え (常駐していなければ 1 回だけ起動)。書き換えは clip_rules.json の enabled (無ければオン)
+    std::string cr;
+    const bool rewrite = !read_file(user_dir() / L"clip_rules.json", cr) || cr.find("\"enabled\": false") == std::string::npos;
+    if (st.clip_history || rewrite) start_clip_listener();
     return S_OK;
 }
 

@@ -23,6 +23,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "../core/clip_rules.h"
 #include "../core/flow.h"
 #include "../core/settings.h"
 #include "../core/store.h"
@@ -38,11 +39,11 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr wchar_t VERSION[] = L"1.0.0";
+constexpr wchar_t VERSION[] = L"1.0.1";
 
 enum Id {
     ID_PUNCT = 100, ID_SPACE, ID_DIGITS, ID_LIVE, ID_LIVEDISPLAY, ID_LIVECOMMIT, ID_SUGGEST,
-    ID_ADVANCED, ID_UPDATE, ID_RESET, ID_RECENT_SPAN, ID_RECENT_FORGET, ID_RECENT_SPAN_AI, ID_RECENT_FORGET_AI, ID_LEARN_LOG, ID_LEARN_CLEAR, ID_LICENSE, ID_GITHUB, ID_MODEL, ID_DICT, ID_CANDTREE, ID_SPACELIT, ID_LATIN, ID_CAPS, ID_TYPO, ID_PUNCTCOMMIT, ID_AILEARN, ID_CLIPHIST, ID_LOG_CUT, ID_DICTMGR, ID_REPHRASE, ID_PROOF, ID_SUPPRESSED, ID_VOICEAUTO, ID_VOICELEARN, ID_VOICERESET, ID_VOICEHOLD, ID_MODETIP, ID_INFERREAD, ID_LEARNUNK,
+    ID_ADVANCED, ID_UPDATE, ID_RESET, ID_RECENT_SPAN, ID_RECENT_FORGET, ID_RECENT_SPAN_AI, ID_RECENT_FORGET_AI, ID_LEARN_LOG, ID_LEARN_CLEAR, ID_LICENSE, ID_GITHUB, ID_MODEL, ID_DICT, ID_CANDTREE, ID_SPACELIT, ID_LATIN, ID_CAPS, ID_TYPO, ID_PUNCTCOMMIT, ID_AILEARN, ID_CLIPHIST, ID_LOG_CUT, ID_DICTMGR, ID_REPHRASE, ID_PROOF, ID_SUPPRESSED, ID_VOICEAUTO, ID_VOICELEARN, ID_VOICERESET, ID_VOICEHOLD, ID_MODETIP, ID_INFERREAD, ID_LEARNUNK, ID_CLIPRULES,
 };
 
 // 変換モデル (settings.json の model の値と、画面の表示)。名前は配布の呼び名 (開発名は出さない)
@@ -1405,7 +1406,6 @@ void adv_save(bool private_clicked = false) {
     g_s.ctx_right = std::clamp(int(GetDlgItemInt(g_adv, ADV_CTXR, nullptr, FALSE)), 0, CTX_LIMIT);
     g_s.half_symbols = g_half;
     g_s.numpad = std::clamp(selected(ADV_NUMPAD), 0, 3);
-    g_s.page_size = 5 + std::max(0, selected(ADV_PAGE));
     if (private_clicked) g_s.private_mode = checked(ADV_PRIVATE);
     else keep_private();
     check(ADV_PRIVATE, g_s.private_mode);
@@ -1865,6 +1865,279 @@ void open_suppressed() {
     ShowWindow(g_sp, SW_SHOW);
 }
 
+// ---------------------------------------------------------------- クリップボードの書き換え (12/26)
+// テンプレートのオン・オフと自分の決まり。変えるたびに clip_rules.json に書く (shunti_clip.exe がコピーのたびに読む)
+enum { CR_ENABLED = 900, CR_NOTIFY, CR_TPL, CR_RULES, CR_DEL, CR_KIND, CR_SITE, CR_FIND, CR_REPL, CR_ADD, CR_TEST, CR_RESULT,
+       CR_TITLE, CR_DESC, CR_UPDATE, CR_RESTORE, CR_NOTE, CR_HINT };
+HWND g_cr = nullptr, g_cr_rules = nullptr;
+cliprules::Rules g_crr;
+bool g_cr_loading = false;
+
+std::filesystem::path cr_path() { return g_dir / L"clip_rules.json"; }
+std::string U8(const std::wstring& w) { return to_utf8(U(w)); }
+std::wstring cr_crlf(const std::string& s) {
+    std::wstring w = W8(s), o;
+    for (wchar_t c : w) { if (c == L'\n') o += L'\r'; if (c != L'\r') o += c; }
+    return o;
+}
+std::string cr_lf(const std::wstring& w) {
+    std::wstring o;
+    for (wchar_t c : w) if (c != L'\r') o += c;
+    return U8(o);
+}
+
+void cr_save() { if (!g_cr_loading) g_crr.save(cr_path()); }
+
+void cr_lv_columns(HWND lv, std::initializer_list<std::pair<const wchar_t*, int>> cols) {
+    int i = 0;
+    for (auto& c : cols) {
+        LVCOLUMNW col = {};
+        col.mask = LVCF_TEXT | LVCF_WIDTH;
+        col.pszText = const_cast<wchar_t*>(c.first);
+        col.cx = S(c.second);
+        ListView_InsertColumn(lv, i++, &col);
+    }
+}
+
+void cr_set_text(HWND lv, int row, int col, const std::wstring& t) {
+    LVITEMW it = {};
+    it.iSubItem = col;
+    it.pszText = const_cast<wchar_t*>(t.c_str());
+    SendMessageW(lv, LVM_SETITEMTEXTW, WPARAM(row), LPARAM(&it));
+}
+
+int cr_selected() { return ListView_GetNextItem(g_cr_rules, -1, LVNI_SELECTED); }
+cliprules::Rule* cr_rule(int row) { return row >= 0 && size_t(row) < g_crr.rules.size() ? &g_crr.rules[size_t(row)] : nullptr; }
+
+// 選んだ行に合わせて、下の欄を埋める。専用の処理は題名と説明だけ直せる
+void cr_show_selected() {
+    const cliprules::Rule* r = cr_rule(cr_selected());
+    const bool special = r && r->kind == cliprules::Kind::Special;
+    g_cr_loading = true;
+    if (r) {
+        SetDlgItemTextW(g_cr, CR_TITLE, W8(r->title).c_str());
+        SetDlgItemTextW(g_cr, CR_DESC, cr_crlf(r->desc).c_str());
+        SendDlgItemMessageW(g_cr, CR_KIND, CB_SETCURSEL, WPARAM(int(r->kind)), 0);
+        SetDlgItemTextW(g_cr, CR_SITE, W8(r->site).c_str());
+        SetDlgItemTextW(g_cr, CR_FIND, W8(r->find).c_str());
+        SetDlgItemTextW(g_cr, CR_REPL, W8(r->repl).c_str());
+    }
+    g_cr_loading = false;
+    for (int id : {CR_KIND, CR_SITE, CR_FIND, CR_REPL}) EnableWindow(GetDlgItem(g_cr, id), !special);
+    ShowWindow(GetDlgItem(g_cr, CR_NOTE), special ? SW_SHOW : SW_HIDE);
+    ShowWindow(GetDlgItem(g_cr, CR_HINT), special ? SW_HIDE : SW_SHOW);
+    EnableWindow(GetDlgItem(g_cr, CR_UPDATE), r != nullptr);
+    EnableWindow(GetDlgItem(g_cr, CR_DEL), r != nullptr);
+}
+
+void cr_clear_form() {
+    ListView_SetItemState(g_cr_rules, -1, 0, LVIS_SELECTED);
+    for (int id : {CR_TITLE, CR_DESC, CR_SITE, CR_FIND, CR_REPL}) SetDlgItemTextW(g_cr, id, L"");
+    SendDlgItemMessageW(g_cr, CR_KIND, CB_SETCURSEL, 0, 0);
+    cr_show_selected();
+}
+
+void cr_refresh_rules(int select = -1) {
+    g_cr_loading = true;
+    ListView_DeleteAllItems(g_cr_rules);
+    for (size_t i = 0; i < g_crr.rules.size(); i++) {
+        const auto& r = g_crr.rules[i];
+        const std::wstring title = W8(r.name());
+        LVITEMW it = {};
+        it.mask = LVIF_TEXT;
+        it.iItem = int(i);
+        it.pszText = const_cast<wchar_t*>(title.c_str());
+        ListView_InsertItem(g_cr_rules, &it);
+        cr_set_text(g_cr_rules, int(i), 1, W8(cliprules::kind_label(r.kind)));
+        cr_set_text(g_cr_rules, int(i), 2, r.site.empty() ? L"(どこでも)" : W8(r.site));
+        ListView_SetCheckState(g_cr_rules, int(i), r.on);
+    }
+    if (select >= 0 && size_t(select) < g_crr.rules.size()) {
+        ListView_SetItemState(g_cr_rules, select, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        ListView_EnsureVisible(g_cr_rules, select, FALSE);
+    }
+    g_cr_loading = false;
+    EnableWindow(GetDlgItem(g_cr, CR_RESTORE), g_crr.missing_templates());
+    cr_show_selected();
+}
+
+void cr_test() {
+    const std::string in = U8(dlg_text(g_cr, CR_TEST));
+    const std::string out = in.empty() ? "" : g_crr.apply(in);
+    SetDlgItemTextW(g_cr, CR_RESULT, cr_crlf(out).c_str());
+}
+
+// 欄を r に読む。専用の処理は題名と説明だけ
+bool cr_read_form(cliprules::Rule& r, bool keep_kind) {
+    r.title = U8(dlg_text(g_cr, CR_TITLE));
+    r.desc = cr_lf(dlg_text(g_cr, CR_DESC));
+    if (keep_kind && r.kind == cliprules::Kind::Special) return true;
+    const int k = int(SendDlgItemMessageW(g_cr, CR_KIND, CB_GETCURSEL, 0, 0));
+    if (k < 0 || k >= cliprules::KIND_USER_N) { MessageBoxW(g_cr, T(395), T(374), MB_ICONINFORMATION); return false; }
+    r.kind = cliprules::Kind(k);
+    r.site = U8(dlg_text(g_cr, CR_SITE));
+    r.find = U8(dlg_text(g_cr, CR_FIND));
+    r.repl = U8(dlg_text(g_cr, CR_REPL));
+    if (r.kind == cliprules::Kind::UrlOnly ? r.site.empty() : r.find.empty()) { MessageBoxW(g_cr, T(389), T(374), MB_ICONINFORMATION); return false; }
+    return true;
+}
+
+void cr_add() {
+    cliprules::Rule r;
+    if (!cr_read_form(r, false)) return;
+    g_crr.rules.push_back(r);
+    cr_save();
+    cr_refresh_rules();
+    cr_clear_form();
+    cr_test();
+}
+
+void cr_update() {
+    const int row = cr_selected();
+    cliprules::Rule* dst = cr_rule(row);
+    if (!dst) return;
+    cliprules::Rule r = *dst;
+    if (!cr_read_form(r, true)) return;
+    *dst = r;
+    cr_save();
+    cr_refresh_rules(row);
+    cr_test();
+}
+
+void cr_del() {
+    std::vector<int> pick;
+    for (int i = ListView_GetNextItem(g_cr_rules, -1, LVNI_SELECTED); i >= 0; i = ListView_GetNextItem(g_cr_rules, i, LVNI_SELECTED)) pick.push_back(i);
+    for (auto it = pick.rbegin(); it != pick.rend(); ++it) if (size_t(*it) < g_crr.rules.size()) g_crr.rules.erase(g_crr.rules.begin() + *it);
+    cr_save();
+    cr_refresh_rules();
+    cr_clear_form();
+    cr_test();
+}
+
+void cr_restore() {
+    if (MessageBoxW(g_cr, T(394), T(374), MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    g_crr.restore_templates();
+    cr_save();
+    cr_refresh_rules();
+    cr_test();
+}
+
+LRESULT CALLBACK cr_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    LRESULT dark = 0;
+    if (dark_proc_message(h, m, w, l, dark)) return dark;
+    if (m == WM_COMMAND) {
+        const int id = LOWORD(w), code = HIWORD(w);
+        if (id == IDCANCEL) DestroyWindow(h);
+        else if (id == IDOK) {
+            const HWND f = GetFocus();
+            if (f == GetDlgItem(h, CR_FIND) || f == GetDlgItem(h, CR_REPL) || f == GetDlgItem(h, CR_SITE) || f == GetDlgItem(h, CR_TITLE)) {
+                if (IsWindowEnabled(GetDlgItem(h, CR_UPDATE))) cr_update(); else cr_add();
+            }
+        }
+        else if ((id == CR_ENABLED || id == CR_NOTIFY) && code == BN_CLICKED) {
+            g_crr.enabled = IsDlgButtonChecked(h, CR_ENABLED) == BST_CHECKED;
+            g_crr.notify = IsDlgButtonChecked(h, CR_NOTIFY) == BST_CHECKED;
+            cr_save();
+        }
+        else if (id == CR_ADD) cr_add();
+        else if (id == CR_UPDATE) cr_update();
+        else if (id == CR_DEL) cr_del();
+        else if (id == CR_RESTORE) cr_restore();
+        else if (id == CR_TEST && code == EN_CHANGE) cr_test();
+        return 0;
+    }
+    if (m == WM_NOTIFY) {
+        auto* nm = reinterpret_cast<NMHDR*>(l);
+        if (g_dark && nm->code == NM_CUSTOMDRAW && nm->hwndFrom == g_cr_rules)
+            return dark_listview_customdraw(reinterpret_cast<NMLVCUSTOMDRAW*>(l));
+        if (nm->idFrom == CR_RULES && nm->code == LVN_ITEMCHANGED && !g_cr_loading) {
+            auto* iv = reinterpret_cast<NMLISTVIEW*>(l);
+            if ((iv->uChanged & LVIF_STATE) && ((iv->uNewState ^ iv->uOldState) & LVIS_STATEIMAGEMASK) && iv->iItem >= 0) {
+                const bool on = ListView_GetCheckState(g_cr_rules, iv->iItem) != 0;
+                if (cliprules::Rule* r = cr_rule(iv->iItem)) r->on = on;
+                cr_save();
+                cr_test();
+            }
+            if ((iv->uChanged & LVIF_STATE) && ((iv->uNewState ^ iv->uOldState) & LVIS_SELECTED)) cr_show_selected();
+        }
+        if (nm->idFrom == CR_RULES && nm->code == LVN_KEYDOWN && reinterpret_cast<NMLVKEYDOWN*>(l)->wVKey == VK_DELETE) cr_del();
+        return 0;
+    }
+    if (m == WM_DESTROY) {
+        g_cr = nullptr;
+        EnableWindow(g_wnd, TRUE);
+        SetForegroundWindow(g_wnd);
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+void open_clip_rules() {
+    if (g_cr) { SetForegroundWindow(g_cr); return; }
+    static bool reg = false;
+    if (!reg) {
+        WNDCLASSEXW wc = {sizeof wc};
+        wc.lpfnWndProc = cr_proc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+        wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
+        wc.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101));
+        wc.lpszClassName = L"ShuntiImeClipRules";
+        RegisterClassExW(&wc);
+        reg = true;
+    }
+    g_crr = cliprules::Rules();
+    g_crr.load(cr_path());
+    RECT r = {0, 0, S(660), S(790)};
+    AdjustWindowRectExForDpi(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE, 0, g_dpi);
+    g_cr = CreateWindowExW(0, L"ShuntiImeClipRules", T(374), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+                           CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, g_wnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!g_cr) return;
+    HWND keep = g_wnd;
+    g_wnd = g_cr;
+    make(L"BUTTON", T(375), BS_AUTOCHECKBOX | WS_TABSTOP, 10, 8, 300, 22, CR_ENABLED);
+    make(L"BUTTON", T(376), BS_AUTOCHECKBOX | WS_TABSTOP, 320, 8, 300, 22, CR_NOTIFY);
+    make(L"STATIC", T(377), 0, 10, 38, 640, 20, 0);
+    g_cr_rules = make(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 10, 58, 640, 260, CR_RULES);
+    ListView_SetExtendedListViewStyle(g_cr_rules, LVS_EX_FULLROWSELECT | LVS_EX_CHECKBOXES | LVS_EX_DOUBLEBUFFER);
+    cr_lv_columns(g_cr_rules, {{T(380), 300}, {T(379), 130}, {T(381), 185}});
+    make(L"BUTTON", T(386), BS_PUSHBUTTON | WS_TABSTOP, 10, 324, 90, 25, CR_DEL);
+    make(L"BUTTON", T(392), BS_PUSHBUTTON | WS_TABSTOP, 470, 324, 180, 25, CR_RESTORE);
+    make(L"BUTTON", T(384), BS_GROUPBOX, 10, 356, 640, 296, 0);
+    make(L"STATIC", T(380), 0, 24, 381, 70, 20, 0);
+    make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 104, 378, 532, 23, CR_TITLE);
+    make(L"STATIC", T(390), 0, 24, 412, 70, 20, 0);
+    make(L"EDIT", L"", ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER | WS_TABSTOP, 104, 409, 532, 72, CR_DESC);
+    make(L"STATIC", T(379), 0, 24, 494, 70, 20, 0);
+    HWND kind = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 104, 491, 170, 200, CR_KIND);
+    for (int k = 0; k <= 5; k++) SendMessageW(kind, CB_ADDSTRING, 0, LPARAM(W8(cliprules::kind_label(cliprules::Kind(k))).c_str()));
+    SendMessageW(kind, CB_SETCURSEL, 0, 0);
+    make(L"STATIC", T(381), 0, 290, 494, 50, 20, 0);
+    make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 344, 491, 292, 23, CR_SITE);
+    make(L"STATIC", T(382), 0, 24, 525, 80, 20, 0);
+    make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 104, 522, 230, 23, CR_FIND);
+    make(L"STATIC", T(383), 0, 344, 525, 70, 20, 0);
+    make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 414, 522, 222, 23, CR_REPL);
+    make(L"STATIC", T(388), 0, 24, 552, 612, 54, CR_HINT);
+    make(L"STATIC", T(393), 0, 24, 552, 612, 54, CR_NOTE);
+    make(L"BUTTON", T(385), BS_PUSHBUTTON | WS_TABSTOP, 466, 614, 80, 27, CR_ADD);
+    make(L"BUTTON", T(391), BS_PUSHBUTTON | WS_TABSTOP, 556, 614, 80, 27, CR_UPDATE);
+    make(L"STATIC", T(387), 0, 10, 662, 640, 20, 0);
+    make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 10, 682, 640, 23, CR_TEST);
+    make(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_BORDER | WS_VSCROLL, 10, 710, 640, 44, CR_RESULT);
+    make(L"BUTTON", T(71), BS_DEFPUSHBUTTON | WS_TABSTOP, 570, 760, 80, 25, IDCANCEL);
+    g_wnd = keep;
+
+    g_cr_loading = true;
+    CheckDlgButton(g_cr, CR_ENABLED, g_crr.enabled ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_cr, CR_NOTIFY, g_crr.notify ? BST_CHECKED : BST_UNCHECKED);
+    g_cr_loading = false;
+    cr_refresh_rules();
+    apply_window_theme(g_cr);
+    EnableWindow(g_wnd, FALSE);
+    ShowWindow(g_cr, SW_SHOW);
+}
+
 LRESULT CALLBACK adv_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     LRESULT dark = 0;
     if (dark_proc_message(h, m, w, l, dark)) return dark;
@@ -2071,7 +2344,6 @@ void show_advanced_settings() {
     select(ADV_TYPOLV, std::clamp(g_s.typo_level, 0, 2));
     SetDlgItemInt(g_adv, ADV_CTXL, UINT(std::clamp(g_s.ctx_left, 0, CTX_LIMIT)), FALSE);
     SetDlgItemInt(g_adv, ADV_CTXR, UINT(std::clamp(g_s.ctx_right, 0, CTX_LIMIT)), FALSE);
-    select(ADV_PAGE, std::clamp(g_s.page_size, 5, 9) - 5);
     check(ADV_PRIVATE, g_s.private_mode);
     select(ADV_APPOPEN, g_s.app_default_open ? 0 : 1);
     select(ADV_KEYMAP, g_s.keymap == "atok" ? 1 : g_s.keymap == "kotoeri" ? 2 : 0);
@@ -2091,14 +2363,13 @@ void create_advanced_controls() {
     for (int i = 0; SYMS[i]; i++)
         make(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 24 + (i % 8) * 54, y + 24 + (i / 8) * 28, 50, 25, ADV_SYM0 + i);
     y += 146;
-    group(T(50), y, 114);
+    group(T(50), y, 84);
     make(L"STATIC", T(51), 0, 24, y + 27, 120, 20, 0);
     combo(150, y + 23, 300, ADV_NUMPAD, {T(52), T(53), T(54), T(313)});
-    make(L"STATIC", T(55), 0, 24, y + 57, 120, 20, 0);
-    combo(150, y + 53, 100, ADV_PAGE, {L"5", L"6", L"7", L"8", L"9"});
-    make(L"STATIC", T(56), 0, 24, y + 87, 120, 20, 0);
-    combo(150, y + 83, 300, ADV_APPOPEN, {T(57), T(58)});
-    y += 122;
+    // 候補の窓の数は「見た目を編集」へ移した (12/27 ユーザー)
+    make(L"STATIC", T(56), 0, 24, y + 57, 120, 20, 0);
+    combo(150, y + 53, 300, ADV_APPOPEN, {T(57), T(58)});
+    y += 92;
     // 変換: 打ち間違いの直しの強さ・文脈を読む字数 (ユーザー 2026-11-06。打ち間違いは typo_bias_of、字数は数字で)
     group(T(222), y, 106);
     make(L"STATIC", T(223), 0, 24, y + 27, 120, 20, 0);
@@ -2228,7 +2499,7 @@ enum {
     TE_PREVIEW = 900, TE_LIGHT, TE_DARK, TE_PREVIEW_LABEL,
     TE_COLOR0 = 910,
     TE_FONT = 930, TE_FONT_LABEL, TE_RADIUS, TE_SPACING, TE_SCALE, TE_OPACITY,
-    TE_RESET = 940, TE_SAVE, TE_CLOSE, TE_EXPORT, TE_IMPORT,
+    TE_RESET = 940, TE_SAVE, TE_CLOSE, TE_EXPORT, TE_IMPORT, TE_PAGE,
 };
 struct TeColorDef { int label; std::string ThemeSet::* field; };
 const TeColorDef TE_COLORS[] = {
@@ -2431,6 +2702,13 @@ void te_build_controls(HWND h) {
     num(334, 186, fy + 58, TE_SPACING);
     num(335, 16, fy + 88, TE_SCALE);
     num(336, 186, fy + 88, TE_OPACITY);
+    // 候補の窓の数 (12/27 ユーザー「デザイン編集にあるべき」)。テーマではなく settings.json の page_size に保存する
+    make(L"STATIC", T(55), 0, 186, fy + 28, 100, 20, 0);
+    {
+        HWND pc = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 286, fy + 24, 44, 200, TE_PAGE);
+        for (const wchar_t* n : {L"5", L"6", L"7", L"8", L"9"}) SendMessageW(pc, CB_ADDSTRING, 0, LPARAM(n));
+        SendMessageW(pc, CB_SETCURSEL, WPARAM(std::clamp(g_s.page_size, 5, 9) - 5), 0);
+    }
     const int wy = 426;   // 設定の画面の色
     make(L"STATIC", T(364), 0, 16, wy + 2, 140, 20, 0);
     // 4 色を空 (Windowsに合わせる) に戻すボタン。色のボタンと見分けが付くよう、短い文で右に寄せる (12/25「一番上だけボタンなのが分かりにくい」)
@@ -2479,6 +2757,7 @@ void te_save(HWND h) {
     keep_private();
     g_s.theme_custom = g_te_theme;
     g_s.theme = "custom";
+    g_s.page_size = 5 + std::max(0, int(SendDlgItemMessageW(h, TE_PAGE, CB_GETCURSEL, 0, 0)));
     if (!save_settings(g_dir / L"settings.json", g_s)) {
         MessageBoxW(h, T(12), L"shunti IME", MB_ICONWARNING);
         return;
@@ -2816,7 +3095,8 @@ void build() {
     make(L"BUTTON", T(163), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 254, 430, 22, ID_CAPS);
     make(L"BUTTON", T(165), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 279, 430, 22, ID_TYPO);
     make(L"BUTTON", T(194), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 304, 430, 22, ID_PUNCTCOMMIT);
-    make(L"BUTTON", T(216), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 329, 430, 22, ID_CLIPHIST);
+    make(L"BUTTON", T(216), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 329, 280, 22, ID_CLIPHIST);
+    make(L"BUTTON", T(373), BS_PUSHBUTTON | WS_TABSTOP, 310, y + 327, 140, 25, ID_CLIPRULES);   // クリップボードの書き換え (12/26)
     make(L"BUTTON", T(284), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 354, 430, 22, ID_REPHRASE);
     make(L"BUTTON", T(285), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 379, 430, 22, ID_PROOF);
     make(L"BUTTON", T(303), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 404, 430, 22, ID_VOICEAUTO);   // 声の入力: 無音で自動確定 (12/09)
@@ -2949,6 +3229,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             else if (id == ID_AILEARN && code == BN_CLICKED) toggle_ai_learn();
             else if (id == ID_DICTMGR) open_dict_manager();
             else if (id == ID_SUPPRESSED) open_suppressed();
+            else if (id == ID_CLIPRULES) open_clip_rules();
             else if (id == ID_VOICERESET) {   // 声の学習を消す (声の窓は次の録音で読み直す)
                 if (MessageBoxW(h, T(307), T(306), MB_OKCANCEL | MB_ICONQUESTION) == IDOK) {
                     std::error_code ec;

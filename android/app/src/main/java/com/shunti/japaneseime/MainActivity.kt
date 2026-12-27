@@ -36,6 +36,14 @@ class MainActivity : Activity() {
     private lateinit var dictSection: View
     private lateinit var dictReading: EditText
     private lateinit var dictList: LinearLayout
+    /** 辞書の一覧で見ているパック: null = すべて、"" = 未収録、それ以外 = そのパック (PC 版の設定と同じ見方。2026-12-26) */
+    private var dictPack: String? = null
+    private var dictPackNew: String? = null   // 作ったばかりでまだ語の無いパック (語を入れるまで一覧に出す)
+    private lateinit var dictPackChips: LinearLayout
+    private lateinit var dictPackOps: LinearLayout
+    private lateinit var dictTarget: TextView
+    private lateinit var dictCount: TextView
+    private lateinit var dictFileResult: TextView
     private lateinit var suppList: LinearLayout
     private val dp get() = resources.displayMetrics.density
 
@@ -217,52 +225,76 @@ class MainActivity : Activity() {
         dictSection = col.getChildAt(col.childCount - 1)
         col.addView(text(
             "登録した単語は、AI 変換が文の中でもほかの語と比べて選びます (しゅんてぃはすごい → shuntiはすごい)。" +
-                "品詞を選ぶと、動詞・形容詞は活用した形 (ググれば・ググった) でも変換されます。読みがちょうど一致したときは候補の先頭に出ます。",
-            14f, secondary = true,
+                "動詞・形容詞は活用した形 (ググれば・ググった) でも変換されます。",
+            13f, secondary = true,
         ))
-        dictReading = EditText(this).apply { hint = "読み (ひらがな)" }
-        val dictWord = EditText(this).apply { hint = "単語" }
-        col.addView(dictReading)
-        col.addView(dictWord)
+        // HarmonyOS 版の設定と同じく、まとまりごとに角の丸いカードに分ける (ユーザー 2026-12-26「ボタンの重なり・場所が分かりにくい」)
+        // 1. パック: 横に並んだ札から選ぶ。選んだパックの操作はその下に
+        val packCard = card("パック")
+        packCard.addView(text("見るパックを選びます。登録と取り込みは、選んでいるパックに入ります。", 12f, secondary = true))
+        dictPackChips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        packCard.addView(android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(dictPackChips)
+        }, lp(top = 8))
+        dictPackOps = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        dictPackOps.addView(flatButton("名前を変える") { renamePack() }, weighted())
+        dictPackOps.addView(flatButton("パックを消す", danger = true) { deletePack() }, weighted(left = 8))
+        packCard.addView(dictPackOps, lp(top = 8))
+
+        // 2. 登録
+        val addCard = card("単語を登録")
+        dictTarget = text("", 12f, secondary = true)
+        addCard.addView(dictTarget)
+        dictReading = EditText(this).apply { hint = "読み (ひらがな)"; setSingleLine() }
+        val dictWord = EditText(this).apply { hint = "単語"; setSingleLine() }
+        addCard.addView(dictReading)
+        addCard.addView(dictWord)
         val posKeys = UserDict.POS_LABELS.keys.toList()
         var pos = "noun"
         var group = "godan"
-        val groupRow = radios(listOf("五段 (書く・ググる)", "一段 (食べる)"), 0) { group = if (it == 1) "ichidan" else "godan" }
+        val groupRow = chipGroup(listOf("五段 (書く・ググる)", "一段 (食べる)"), 0) { group = if (it == 1) "ichidan" else "godan" }
         groupRow.visibility = View.GONE
-        col.addView(text("品詞", 14f, secondary = true), lp(top = 8))
-        col.addView(radios(UserDict.POS_LABELS.values.toList(), 0) {
+        addCard.addView(text("品詞", 13f, secondary = true), lp(top = 8))
+        addCard.addView(chipGroup(UserDict.POS_LABELS.values.toList(), 0) {
             pos = posKeys[it]
             groupRow.visibility = if (pos == "verb") View.VISIBLE else View.GONE
         })
-        col.addView(groupRow)
+        addCard.addView(groupRow, lp(top = 8))
         val dictError = text("", 13f, secondary = true)
-        col.addView(button("登録") {
-            val err = UserDict.get(this).add(dictReading.text.toString(), dictWord.text.toString(), pos, group)
+        addCard.addView(filledButton("登録") {
+            val err = UserDict.get(this).add(dictReading.text.toString(), dictWord.text.toString(), pos, group, dictPack ?: "")
             dictError.text = err ?: ""
             if (err == null) {
                 dictReading.setText("")
                 dictWord.setText("")
                 refreshDict()
             }
-        })
-        col.addView(dictError)
-        // ファイルから取り込む・ファイルに書き出す (issue #87)。形は userdict.json・読み<TAB>単語<TAB>品詞・CSV (MS-IME・Google 日本語入力・PC 版の書き出しも)
-        val io = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        io.addView(button("ファイルから取り込む") {
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_DICT_IMPORT)
-        })
-        io.addView(button("ファイルに書き出す") {
-            if (UserDict.get(this).list().isEmpty()) { dictError.text = "書き出す語がありません"; return@button }
-            startActivityForResult(
-                Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("text/plain")
-                    .putExtra(Intent.EXTRA_TITLE, "shunti-userdict.txt"),
-                REQ_DICT_EXPORT,
-            )
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = px(8) })
-        col.addView(io, lp(top = 8))
-        dictIoResult = dictError
+        }, lp(top = 12))
+        addCard.addView(dictError)
+
+        // 3. 一覧: 行を押すと「移す・削除」を選ぶ (ボタンを行に並べない)
+        val listCard = card("登録した単語")
+        dictCount = text("", 12f, secondary = true)
+        listCard.addView(dictCount)
         dictList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        col.addView(dictList)
+        listCard.addView(dictList)
+
+        // 4. ファイル (issue #87)。形は userdict.json・読み<TAB>単語<TAB>品詞・CSV (MS-IME・Google 日本語入力・PC 版の書き出しも)
+        val fileCard = card("ファイル")
+        fileCard.addView(text("MS-IME・Google 日本語入力・PC 版の書き出したファイルを読めます。書き出しは、いま見ているパックの分です。", 12f, secondary = true))
+        val io = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        io.addView(flatButton("取り込む") {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_DICT_IMPORT)
+        }, weighted())
+        io.addView(flatButton("書き出す") {
+            if (UserDict.get(this).list(dictPack).isEmpty()) { dictFileResult.text = "書き出す語がありません"; return@flatButton }
+            chooseExportFormat()
+        }, weighted(left = 8))
+        fileCard.addView(io, lp(top = 8))
+        dictFileResult = text("", 13f, secondary = true)
+        fileCard.addView(dictFileResult)
+        dictIoResult = dictFileResult
         refreshDict()
 
         // 削除した候補 (2026-12-09、HarmonyOS 版と同じ): キーボードで候補を長押しして消したものを戻す
@@ -377,7 +409,8 @@ class MainActivity : Activity() {
             REQ_DICT_IMPORT -> {
                 val bytes = runCatching { contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
                 if (bytes == null) { out?.text = "ファイルを読めませんでした"; return }
-                val (n, bad) = UserDict.get(this).importText(decodeText(bytes))
+                val (n, bad) = UserDict.get(this).importText(decodeText(bytes), dictPack ?: "")
+                if (n > 0 && dictPack == dictPackNew) dictPackNew = null
                 out?.text = buildString {
                     append("$n 語を登録しました。")
                     if (bad.isNotEmpty()) {
@@ -391,9 +424,9 @@ class MainActivity : Activity() {
             REQ_DICT_EXPORT -> {
                 val dict = UserDict.get(this)
                 val ok = runCatching {
-                    contentResolver.openOutputStream(uri, "wt")?.use { it.write(dict.exportText().toByteArray(Charsets.UTF_8)) } != null
+                    contentResolver.openOutputStream(uri, "wt")?.use { it.write(dict.exportBytes(exportFormat, dictPack)) } != null
                 }.getOrDefault(false)
-                out?.text = if (ok) "${dict.list().size} 語を書き出しました。" else "書き出せませんでした"
+                out?.text = if (ok) "${dict.list(dictPack).size} 語を書き出しました。" else "書き出せませんでした"
             }
         }
     }
@@ -405,26 +438,127 @@ class MainActivity : Activity() {
         else -> String(b, Charsets.UTF_8)
     }
 
+    private fun packLabel(p: String?) = when (p) { null -> "すべて"; "" -> "未収録"; else -> p }
+
+    private fun allPacks(): List<String> = (UserDict.get(this).packs() + listOfNotNull(dictPackNew)).distinct().sorted()
+
+    private fun askPackName(title: String, initial: String, done: (String) -> Unit) {
+        val edit = EditText(this).apply { hint = "パックの名前"; setText(initial) }
+        AlertDialog.Builder(this).setTitle(title).setView(edit)
+            .setPositiveButton("OK") { _, _ -> edit.text.toString().trim().takeIf { it.isNotEmpty() }?.let(done) }
+            .setNegativeButton("キャンセル", null).show()
+    }
+
+    private fun renamePack() {
+        val from = dictPack ?: return
+        if (from.isEmpty()) return
+        askPackName("パックの名前を変える", from) { to ->
+            UserDict.get(this).renamePack(from, to)
+            if (dictPackNew == from) dictPackNew = to
+            dictPack = to
+            refreshDict()
+        }
+    }
+
+    private fun deletePack() {
+        val name = dictPack ?: return
+        if (name.isEmpty()) return
+        val n = UserDict.get(this).list(name).size
+        AlertDialog.Builder(this).setTitle("パック「$name」を消す")
+            .setMessage("中の $n 語も消しますか？\n「語は残す」を選ぶと、語は未収録に戻します。")
+            .setPositiveButton("語も消す") { _, _ -> dropPack(name, true) }
+            .setNeutralButton("語は残す") { _, _ -> dropPack(name, false) }
+            .setNegativeButton("キャンセル", null).show()
+    }
+
+    private fun dropPack(name: String, withWords: Boolean) {
+        val dict = UserDict.get(this)
+        if (withWords) for (e in dict.list(name)) UnknownWordsStore.get(this).forget(e.reading, e.word)
+        dict.removePack(name, withWords)
+        if (dictPackNew == name) dictPackNew = null
+        dictPack = null
+        refreshDict()
+    }
+
+    /** 語を別のパックへ移す */
+    private fun moveEntry(e: UserDict.Entry) {
+        val packs = allPacks().filter { it != e.pack }
+        val items = (if (e.pack.isNotEmpty()) listOf("未収録") else emptyList()) + packs + "新しいパック…"
+        AlertDialog.Builder(this).setTitle("「${e.word}」を移す").setItems(items.toTypedArray()) { _, i ->
+            val pick = items[i]
+            when {
+                i == items.size - 1 -> askPackName("新しいパック", "") { name -> UserDict.get(this).moveToPack(e, name); refreshDict() }
+                pick == "未収録" && e.pack.isNotEmpty() && i == 0 -> { UserDict.get(this).moveToPack(e, ""); refreshDict() }
+                else -> { UserDict.get(this).moveToPack(e, pick); if (pick == dictPackNew) dictPackNew = null; refreshDict() }
+            }
+        }.show()
+    }
+
     private fun refreshDict() {
         dictList.removeAllViews()
         val dict = UserDict.get(this)
-        for (e in dict.list().asReversed()) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
+        if (dictPack == dictPackNew && dictPackNew != null && dict.list(dictPackNew).isNotEmpty()) dictPackNew = null
+        if (dictPack != null && dictPack!!.isNotEmpty() && dictPack !in allPacks()) dictPack = null
+        // パックの札
+        dictPackChips.removeAllViews()
+        val chips = listOf<String?>(null, "") + allPacks()
+        for (p in chips) {
+            val n = dict.list(p).size
+            dictPackChips.addView(chip("${packLabel(p)}  $n", p == dictPack) { dictPack = p; refreshDict() }, chipLp())
+        }
+        dictPackChips.addView(chip("＋ 新しいパック", false) {
+            askPackName("新しいパック", "") { name -> dictPackNew = name; dictPack = name; refreshDict() }
+        }, chipLp())
+        dictPackOps.visibility = if (dictPack.isNullOrEmpty()) View.GONE else View.VISIBLE
+        dictTarget.text = "登録先: " + (if (dictPack.isNullOrEmpty()) "未収録" else "パック「$dictPack」")
+        val shown = dict.list(dictPack)
+        dictCount.text = "${packLabel(dictPack)}: ${shown.size} 語。押すと移す・削除を選べます。"
+        for ((i, e) in shown.asReversed().withIndex()) {
+            if (i > 0) dictList.addView(View(this).apply { setBackgroundColor(themeColor(android.R.attr.colorControlHighlight)) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(1)))
             val posLabel = UserDict.POS_LABELS[e.pos] ?: "名詞"
             val g = if (e.pos == "verb") (if (e.group == "ichidan") "・一段" else "・五段") else ""
-            val pack = if (e.pack.isNotEmpty()) "  [${e.pack}]" else ""
-            row.addView(text("${e.reading} → ${e.word}  ($posLabel$g)$pack", 15f), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            row.addView(button("削除") {
-                dict.remove(e)
-                UnknownWordsStore.get(this).forget(e.reading, e.word)
-                refreshDict()
-            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            val sub = posLabel + g + (if (dictPack == null && e.pack.isNotEmpty()) "  ·  ${e.pack}" else "")
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, px(10), 0, px(10))
+                isClickable = true
+                background = selectableBg()
+                setOnClickListener { entryMenu(e) }
+            }
+            row.addView(text("${e.reading}  →  ${e.word}", 16f).apply { setPadding(0, 0, 0, 0) })
+            row.addView(text(sub, 12f, secondary = true).apply { setPadding(0, px(2), 0, 0) })
             dictList.addView(row)
         }
-        if (dict.list().isEmpty()) dictList.addView(text("まだ登録していません", 13f, secondary = true))
+        if (shown.isEmpty()) dictList.addView(text(if (dictPack == null) "まだ登録していません" else "このパックには語がありません", 13f, secondary = true))
+    }
+
+    private var exportFormat = UserDict.Format.MSIME
+
+    /** 書き出しの形を選ぶ (PC 版と同じ 3 つ・同じ順) */
+    private fun chooseExportFormat() {
+        val items = arrayOf("MS-IME (.txt・UTF-16)", "CSV (.csv)", "Google 日本語入力・Mozc (.txt)")
+        AlertDialog.Builder(this).setTitle("書き出す形").setItems(items) { _, i ->
+            exportFormat = UserDict.Format.values()[i]
+            val csv = exportFormat == UserDict.Format.CSV
+            startActivityForResult(
+                Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType(if (csv) "text/csv" else "text/plain")
+                    .putExtra(Intent.EXTRA_TITLE, if (csv) "shunti-userdict.csv" else "shunti-userdict.txt"),
+                REQ_DICT_EXPORT,
+            )
+        }.setNegativeButton("キャンセル", null).show()
+    }
+
+    private fun entryMenu(e: UserDict.Entry) {
+        AlertDialog.Builder(this).setTitle("${e.reading} → ${e.word}")
+            .setItems(arrayOf("別のパックへ移す", "削除")) { _, i ->
+                if (i == 0) moveEntry(e) else {
+                    UserDict.get(this).remove(e)
+                    UnknownWordsStore.get(this).forget(e.reading, e.word)
+                    refreshDict()
+                }
+            }.setNegativeButton("キャンセル", null).show()
     }
 
     /** 手順の状態: 有効にしたか・選んでいるか (設定の画面から戻るたびに見直す) */
@@ -460,6 +594,109 @@ class MainActivity : Activity() {
     private fun section(title: String) {
         col.addView(text(title, 18f, bold = true), lp(top = 28))
     }
+
+    private fun isDark() = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+        android.content.res.Configuration.UI_MODE_NIGHT_YES
+
+    private fun themeColor(attr: Int): Int {
+        val a = obtainStyledAttributes(intArrayOf(attr))
+        val c = a.getColor(0, 0xFF888888.toInt())
+        a.recycle()
+        return c
+    }
+
+    private fun rounded(color: Int, radiusDp: Int, stroke: Int = 0) = android.graphics.drawable.GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = px(radiusDp).toFloat()
+        if (stroke != 0) setStroke(px(1), stroke)
+    }
+
+    private fun selectableBg(): android.graphics.drawable.Drawable? {
+        val a = obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackground))
+        val d = a.getDrawable(0)
+        a.recycle()
+        return d
+    }
+
+    /** 角の丸いカード (HarmonyOS 版の設定と同じ形)。見出しつきで col に足し、中身を入れる箱を返す */
+    private fun card(title: String): LinearLayout {
+        val c = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(px(16), px(12), px(16), px(14))
+            background = rounded(if (isDark()) 0xFF26282C.toInt() else 0xFFF1F3F5.toInt(), 16)
+        }
+        c.addView(text(title, 15f, bold = true))
+        col.addView(c, lp(top = 12))
+        return c
+    }
+
+    /** 横に並べるボタン (幅を等分) */
+    private fun flatButton(label: String, danger: Boolean = false, onClick: () -> Unit) = Button(this).apply {
+        text = label
+        typeface = JpFont.get(context)
+        isAllCaps = false
+        val fg = if (danger) 0xFFD9534F.toInt() else themeColor(android.R.attr.colorAccent)
+        setTextColor(fg)
+        background = android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x22888888), rounded(0, 24, stroke = fg), null)
+        stateListAnimator = null
+        setOnClickListener { onClick() }
+    }
+
+    /** 主のボタン: 強調色で塗る */
+    private fun filledButton(label: String, onClick: () -> Unit) = TextView(this).apply {
+        text = label
+        typeface = Typeface.create(JpFont.get(context), Typeface.BOLD)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        gravity = Gravity.CENTER
+        setPadding(0, px(12), 0, px(12))
+        val accent = themeColor(android.R.attr.colorAccent)
+        background = android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x33000000), rounded(accent, 24), null)
+        setTextColor(onColor(accent))
+        isClickable = true
+        setOnClickListener { onClick() }
+    }
+
+    private fun onColor(c: Int): Int {
+        val lum = 0.299 * android.graphics.Color.red(c) + 0.587 * android.graphics.Color.green(c) + 0.114 * android.graphics.Color.blue(c)
+        return if (lum > 150) 0xFF111111.toInt() else 0xFFFFFFFF.toInt()
+    }
+
+    /** 札を横に並べて 1 つ選ぶ (はみ出すときは横に送れる) */
+    private fun chipGroup(labels: List<String>, selected: Int, onPick: (Int) -> Unit): View {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        var cur = selected
+        fun draw() {
+            row.removeAllViews()
+            labels.forEachIndexed { i, l -> row.addView(chip(l, i == cur) { cur = i; draw(); onPick(i) }, chipLp()) }
+        }
+        draw()
+        return android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) }
+    }
+
+    private fun weighted(left: Int = 0) = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = px(left) }
+
+    /** パックの札。選んでいるものは強調色で塗る */
+    private fun chip(label: String, on: Boolean, onClick: () -> Unit) = TextView(this).apply {
+        text = label
+        typeface = JpFont.get(context)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        setPadding(px(14), px(8), px(14), px(8))
+        val accent = themeColor(android.R.attr.colorAccent)
+        if (on) {
+            background = rounded(accent, 18)
+            // 強調色が明るいとき (ダークテーマなど) は白い字が飛ぶので、明るさで字の色を選ぶ
+            setTextColor(onColor(accent))
+            typeface = Typeface.create(JpFont.get(context), Typeface.BOLD)
+        } else {
+            background = rounded(0, 18, stroke = themeColor(android.R.attr.textColorSecondary))
+            setTextColor(themeColor(android.R.attr.textColorPrimary))
+        }
+        setOnClickListener { onClick() }
+    }
+
+    private fun chipLp() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = px(8) }
 
     private fun text(s: String, sp: Float, bold: Boolean = false, secondary: Boolean = false) = TextView(this).apply {
         text = s
@@ -528,7 +765,7 @@ class MainActivity : Activity() {
         }
         val free = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         val need = buttons.sumOf { it.measure(free, free); it.measuredWidth }
-        val room = resources.displayMetrics.widthPixels - col.paddingLeft - col.paddingRight - px(8)
+        val room = resources.displayMetrics.widthPixels - col.paddingLeft - col.paddingRight - px(40)   // カードの中でも収まるように
         orientation = if (need <= room) RadioGroup.HORIZONTAL else RadioGroup.VERTICAL
         for (b in buttons) addView(b)
     }
