@@ -215,6 +215,10 @@ def main():
     head = head.replace("<title>shunti IME — 軽量AI日本語入力</title>", "<title>リリースノート — shunti IME</title>")
     head = re.sub(r'<meta name="description" content="[^"]*">',
                   '<meta name="description" content="shunti IME の各版の新機能と変更点。">', head)
+    head = head.replace('content="shunti IME — 軽量AI日本語入力"', 'content="リリースノート — shunti IME"')
+    head = re.sub(r'<meta property="og:description" content="[^"]*">',
+                  '<meta property="og:description" content="shunti IME の各版の新機能と変更点。">', head)
+    head = re.sub(r'(<meta property="og:url" content="[^"]*/)(">)', r'\1releases.html\2', head)
     filt = "".join('<a class="chip" href="#%s">%s</a>' % (n.lower(), n) for _, n in PLATFORMS if any(i["os"] == n for i in items))
     body = ['<main id="main"><div class="wrap">', '<section class="section" aria-labelledby="rn-title">',
             '<h1 id="rn-title" class="page-title">リリースノート</h1>', '<nav class="chips" aria-label="OS">%s</nav>' % filt]
