@@ -23,6 +23,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "../core/backup.h"
 #include "../core/clip_rules.h"
 #include "../core/flow.h"
 #include "../core/settings.h"
@@ -3047,6 +3048,54 @@ void cut_recent_log() {
 
 void show_settings();
 
+// ---------------- バックアップと復元 (core/backup.h) ----------------
+enum { ID_BACKUP = 190, ID_RESTORE };   // メインの窓のボタン (enum Id の続き)
+void backup_save() {
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    wchar_t path[MAX_PATH];
+    swprintf_s(path, L"shunti-IME-%04d%02d%02d", t.wYear, t.wMonth, t.wDay);
+    OPENFILENAMEW of = {};
+    of.lStructSize = sizeof(of);
+    of.hwndOwner = g_wnd;
+    of.lpstrFilter = L"shunti IME (*.shuntibackup)\0*.shuntibackup\0";
+    of.lpstrFile = path;
+    of.nMaxFile = MAX_PATH;
+    of.lpstrDefExt = L"shuntibackup";
+    of.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetSaveFileNameW(&of)) return;
+    HCURSOR old = SetCursor(LoadCursor(nullptr, IDC_WAIT));
+    const std::string b = make_backup(g_dir);
+    const bool ok = !b.empty() && write_file_atomic(path, b);
+    SetCursor(old);
+    MessageBoxW(g_wnd, T(ok ? 400 : 401), T(398), ok ? MB_ICONINFORMATION : MB_ICONWARNING);
+}
+
+void backup_restore() {
+    wchar_t path[MAX_PATH] = L"";
+    OPENFILENAMEW of = {};
+    of.lStructSize = sizeof(of);
+    of.hwndOwner = g_wnd;
+    of.lpstrFilter = L"shunti IME (*.shuntibackup)\0*.shuntibackup\0";
+    of.lpstrFile = path;
+    of.nMaxFile = MAX_PATH;
+    of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&of)) return;
+    if (MessageBoxW(g_wnd, T(402), T(399), MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) != IDOK) return;
+    HCURSOR old = SetCursor(LoadCursor(nullptr, IDC_WAIT));
+    std::string b;
+    const bool read = read_file(path, b);
+    const RestoreError e = read ? restore_backup(g_dir, b) : RestoreError::Broken;
+    SetCursor(old);
+    load_settings(g_dir / L"settings.json", g_s);
+    if (refresh_window_colors()) apply_window_theme(g_wnd);
+    show_settings();
+    if (e == RestoreError::None)
+        MessageBoxW(g_wnd, (std::wstring(T(403)) + L"\n" + (g_dir / BACKUP_BEFORE).wstring()).c_str(), T(399), MB_ICONINFORMATION);
+    else
+        MessageBoxW(g_wnd, T(e == RestoreError::WriteFailed ? 405 : 404), T(399), MB_ICONWARNING);
+}
+
 void build() {
     int y = 8;
     group(T(32), y, 89);
@@ -3101,6 +3150,8 @@ void build() {
     y += 148;
     make(L"BUTTON", T(124), BS_PUSHBUTTON | WS_TABSTOP, 10, y, 120, 25, ID_ADVANCED);
     make(L"BUTTON", T(125), BS_PUSHBUTTON | WS_TABSTOP, 138, y, 120, 25, ID_UPDATE);
+    make(L"BUTTON", T(398), BS_PUSHBUTTON | WS_TABSTOP, 266, y, 110, 25, ID_BACKUP);
+    make(L"BUTTON", T(399), BS_PUSHBUTTON | WS_TABSTOP, 384, y, 86, 25, ID_RESTORE);
     y += 35;
 
     std::wstring about = std::wstring(L"shunti IME ") + VERSION;
@@ -3215,6 +3266,8 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             else if (id == ID_ADVANCED) open_advanced();
             else if (id == ID_UPDATE) check_update(true);
             else if (id == ID_RECENT_FORGET) forget_recent_learning();
+            else if (id == ID_BACKUP) backup_save();
+            else if (id == ID_RESTORE) backup_restore();
             else if (id == ID_LOG_CUT) cut_recent_log();
             else if (id == ID_LICENSE) {
                 wchar_t exe[MAX_PATH];

@@ -223,6 +223,8 @@ desktop/windows の画面に出る日本語の文言。番号は strings.json �
 | 323 | shunti IME の見た目の編集 | settings_app.cpp (見た目の編集の窓の題) |
 | 324〜332 | 背景・文字・補助の文字・候補の背景・読みの帯の背景・選んだ候補の背景・選んだ候補の文字・アクセント・枠線 | settings_app.cpp (見た目の編集の色の欄) |
 | 333〜336 | 角の丸み・候補の行の間・文字の大きさ (%)・不透明度 (%) | settings_app.cpp (見た目の編集の数値の欄) |
+| 398〜399 | バックアップ…・復元… | settings_app.cpp (メインの窓の下のボタンと、知らせの題) |
+| 400〜405 | バックアップ・復元の確認と結果 | settings_app.cpp (backup_save・backup_restore) |
 | 337〜338 | フォント・フォントを選ぶ… | settings_app.cpp (見た目の編集のフォントの欄。ChooseFont) |
 | 339〜342 | 既定に戻す・保存・書き出す…・読み込む… | settings_app.cpp (見た目の編集のボタン) |
 | 343 | カスタム | settings_app.cpp (詳細設定の候補ウィンドウの色) |
