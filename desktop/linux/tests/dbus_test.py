@@ -41,6 +41,10 @@ def main():
     os.makedirs(os.path.join(env['XDG_DATA_HOME'], 'shunti-ime'))
     with open(os.path.join(env['XDG_DATA_HOME'], 'shunti-ime', 'userdict.json'), 'w', encoding='utf-8') as f:
         f.write('[{"r":"ぞりちゃん","w":"ゾリ茶ん","p":"person","g":""}]')
+    # クリップボードの履歴 (試験ではクリップボードの機能を切るので、残っている履歴だけを出す)
+    now = int(time.time())
+    with open(os.path.join(env['XDG_DATA_HOME'], 'shunti-ime', 'clips.json'), 'w', encoding='utf-8') as f:
+        f.write('{"items": [{"text": "一つ目", "time": %d, "pinned": false}, {"text": "二つ目\\n二行目", "time": %d, "pinned": false}]}' % (now, now))
     fc = subprocess.Popen(['fcitx5', '--replace', '--disable=wayland,waylandim,xcb,xim,ibusfrontend,fcitx4frontend,clipboard'],
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
     bus = dbus.SessionBus()
@@ -79,10 +83,10 @@ def main():
             ctx.iteration(False)
             time.sleep(0.005)
 
-    def press(keys):
+    def press(keys, state=0):
         for k in keys:
             sym = SYM.get(k, ord(k) if len(k) == 1 else None)
-            ic.ProcessKeyEvent(dbus.UInt32(sym), dbus.UInt32(0), dbus.UInt32(0), False, dbus.UInt32(0))
+            ic.ProcessKeyEvent(dbus.UInt32(sym), dbus.UInt32(0), dbus.UInt32(state), False, dbus.UInt32(0))
             pump(0.05)
         pump(0.5)
 
@@ -141,6 +145,17 @@ def main():
     expect('user dictionary word', ''.join(commits) + ui.get('preedit', ''), 'ゾリ茶んは可愛い')
     press(['esc', 'esc'])
     commits.clear()
+
+    # クリップボードの履歴: Ctrl+Alt+V で開き、2 で 2 つ目を入れる (改行もそのまま)
+    press(['v'], state=(1 << 2) | (1 << 3))
+    expect('clip history opens', ui.get('cands', []), ['一つ目', '二つ目⏎二行目'])
+    press(['2'])
+    expect('clip pick 2nd', ''.join(commits), '二つ目\n二行目')
+    commits.clear()
+    press(['v'], state=(1 << 2) | (1 << 3))
+    expect('clip picked moves to top', ui.get('cands', [])[:1], ['二つ目⏎二行目'])
+    press(['esc'])
+    expect('clip esc closes', ui.get('cands', []), [])
     ic.FocusOut()
     pump(0.3)
     fc.terminate()

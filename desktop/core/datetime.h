@@ -11,6 +11,13 @@
 
 namespace shunti {
 
+// 日付の候補の形の好み (設定の date_full_paren・date_top。呼ぶ側が設定を読んだら入れる)
+struct DateStyle {
+    bool full_paren = false;   // 曜日のカッコを全角 （木） に
+    int top = -1;              // 先頭に出す形の番号 (date_forms の番号。-1 = 決めない)
+};
+extern DateStyle g_date_style;
+
 // 読み reading に対する日付・時刻の候補 (now = UNIX 時刻、ローカル時刻で扱う)。当たらなければ空。
 std::vector<u16> datetime_predict(const u16& reading, std::time_t now);
 // 数字だけの読みの書き換え (和暦・桁区切り・万の混ぜ書き・漢数字・丸数字)。数字だけでなければ空

@@ -8,6 +8,8 @@
 #include <fcitx/inputcontextproperty.h>
 #include <fcitx/inputmethodengine.h>
 #include <fcitx/instance.h>
+#include <fcitx/addoninstance.h>
+#include <fcitx-config/option.h>
 
 #include <cstdint>
 #include <set>
@@ -60,7 +62,17 @@ FCITX_CONFIGURATION(
     fcitx::Option<bool> learnUnknownWords{this, "LearnUnknownWords", "未知語を覚える", true};
     fcitx::Option<bool> inferReadings{this, "InferReadings", "読みを推し量って覚える", true};
     fcitx::Option<bool> aiLearn{this, "AiLearn", "AI学習を使う", false};
-    fcitx::Option<ModelSize> model{this, "ModelSize", "変換モデル (軽量はメモリの少ない PC 向け)", ModelSize::Standard};);
+    fcitx::Option<ModelSize> model{this, "ModelSize", "変換モデル (軽量はメモリの少ない PC 向け)", ModelSize::Standard};
+    fcitx::Option<bool> clipHistory{this, "ClipHistory", "クリップボードの履歴を残す", true};
+    fcitx::KeyListOption clipKey{this, "ClipHistoryKey", "クリップボードの履歴を開くキー",
+                                 {fcitx::Key("Control+Alt+V")}, fcitx::KeyListConstrain()};);
+
+// クリップボードの履歴の 1 つ (Linux は文だけ。Fcitx5 のクリップボードの機能から受け取る)
+struct ClipItem {
+    std::string text;
+    int64_t time = 0;   // UNIX 時刻 (秒)
+    bool pinned = false;
+};
 
 // 変換エンジン・学習・ユーザー辞書 (Fcitx5 のプロセスに 1 つ)
 struct Core {
@@ -97,12 +109,19 @@ public:
     void cancel();                  // 入力中のものを捨てる (アプリが入力欄を作り直したとき)
     void selectCandidate(int index);
     void noticeAction(bool add);   // 新語追加の確認: 追加 (true) / キャンセル (false)
-    void focusIn() { composer_.reset_history(); }
+    void focusIn();
+
+    // クリップボードの履歴 (設定のキーで候補の窓に出す。数字・Enter で入れ、Delete で消し、Esc で閉じる)
+    bool clipKey(fcitx::KeyEvent& event);   // 受け持ったら true
+    void applyClip();
+    void selectClip(int index);
 
 private:
     ShuntiEngine* engine_;
     fcitx::InputContext* ic_;
     Composer composer_;
+    bool clip_open_ = false;
+    int clip_sel_ = 0;
     // キー配列 (Windows 版の layout_ と同じ。ローマ字に綴りを足す配列は Composer の表に、キーを読み替える配列はここで判定)
     Layout layout_;
     std::string layout_name_ = "none";
@@ -134,11 +153,27 @@ public:
     bool typedStrip() const { return *config_.typedStrip && *config_.liveDisplay; }   // 読みの帯を出すか
     fcitx::Instance* instance() const { return instance_; }
 
+    // クリップボードの履歴 (clips.json。Windows 版の shunti_clip と同じ上限: 30 日・50 件、固定したものは残す)
+    void recordClip(fcitx::InputContext* ic);   // 今のクリップボードの文が新しければ一番上に足す
+    std::vector<ClipItem>& clips() { return clips_; }
+    void useClip(size_t i);                     // 一番上へ動かす
+    void removeClip(size_t i);
+    void pinClip(size_t i);
+    bool clipEnabled() const { return *config_.clipHistory; }
+    const fcitx::KeyList& clipKeys() const { return *config_.clipKey; }
+
 private:
     fcitx::Instance* instance_;
     ShuntiConfig config_;
     std::unique_ptr<Core> core_;
     fcitx::FactoryFor<ShuntiState> factory_;
+    FCITX_ADDON_DEPENDENCY_LOADER(clipboard, instance_->addonManager());   // Fcitx5 のクリップボードの機能 (無ければ履歴を残さない)
+    std::vector<ClipItem> clips_;
+    std::string last_clip_;   // 前に見たクリップボードの文 (同じなら足さない)
+    bool clips_loaded_ = false;
+    void loadClips();
+    void saveClips();
+    void trimClips();
 };
 
 class ShuntiEngineFactory : public fcitx::AddonFactory {
