@@ -13,7 +13,7 @@ $ErrorActionPreference = 'Stop'
 $Dest = Join-Path $env:ProgramFiles 'shunti IME'
 $Files = @('shunti_ime_x64.dll', 'shunti_ime_x86.dll', 'shunti_settings.exe', 'kkc_lex.bin', 'kkc_model.bin', 'LICENSE.txt')
 # 軽量・高精度の変換モデル (設定で選ぶ)。無ければ標準 (kkc_model.bin) だけで動く
-$Optional = @('install.ps1', 'uninstall.bat', 'shunti_hand.exe', 'shunti_clip.exe', 'shunti_host.exe', 'shunti_kana_fix.exe', 'shunti_voice.exe', 'voice_trie.bin', 'voice_e1.bin', 'voice_e2ph.bin', 'voice_lex_ph.bin', 'voice_xs2l.bin', 'voice_e3.bin', 'voice_xs3l0.bin', 'voice_hear_ops.tsv', 'voice_variants.tsv', 'kkc_model_light.bin', 'kkc_model_s2.bin', 'kkc_model_m5.bin','kkc_model_pure.bin','kkc_lex_clean.bin','kkc_variants_clean.tsv','kkc_variants.tsv', 'kkc_register.bin', 'kkc_synonyms.tsv', 'kkc_proof.tsv')   # kkc_variants.tsv = 表記ゆれの表・kkc_register.bin = 文の種類の判定器
+$Optional = @('install.ps1', 'uninstall.bat', 'shunti_hand.exe', 'shunti_clip.exe', 'shunti_host.exe', 'shunti_kana_fix.exe', 'shunti_voice.exe', 'voice_trie.bin', 'voice_e1.bin', 'voice_e2ph.bin', 'voice_lex_ph.bin', 'voice_xs2l.bin', 'voice_e3.bin', 'voice_xs3l0.bin', 'voice_hear_ops.tsv', 'voice_variants.tsv', 'kkc_model_light.bin', 'kkc_model_s2.bin', 'kkc_model_m5.bin','kkc_model_pure.bin','kkc_lex_clean.bin','kkc_variants_clean.tsv','kkc_variants.tsv', 'kkc_register.bin', 'kkc_synonyms.tsv', 'kkc_proof.tsv', 'kkc_meanings.tsv')   # kkc_variants.tsv = 表記ゆれの表・kkc_register.bin = 文の種類の判定器
 $Is64 = [Environment]::Is64BitOperatingSystem
 $IsArm64 = $false
 try { $IsArm64 = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -eq 'Arm64' } catch {}
@@ -24,7 +24,7 @@ $Reg32 = if ($Is64) { Join-Path $env:windir 'SysWOW64\regsvr32.exe' } else { $Re
 $Arm64Map = @{}
 if ($IsArm64) {
     $Files = @('shunti_ime_arm64.dll', 'shunti_ime_x86.dll', 'shunti_settings.exe', 'kkc_lex.bin', 'kkc_model.bin', 'LICENSE.txt')
-    $Optional = @('install.ps1', 'uninstall.bat', 'shunti_hand.exe', 'shunti_clip.exe', 'shunti_host_arm64.exe', 'shunti_kana_fix.exe', 'shunti_voice_arm64.exe', 'voice_trie.bin', 'voice_e1.bin', 'voice_e2ph.bin', 'voice_lex_ph.bin', 'voice_xs2l.bin', 'voice_e3.bin', 'voice_xs3l0.bin', 'voice_hear_ops.tsv', 'voice_variants.tsv', 'kkc_model_light.bin', 'kkc_model_s2.bin', 'kkc_model_m5.bin','kkc_model_pure.bin','kkc_lex_clean.bin','kkc_variants_clean.tsv','kkc_variants.tsv', 'kkc_register.bin', 'kkc_synonyms.tsv', 'kkc_proof.tsv')   # kkc_variants.tsv = 表記ゆれの表・kkc_register.bin = 文の種類の判定器
+    $Optional = @('install.ps1', 'uninstall.bat', 'shunti_hand.exe', 'shunti_clip.exe', 'shunti_host_arm64.exe', 'shunti_kana_fix.exe', 'shunti_voice_arm64.exe', 'voice_trie.bin', 'voice_e1.bin', 'voice_e2ph.bin', 'voice_lex_ph.bin', 'voice_xs2l.bin', 'voice_e3.bin', 'voice_xs3l0.bin', 'voice_hear_ops.tsv', 'voice_variants.tsv', 'kkc_model_light.bin', 'kkc_model_s2.bin', 'kkc_model_m5.bin','kkc_model_pure.bin','kkc_lex_clean.bin','kkc_variants_clean.tsv','kkc_variants.tsv', 'kkc_register.bin', 'kkc_synonyms.tsv', 'kkc_proof.tsv', 'kkc_meanings.tsv')   # kkc_variants.tsv = 表記ゆれの表・kkc_register.bin = 文の種類の判定器
     $Arm64Map = @{
         'shunti_host_arm64.exe' = 'shunti_host.exe'
         'shunti_voice_arm64.exe' = 'shunti_voice.exe'

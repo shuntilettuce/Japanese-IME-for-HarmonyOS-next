@@ -10,3 +10,5 @@ entry/src/main/resources/rawfile/glide_*.tsv binary
 android/gradlew text eol=lf
 *.bat text eol=crlf
 desktop/linux/tools/* text eol=lf
+# 意味の表 (行を二分探索で引くので、改行を変えない)
+desktop/data/*.tsv binary

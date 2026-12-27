@@ -146,6 +146,17 @@
 - **帰属表示**: `THIRD_PARTY_NOTICES.md`、本ファイル。
 - **校正の表** (`kkc_proof.tsv`): 本プロジェクトで作成 (MIT)。
 
+## 8c. 候補の意味（日本語版ウィクショナリー・Japanese usage dictionary）
+
+- **ライセンス**: 表の全体 (`desktop/data/kkc_meanings.tsv`) は CC BY-SA 4.0
+- **利用内容**: Windows 版で変換中の候補に添える意味。`tools/make_meanings.py` が次の 2 つから作る。
+  - 日本語版ウィクショナリー (CC BY-SA 4.0): 2026-12-01 のダンプを wiktextract で機械可読にしたもの
+    (https://kaikki.org/jawiktionary/ 、2026-12-19 の抽出)。日本語の項の語義を語ごとに 3 つまで、
+    1 つ 90 字までに縮め、性的・侮蔑的な語義を除いた。
+  - Japanese usage dictionary (Hiroyuki Komatsu ほか、BSD 3-Clause): 同音異義語の使い分け。
+    同じ語があればこちらを先に出す。
+- **帰属表示**: `THIRD_PARTY_NOTICES.md`、Windows 版の `LICENSE.txt`、本ファイル。
+
 ---
 
 ## 9. AI変換（shuntelligence / shuntorge）

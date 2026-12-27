@@ -2986,6 +2986,13 @@ void Composer::rebuild_view() {
             for (auto& x : v.cands) v.cand_notes.push_back(contains(fs.rephr, x) ? u16(u"言い換え") : sugg_note(x));
             v.cand_inferred = unknown_.enabled() ? unknown_.inferred_flags(fs.reading, v.cands) : std::vector<bool>(v.cands.size(), false);
             v.cand_sel = segs_[focus_].sel;
+            if (options.show_meaning && meanings_ && v.cand_sel >= 0 && size_t(v.cand_sel) < v.cands.size()) {
+                const u16& x = v.cands[size_t(v.cand_sel)];
+                // 言い換えは打った読みと違う語なので、読みを見ずに引く
+                Meaning m = meanings_->find(x, contains(fs.rephr, x) ? u16() : fs.reading, fs.tail_s, fs.tail_r);
+                v.meaning_word = std::move(m.word);
+                v.meaning = std::move(m.text);
+            }
             v.cand_short = segs_[focus_].tree_k;
             v.cand_scores = segs_[focus_].scores;
             v.cand_scores.resize(v.cands.size(), -1.f);

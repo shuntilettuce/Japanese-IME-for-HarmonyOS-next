@@ -75,6 +75,7 @@ public:
             });
         c_.set_style_log(&k.style);
         c_.set_rephrase(&k.synonyms, &k.proof);
+        c_.set_meanings(&k.meanings);
         c_.set_app(app);
         c_.flow = &k.flow;
         c_.set_context_provider([this] { return left_ctx ? left_ctx() : u16(); });

@@ -24,6 +24,7 @@
 #include "converter.h"
 #include "unknown_words.h"
 #include "flow.h"
+#include "meanings.h"
 #include "rephrase.h"
 #include "romaji.h"
 #include "store.h"
@@ -62,6 +63,7 @@ struct View {
     std::vector<u16> cand_notes;  // 候補ごとに右に薄く添える種類 (もしかして・絵文字・日付 …。空なら無し)
     std::vector<bool> cand_inferred;   // 候補ごとに、推し量った読みで覚えた表記か (小さな点で示す)
     int cand_sel = -1;            // 選んでいる候補 (-1 = まだ選んでいない。打っている間の候補)
+    u16 meaning_word, meaning;    // 選んでいる候補の意味 (見出しと意味。引けなければ空)
     u16 notice;                   // 新語追加の確認の本文 (候補の窓の下か、カーソルの近くに出す)
     uint32_t notice_id = 0;       // 知らせが新しくなったときだけ出すための番号
     u16 notice_reading;           // 確認中の新語の読み (編集の初期値)
@@ -119,6 +121,7 @@ struct ComposerOptions {
     bool secure_field = false;     // パスワードの欄 (確定した文を残さない)
     size_t ctx_max = 40;           // 左の文脈 (確定した文) をモデルに見せる字数 (詳細設定「文脈を読む字数」の左)
     bool rephrase = true;          // 言い換え: 変換中の文節の候補の最後に、自立語を類義語に替えたものを足す (2026-11-28)
+    bool show_meaning = false;     // 変換中に選んでいる候補の意味を引く (View::meaning)
     bool proofread = true;         // 校正: 打っている間の候補に、二重敬語・慣用句の誤り・重言を直した文を足す (2026-11-28)
     size_t rctx_max = 80;          // 後ろの文脈 (固定した前の方を直すときの、後で打った文) の字数
     bool infer_readings = true;    // 読みを推し量って覚える (消した読み・消した文の続きから推し量る)
@@ -154,6 +157,7 @@ public:
     void set_style_log(StyleLog* s) { style_ = s; }
     // 言い換えと校正の表 (rephrase.h)。無ければ使わない
     void set_rephrase(const Synonyms* syn, const Proofreader* proof) { syn_ = syn; proof_ = proof; }
+    void set_meanings(const Meanings* m) { meanings_ = m; }
     void set_app(const std::string& app) { app_ = app; }
     void set_context_provider(std::function<u16()> f) { context_ = std::move(f); }
     // 入力欄が変わったとき: これまでに確定した文 (文脈の代わり) を忘れる
@@ -367,6 +371,7 @@ private:
     std::vector<u16> sugg_typo_;          // そのうち打ち間違いの直し (“ ” で囲んで見せる)
     u16 sugg_note(const u16& x) const;   // 候補の右に添える種類 (もしかして・絵文字 …)
     const Synonyms* syn_ = nullptr;
+    const Meanings* meanings_ = nullptr;
     const Proofreader* proof_ = nullptr;
     std::vector<std::pair<u16, u16>> proof_notes_;   // 校正の候補と理由 (打っている間の候補)
     std::vector<u16> sugg_set_;           // 候補に混ぜた提案 (✦ を付けて見せる・学習しない)

@@ -87,19 +87,21 @@ inline KeyEvent get_key(Reader& r) {
     return e;
 }
 
-// proto: やりとりの版 (host_proto.h の PROTO)。既定は今の版 (4)。
+// proto: やりとりの版 (host_proto.h の PROTO)。既定は今の版 (5)。
 // 1 (前の版) は、あとから足した infer_readings と View の cand_inferred・notice を送らない (読むときは既定のまま)
 // 2 は notice までの形。3 で確認中の新語の読み・表記 (notice_reading・notice_surface) を足した
 // 4 で未知語を覚える (learn_unknown_words) を足した
-inline void put(Writer& w, const ComposerOptions& o, int proto = 4) {
+// 5 で候補の意味 (show_meaning と View の meaning_word・meaning) を足した
+inline void put(Writer& w, const ComposerOptions& o, int proto = 5) {
     w.b(o.live); w.b(o.live_commit); w.b(o.live_display); w.b(o.live_wait); w.b(o.always_cands); w.b(o.cand_tree); w.b(o.follow);
     w.b(o.space_fullwidth); w.b(o.space_literal); w.b(o.punct_commit); w.b(o.typo_keys); w.b(o.caps_alpha); w.i32(o.punct);
     w.b(o.digits_fullwidth); w.str(o.half_symbols); w.i32(o.numpad); w.b(o.private_mode); w.b(o.learn_log); w.b(o.secure_field);
     w.u32(uint32_t(o.ctx_max)); w.b(o.rephrase); w.b(o.proofread); w.u32(uint32_t(o.rctx_max));
     if (proto >= 2) w.b(o.infer_readings);
     if (proto >= 4) w.b(o.learn_unknown_words);
+    if (proto >= 5) w.b(o.show_meaning);
 }
-inline ComposerOptions get_options(Reader& r, int proto = 4) {
+inline ComposerOptions get_options(Reader& r, int proto = 5) {
     ComposerOptions o;
     o.live = r.b(); o.live_commit = r.b(); o.live_display = r.b(); o.live_wait = r.b(); o.always_cands = r.b(); o.cand_tree = r.b(); o.follow = r.b();
     o.space_fullwidth = r.b(); o.space_literal = r.b(); o.punct_commit = r.b(); o.typo_keys = r.b(); o.caps_alpha = r.b(); o.punct = r.i32();
@@ -107,6 +109,7 @@ inline ComposerOptions get_options(Reader& r, int proto = 4) {
     o.ctx_max = r.u32(); o.rephrase = r.b(); o.proofread = r.b(); o.rctx_max = r.u32();
     if (proto >= 2) o.infer_readings = r.b();
     if (proto >= 4) o.learn_unknown_words = r.b();
+    if (proto >= 5) o.show_meaning = r.b();
     return o;
 }
 
@@ -128,7 +131,7 @@ inline std::vector<TreeWord> get_words(Reader& r) {
     return v;
 }
 
-inline void put(Writer& w, const View& v, int proto = 3) {
+inline void put(Writer& w, const View& v, int proto = 5) {
     w.str(v.text);
     w.u32(uint32_t(v.spans.size()));
     for (auto& s : v.spans) { w.i32(s.start); w.i32(s.len); w.u8(uint8_t(s.kind)); }
@@ -159,8 +162,9 @@ inline void put(Writer& w, const View& v, int proto = 3) {
     w.i32(v.cand_fork);
     w.u32(uint32_t(v.typed_heat.size()));   // ふりがなの熱 (12/15)
     for (float f : v.typed_heat) w.f32(f);
+    if (proto >= 5) { w.str(v.meaning_word); w.str(v.meaning); }
 }
-inline View get_view(Reader& r, int proto = 3) {
+inline View get_view(Reader& r, int proto = 5) {
     View v;
     v.text = r.str();
     v.spans.resize(r.count(9));
@@ -192,6 +196,7 @@ inline View get_view(Reader& r, int proto = 3) {
     v.cand_fork = r.i32();
     v.typed_heat.resize(r.count(4));
     for (auto& f : v.typed_heat) f = r.f32();
+    if (proto >= 5) { v.meaning_word = r.str(); v.meaning = r.str(); }
     return v;
 }
 

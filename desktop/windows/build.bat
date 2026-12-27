@@ -32,6 +32,7 @@ xcopy /D /Y /Q "%ROOT%\entry\src\main\resources\rawfile\kkc_variants.tsv" "%DIST
 xcopy /D /Y /Q "%ROOT%\entry\src\main\resources\rawfile\kkc_register.bin" "%DIST%\" >nul
 xcopy /D /Y /Q "%ROOT%\entry\src\main\resources\rawfile\kkc_synonyms.tsv" "%DIST%\" >nul
 xcopy /D /Y /Q "%ROOT%\entry\src\main\resources\rawfile\kkc_proof.tsv" "%DIST%\" >nul
+xcopy /D /Y /Q "%ROOT%\desktop\data\kkc_meanings.tsv" "%DIST%\" >nul
 rem light / high conversion models (models\, fetched by tools\fetch_ai_assets.py; optional)
 if exist "%ROOT%\models\kkc_model_light.bin" xcopy /D /Y /Q "%ROOT%\models\kkc_model_light.bin" "%DIST%\" >nul
 if exist "%ROOT%\models\kkc_model_s2.bin" copy /Y "%ROOT%\models\kkc_model_s2.bin" "%DIST%\" >nul
@@ -66,9 +67,9 @@ if not exist "%OBJ%" mkdir "%OBJ%"
 rc /nologo %DEFS% /fo "%OBJ%\shunti_ime.res" "%HERE%shunti_ime.rc" || exit /b 1
 cl /nologo /c /O2 /MT /EHsc /std:c++17 /utf-8 /W3 /GS /guard:cf /DNOMINMAX /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS %DEFS% ^
   /I"%ROOT%\entry\src\main\cpp" /Fo"%OBJ%\\" ^
-  "%HERE%dllmain.cpp" "%HERE%globals.cpp" "%HERE%text_service.cpp" "%HERE%cand_window.cpp" "%HERE%theme_ui.cpp" "%HERE%display_attr.cpp" "%HERE%langbar.cpp" ^
+  "%HERE%dllmain.cpp" "%HERE%globals.cpp" "%HERE%text_service.cpp" "%HERE%cand_window.cpp" "%HERE%meaning_window.cpp" "%HERE%theme_ui.cpp" "%HERE%display_attr.cpp" "%HERE%langbar.cpp" ^
   "%HERE%input_log.cpp" "%HERE%composer_api.cpp" "%HERE%strings.cpp" "%CORE%\text.cpp" "%CORE%\romaji.cpp" "%CORE%\store.cpp" "%CORE%\settings.cpp" ^
-  "%CORE%\converter.cpp" "%CORE%\style.cpp" "%CORE%\composer.cpp" "%CORE%\unknown_words.cpp" "%CORE%\flow.cpp" "%CORE%\layout.cpp" "%CORE%\typo_alts.cpp" "%CORE%\datetime.cpp" "%CORE%\rephrase.cpp" "%ROOT%\entry\src\main\cpp\engine.cpp" "%ROOT%\entry\src\main\cpp\glide.cpp" "%ROOT%\entry\src\main\cpp\glide_nn.cpp" || exit /b 1
+  "%CORE%\converter.cpp" "%CORE%\style.cpp" "%CORE%\composer.cpp" "%CORE%\unknown_words.cpp" "%CORE%\flow.cpp" "%CORE%\layout.cpp" "%CORE%\typo_alts.cpp" "%CORE%\datetime.cpp" "%CORE%\rephrase.cpp" "%CORE%\meanings.cpp" "%ROOT%\entry\src\main\cpp\engine.cpp" "%ROOT%\entry\src\main\cpp\glide.cpp" "%ROOT%\entry\src\main\cpp\glide_nn.cpp" || exit /b 1
 if /I "%1"=="arm64" goto build_arm64x
 rem 変換エンジンの AVX2 版の計算だけは /arch:AVX2 で (使うのは CPU が対応しているときだけ。engine_simd.h を参照)
 cl /nologo /c /O2 /MT /EHsc /std:c++17 /utf-8 /W3 /GS /guard:cf /arch:AVX2 %DEFS% /Fo"%OBJ%\\" ^
@@ -86,9 +87,9 @@ set OBJEC=%HERE%..\build\obj_%1ec%SUFFIX%
 if not exist "%OBJEC%" mkdir "%OBJEC%"
 cl /nologo /c /O2 /MT /EHsc /std:c++17 /utf-8 /W3 /GS /guard:cf /DNOMINMAX /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS %DEFS% /arm64EC ^
   /I"%ROOT%\entry\src\main\cpp" /Fo"%OBJEC%\\" ^
-  "%HERE%dllmain.cpp" "%HERE%globals.cpp" "%HERE%text_service.cpp" "%HERE%cand_window.cpp" "%HERE%theme_ui.cpp" "%HERE%display_attr.cpp" "%HERE%langbar.cpp" ^
+  "%HERE%dllmain.cpp" "%HERE%globals.cpp" "%HERE%text_service.cpp" "%HERE%cand_window.cpp" "%HERE%meaning_window.cpp" "%HERE%theme_ui.cpp" "%HERE%display_attr.cpp" "%HERE%langbar.cpp" ^
   "%HERE%input_log.cpp" "%HERE%composer_api.cpp" "%HERE%strings.cpp" "%CORE%\text.cpp" "%CORE%\romaji.cpp" "%CORE%\store.cpp" "%CORE%\settings.cpp" ^
-  "%CORE%\converter.cpp" "%CORE%\style.cpp" "%CORE%\composer.cpp" "%CORE%\unknown_words.cpp" "%CORE%\flow.cpp" "%CORE%\layout.cpp" "%CORE%\typo_alts.cpp" "%CORE%\datetime.cpp" "%CORE%\rephrase.cpp" "%ROOT%\entry\src\main\cpp\engine.cpp" "%ROOT%\entry\src\main\cpp\glide.cpp" "%ROOT%\entry\src\main\cpp\glide_nn.cpp" || exit /b 1
+  "%CORE%\converter.cpp" "%CORE%\style.cpp" "%CORE%\composer.cpp" "%CORE%\unknown_words.cpp" "%CORE%\flow.cpp" "%CORE%\layout.cpp" "%CORE%\typo_alts.cpp" "%CORE%\datetime.cpp" "%CORE%\rephrase.cpp" "%CORE%\meanings.cpp" "%ROOT%\entry\src\main\cpp\engine.cpp" "%ROOT%\entry\src\main\cpp\glide.cpp" "%ROOT%\entry\src\main\cpp\glide_nn.cpp" || exit /b 1
 link /nologo /DLL /MACHINE:ARM64X /guard:cf /DEF:"%HERE%shunti_ime.def" /DEFARM64NATIVE:"%HERE%shunti_ime.def" /OUT:"%DIST%\shunti_ime_%1.dll" ^
   "%OBJ%\*.obj" "%OBJEC%\*.obj" "%OBJ%\shunti_ime.res" ^
   ole32.lib oleaut32.lib uuid.lib advapi32.lib user32.lib gdi32.lib shell32.lib dwmapi.lib gdiplus.lib || exit /b 1
@@ -115,7 +116,7 @@ rem resident conversion process (shunti_host.exe, 12/06): holds the engine, lear
 rem (uses the x64 objects of the DLL)
 cl /nologo /O2 /MT /EHsc /std:c++17 /utf-8 /W3 /GS /guard:cf /DNOMINMAX /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS %DEFS% /I"%ROOT%\entry\src\main\cpp" /Fo"%OBJ%\\" ^
   "%HERE%host_app.cpp" "%X64%\globals.obj" "%X64%\input_log.obj" "%X64%\composer_api.obj" "%X64%\text.obj" "%X64%\romaji.obj" "%X64%\store.obj" "%X64%\settings.obj" ^
-  "%X64%\converter.obj" "%X64%\style.obj" "%X64%\composer.obj" "%X64%\unknown_words.obj" "%X64%\flow.obj" "%X64%\layout.obj" "%X64%\typo_alts.obj" "%X64%\datetime.obj" "%X64%\rephrase.obj" ^
+  "%X64%\converter.obj" "%X64%\style.obj" "%X64%\composer.obj" "%X64%\unknown_words.obj" "%X64%\flow.obj" "%X64%\layout.obj" "%X64%\typo_alts.obj" "%X64%\datetime.obj" "%X64%\rephrase.obj" "%X64%\meanings.obj" ^
   "%X64%\engine.obj" "%X64%\glide.obj" "%X64%\glide_nn.obj" "%X64%\engine_avx2.obj" /Fe"%DIST%\shunti_host.exe" ^
   /link /SUBSYSTEM:WINDOWS /guard:cf ole32.lib shell32.lib advapi32.lib user32.lib || exit /b 1
 rem web installer: downloads the latest Windows release from GitHub and runs install.ps1
@@ -150,7 +151,7 @@ set A64=%HERE%..\build\obj_arm64%SUFFIX%
 rem resident conversion process (shunti_host.exe, 12/06): arm64 version (uses the arm64 objects of the DLL)
 cl /nologo /O2 /MT /EHsc /std:c++17 /utf-8 /W3 /GS /guard:cf /DNOMINMAX /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS %DEFS% /I"%ROOT%\entry\src\main\cpp" /Fo"%OBJ%\\" ^
   "%HERE%host_app.cpp" "%A64%\globals.obj" "%A64%\input_log.obj" "%A64%\composer_api.obj" "%A64%\text.obj" "%A64%\romaji.obj" "%A64%\store.obj" "%A64%\settings.obj" ^
-  "%A64%\converter.obj" "%A64%\style.obj" "%A64%\composer.obj" "%A64%\unknown_words.obj" "%A64%\flow.obj" "%A64%\layout.obj" "%A64%\typo_alts.obj" "%A64%\datetime.obj" "%A64%\rephrase.obj" ^
+  "%A64%\converter.obj" "%A64%\style.obj" "%A64%\composer.obj" "%A64%\unknown_words.obj" "%A64%\flow.obj" "%A64%\layout.obj" "%A64%\typo_alts.obj" "%A64%\datetime.obj" "%A64%\rephrase.obj" "%A64%\meanings.obj" ^
   "%A64%\engine.obj" "%A64%\glide.obj" "%A64%\glide_nn.obj" /Fe"%DIST%\shunti_host_arm64.exe" ^
   /link /SUBSYSTEM:WINDOWS /guard:cf ole32.lib shell32.lib advapi32.lib user32.lib || exit /b 1
 rem voice input: arm64 version (no AVX2 objects)

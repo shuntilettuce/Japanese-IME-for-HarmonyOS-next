@@ -18,6 +18,7 @@
 #include "../core/release_info.h"
 #include "../core/datetime.h"
 #include "../core/layout.h"
+#include "../core/meanings.h"
 #include "../core/pos_classes.h"
 #include "../core/romaji.h"
 #include "../core/settings.h"
@@ -100,6 +101,42 @@ int main(int argc, char** argv) {
     fs::remove(work / "learned.json");
     fs::remove(work / "userdict.json");
 
+    // ---- 候補の意味 (meanings.h): 読みで分ける・活用を辞書の形に戻す・付属語を外す
+    {
+        // 表記のバイト順 (かな → 漢字)。実物と同じ形
+        const std::string t = to_utf8(u16(u"あう\tあう\t一致する。\n"
+                                          u"いちば\tいちば\t商人が集まる場所。\n"
+                                          u"そう\t\tそのように。\n"
+                                          u"会う\tあう\t人にあう。\n"
+                                          u"会社\tかいしゃ\t1. 結社。\\n2. 営利の団体。\n"
+                                          u"市場\tしじょう\t取引の場。\n"
+                                          u"市場\tいちば\t=いちば\n"
+                                          u"行う\tおこなう\t物事をする。\n"
+                                          u"行く\tいく,ゆく\t移動する。\n"
+                                          u"遇う\tあう\t=あう\n"
+                                          u"難易度\t\t難しさの程度。\n"
+                                          u"食べる\tたべる\t口に入れる。\n"
+                                          u"高い\tたかい\t上にある。\n"));
+        Meanings m;
+        expect("meaning: no table", m.find(u"会社", u"かいしゃ").text, u"");
+        m.attach(t.data(), t.size());
+        expect("meaning: as is", m.find(u"会社", u"かいしゃ").text, u"1. 結社。\n2. 営利の団体。");
+        expect("meaning: first line", m.find(u"遇う", u"あう").text, u"一致する。");
+        expect("meaning: last line", m.find(u"高い", u"たかい").text, u"上にある。");
+        expect("meaning: reading 1", m.find(u"市場", u"しじょう").text, u"取引の場。");
+        expect("meaning: reading 2", m.find(u"市場", u"いちば").text, u"商人が集まる場所。");
+        expect("meaning: wrong reading", m.find(u"市場", u"まーけっと").text, u"");
+        expect("meaning: reading not in the table", m.find(u"難易度", u"なんいど").text, u"難しさの程度。");
+        expect("meaning: tail", m.find(u"会社の", u"かいしゃの", u"の", u"の").word, u"会社");
+        expect("meaning: 会った", m.find(u"会った", u"あった", u"た", u"た").word, u"会う");
+        expect("meaning: 行った", m.find(u"行った", u"いった", u"た", u"た").word, u"行く");
+        expect("meaning: 行った (おこなった)", m.find(u"行った", u"おこなった", u"た", u"た").word, u"行う");
+        expect("meaning: 食べます", m.find(u"食べます", u"たべます", u"ます", u"ます").word, u"食べる");
+        expect("meaning: 高かった", m.find(u"高かった", u"たかかった").word, u"高い");
+        expect("meaning: short kana", m.find(u"そう", u"そう").text, u"");
+        expect("meaning: unknown word", m.find(u"会社員", u"かいしゃいん").text, u"");
+    }
+
     // ---- 常駐のプロセスとのやりとりの形 (composer_wire.h、12/06): 書いて読むと同じになる。途中で切れた中身は壊れているとわかる
     {
         View v;
@@ -120,7 +157,9 @@ int main(int argc, char** argv) {
         v.tree[0].main = {tw}; v.tree[0].p = 0.75f;
         v.tree_rs = 1; v.tree_re = 4; v.cand_short = 2; v.cand_scores = {0.9f, 0.1f}; v.cand_fork = 1;
         v.typed_heat = {0.5f, 1.5f};
+        v.meaning_word = u"今日"; v.meaning = u"この日。\n本日。";
         ComposerOptions o;
+        o.show_meaning = true;
         o.live_wait = true; o.half_symbols = u"!?"; o.ctx_max = 40; o.rctx_max = 7; o.punct = 2; o.private_mode = true; o.infer_readings = false; o.learn_unknown_words = false;
         KeyEvent k;
         k.key = Key::Char; k.ch = u'R'; k.shift = true;
@@ -140,7 +179,8 @@ int main(int argc, char** argv) {
                           v2.sugg_kinds == v.sugg_kinds && v2.sugg_sel == -1 && v2.post == v.post && v2.tree.size() == 1 &&
                           v2.tree[0].main.size() == 1 && v2.tree[0].main[0].surface == u"今日" && v2.tree[0].main[0].alts.size() == 1 &&
                           v2.tree[0].main[0].alts[0].second == 0.5f && v2.tree[0].p == 0.75f && v2.tree_re == 4 && v2.cand_short == 2 &&
-                          v2.cand_scores == v.cand_scores && v2.cand_fork == 1 && v2.typed_heat == v.typed_heat && o2.live_wait &&
+                          v2.cand_scores == v.cand_scores && v2.cand_fork == 1 && v2.typed_heat == v.typed_heat &&
+                          v2.meaning_word == v.meaning_word && v2.meaning == v.meaning && o2.show_meaning && o2.live_wait &&
                           o2.half_symbols == u"!?" && o2.ctx_max == 40 &&
                           o2.rctx_max == 7 && o2.punct == 2 && o2.private_mode && !o2.infer_readings && !o2.learn_unknown_words &&
                           k2.key == Key::Char && k2.ch == u'R' && k2.shift;
@@ -173,7 +213,7 @@ int main(int argc, char** argv) {
         const View v3 = wire::get_view(r3, 3);
         const ComposerOptions o3 = wire::get_options(r3, 3);
         const KeyEvent k3 = wire::get_key(r3);
-        const bool same3 = r3.ok() && r3.done() && v3.text == v.text && v3.notice_reading == v.notice_reading &&
+        const bool same3 = r3.ok() && r3.done() && v3.text == v.text && v3.meaning.empty() && !o3.show_meaning && v3.notice_reading == v.notice_reading &&
                            v3.notice_surface == v.notice_surface && o3.live_wait && o3.half_symbols == u"!?" &&
                            o3.ctx_max == 40 && o3.rctx_max == 7 && o3.punct == 2 && o3.private_mode && !o3.infer_readings &&
                            o3.learn_unknown_words && k3.key == Key::Char && k3.ch == u'R' && k3.shift;

@@ -115,6 +115,8 @@ Core::Core()
         std::string t;
         if (read_file(dir_ / L"kkc_synonyms.tsv", t)) synonyms.load(t);
         if (read_file(dir_ / L"kkc_proof.tsv", t)) proof.load(t);
+        size_t n = 0;   // 意味の表は大きいので読み込まず、置いた場所のまま引く
+        if (const void* p = map_file(dir_ / L"kkc_meanings.tsv", n)) meanings.attach(static_cast<const char*>(p), n);
     }
     settings.refresh();
     use_model(settings.get().model, settings.get().dict);

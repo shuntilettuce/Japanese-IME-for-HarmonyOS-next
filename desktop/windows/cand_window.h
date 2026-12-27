@@ -11,6 +11,7 @@
 #include "../core/converter.h"
 #include "../core/settings.h"
 #include "../core/text.h"
+#include "meaning_window.h"
 
 namespace shunti {
 namespace win {
@@ -31,6 +32,8 @@ public:
     void set_tree(const std::vector<TreeNode>& tree, int rs, int re, int short_n = 0, const std::vector<float>& scores = {}, int fork = -1) {
         tree_ = tree; tree_rs_ = rs; tree_re_ = re; short_ = short_n; scores_ = scores; fork_ = fork;
     }
+    // 選んでいる候補の意味 (候補の窓の横の小さな窓)。次の show で一度だけ使う (呼ばずに show すると出さない)
+    void set_meaning(const u16& word, const u16& text) { meaning_word_ = word; meaning_text_ = text; }
     void hide();
     void destroy();
     RECT shown_rect() const { RECT r = {}; if (hwnd_ && IsWindowVisible(hwnd_)) GetWindowRect(hwnd_, &r); return r; }
@@ -53,6 +56,8 @@ private:
     void layout_tree(HDC dc);
     void paint_tree(Gdiplus::Graphics& g, HDC dc);
     void present_tree(int x, int y);
+    void show_cands(const std::vector<u16>& cands, int sel, const RECT& anchor, HWND owner, const std::vector<u16>& sugg, int sugg_sel,
+                    const std::vector<u16>& notes, const std::vector<bool>& inferred, const std::wstring& notice);
     RECT pill_rect(HDC dc, const u16& text, float s, int cx, int top) const;   // 候補の木を背景の無い窓 (透明度つき) で出す
     int hit(int x, int y) const;
     int hit_sugg(int x, int y) const;
@@ -62,6 +67,8 @@ private:
     HWND hwnd_ = nullptr;
     HWND thwnd_ = nullptr;   // 候補の木の窓 (背景無し)
     HWND owner_ = nullptr;
+    MeaningWindow meaning_;
+    u16 meaning_word_, meaning_text_;
     HFONT font_ = nullptr, small_ = nullptr;
     UINT dpi_ = 0;
     std::vector<u16> cands_;

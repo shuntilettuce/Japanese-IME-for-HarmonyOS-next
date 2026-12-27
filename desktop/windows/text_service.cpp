@@ -670,6 +670,7 @@ void TextService::apply_settings() {
         composer_->options.cand_tree = s.cand_tree;
         composer_->options.rephrase = s.rephrase;
         composer_->options.proofread = s.proofread;
+        composer_->options.show_meaning = s.show_meaning;
         composer_->options.space_literal = s.space_literal;
         composer_->options.punct_commit = s.punct_commit;
         composer_->options.learn_log = s.learn_log;
@@ -2210,6 +2211,7 @@ void TextService::update_candidates(TfEditCookie ec, ITfContext* ctx, const View
     log_position(app_name(), "cand", p, rc, hwnd);
     cand_.set_tree(v.tree, v.tree_rs, v.tree_re, v.cand_short, v.cand_scores, v.cand_fork);
     cand_.avoid = strip_.shown_rect();
+    cand_.set_meaning(v.meaning_word, v.meaning);
     cand_.show(v.cand_open ? v.cands : std::vector<u16>{}, v.cand_sel, rc, hwnd, v.sugg, v.sugg_sel, v.cand_notes, v.cand_inferred, notice);
     // 候補の窓が打ったかなの帯を隠すなら、帯を窓の外 (窓が上なら窓のさらに上、下なら窓の下) へ動かす (12/10)
     const RECT cw = cand_.shown_rect(), sw = strip_.shown_rect();

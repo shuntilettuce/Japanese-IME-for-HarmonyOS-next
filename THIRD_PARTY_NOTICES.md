@@ -255,6 +255,44 @@ noun groups of plain synonyms, drops abbreviations and alphabetic or
 misspelled forms as candidates, and rewrites the rest as one group per line.
 The proofreading table `kkc_proof.tsv` is written by this project (MIT).
 
+## Word meanings (file: `desktop/data/kkc_meanings.tsv`, via `tools/make_meanings.py`) — CC BY-SA 4.0
+
+The file as a whole is licensed under CC BY-SA 4.0
+(https://creativecommons.org/licenses/by-sa/4.0/). It is built from:
+
+- Japanese Wiktionary (https://ja.wiktionary.org/, "Wiktionary contributors",
+  CC BY-SA 4.0), dump of 2026-12-01, extracted with wiktextract by kaikki.org.
+  Changes: only Japanese entries, up to three senses per entry, long
+  definitions shortened, sexual and offensive senses removed.
+- Japanese usage dictionary
+  (https://github.com/hiroyuki-komatsu/japanese-usage-dictionary), BSD 3-Clause:
+
+```
+Copyright (c) 2011, Hiroyuki Komatsu, Shoji Ogura, Tsuyoshi Horo
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are
+permitted provided that the following conditions are met:
+
+ * Redistributions of source code must retain the above
+   copyright notice, this list of conditions and the
+   following disclaimer.
+
+ * Redistributions in binary form must reproduce the above
+   copyright notice, this list of conditions and the
+   following disclaimer in the documentation and/or other
+   materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR
+TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
+ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
 ## SudachiDict (kanji-spelling candidate augmentation for the "統計データ"
 ## engine only, via `tools/mozc_data/build_sudachi_augment.py`) —
 ## Apache License 2.0
