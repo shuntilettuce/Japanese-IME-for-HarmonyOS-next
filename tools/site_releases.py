@@ -143,9 +143,14 @@ def clean_body(body):
 
 
 def highlights(body, n):
-    """トップ用: 見出しと最上位の項目を合わせて n 個まで (Markdown のまま返す)"""
-    keep, count = [], 0
+    """トップ用: 最上位の項目を n 個まで。入れ子の項目は親の項目と一緒に出す (Markdown のまま返す)"""
+    keep, count, parent = [], 0, False   # parent: 直前の最上位の項目を出した
     for l in body.split("\n"):
+        if l.startswith(" ") and re.match(r"\s+([-*]|\d+\.)\s", l):
+            if parent:
+                keep.append(l)
+            continue
+        parent = False
         if re.match(r"#{1,6}\s", l):
             if count >= n:
                 break
@@ -155,6 +160,7 @@ def highlights(body, n):
                 continue
             keep.append(l)
             count += 1
+            parent = True
         elif not l.strip():
             keep.append(l)
         elif not l.startswith(" ") and count < n:
