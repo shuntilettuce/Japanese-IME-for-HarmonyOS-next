@@ -848,22 +848,50 @@ std::vector<u16> UserDict::lookup(const u16& reading) const {
     return out;
 }
 
-// MS-IME の品詞名 -> 内部の品詞 (pos, group)。知らない名前は名詞
+// MS-IME・Google 日本語入力 (Mozc)・ATOK の品詞名 -> 内部の品詞 (pos, group)。知らない名前は名詞
 std::pair<std::string, std::string> UserDict::pos_from_label(const u16& label) {
     const std::string l = to_utf8(label);
     auto has = [&](const char* s) { return l.find(s) != std::string::npos; };
     if (has("短縮")) return {"abbrev", ""};
     if (has("顔文字")) return {"kaomoji", ""};
-    if (has("人名") || l == "姓" || l == "名") return {"person", ""};
+    if (has("人名") || has("固有人") || l == "姓" || l == "名") return {"person", ""};   // ATOK: 固有人姓・固有人名・固有人他
     if (has("地名")) return {"place", ""};
-    if (has("組織") || has("固有名詞")) return {"org", ""};
+    if (has("組織") || has("固有")) return {"org", ""};   // ATOK: 固有組織・固有商品・固有一般
     if (has("感動詞")) return {"interjection", ""};   // 「動詞」を含むので動詞より先に (ありがとう が五段にされていた)
     if (has("形容動詞")) return {"noun", ""};   // 有名・静か: 名詞と同じに扱う (「動詞」に当てない)
+    if (has("変") && has("動詞")) return {"noun", ""};   // サ変・ザ変・カ変の動詞: 活用の形を持たない (サ変は import_text が「する」を外す)
     if (has("一段")) return {"verb", "ichidan"};
-    if (has("動詞")) return {"verb", "godan"};
+    if (has("動詞") || has("行五段")) return {"verb", "godan"};   // ATOK は「カ行五段」のように「動詞」が付かない
     if (has("形容詞")) return {"adjective", ""};
     if (has("副詞")) return {"adverb", ""};
     return {"noun", ""};
+}
+
+// ATOK の単語ファイルの動詞・形容詞を、終止形で登録できる形に直す。活用語尾の無い形 (かく / 描 の代わりに か / 描) で書かれていれば
+// 語尾を足し、サ変動詞 (愛する) は「する」を外して名詞にする (名詞 + する で全部の活用が出る)
+static void fix_atok_verb(const u16& label, const std::string& pos, const std::string& group, u16& reading, u16& word) {
+    auto trim = [](u16& s) { while (!s.empty() && (s.back() == u' ' || s.back() == 0x3000)) s.pop_back(); };
+    trim(reading);
+    trim(word);
+    if (reading.empty() || word.empty()) return;
+    if (label.find(u"サ変動詞") != u16::npos) {
+        if (reading.size() > 2 && word.size() > 2 && ends_with(reading, u"する") && ends_with(word, u"する")) {
+            reading.resize(reading.size() - 2);
+            word.resize(word.size() - 2);
+        }
+        return;
+    }
+    u16 end;
+    if (pos == "adjective") end = u"い";
+    else if (pos == "verb" && group == "ichidan") end = u"る";
+    else if (pos == "verb") {
+        static const char16_t* ROW[][2] = {{u"カ行", u"く"}, {u"ガ行", u"ぐ"}, {u"サ行", u"す"}, {u"タ行", u"つ"}, {u"ナ行", u"ぬ"}, {u"バ行", u"ぶ"},
+                                           {u"マ行", u"む"}, {u"ラ行", u"る"}, {u"ワ行", u"う"}, {u"ア行", u"う"}, {u"ハ行", u"う"}};
+        for (auto& r : ROW) if (label.find(r[0]) != u16::npos) { end = r[1]; break; }
+    }
+    if (end.empty() || (ends_with(to_hiragana(reading), end) && ends_with(word, end))) return;
+    reading += end;
+    word += end;
 }
 
 // MS-IME の品詞名 (CSV も同じ名前で書く)
@@ -1002,7 +1030,8 @@ int UserDict::remove_pack(const std::string& name, bool with_words) {
     return n;
 }
 
-// まとめて登録: MS-IME の「一覧の出力」(読み<TAB>語句<TAB>品詞、! で始まる行は説明) や、読み,語句,品詞 の CSV。
+// まとめて登録: MS-IME の「一覧の出力」(読み<TAB>語句<TAB>品詞、! で始まる行は説明) や、読み,語句,品詞 の CSV、
+// ATOK の単語ファイル (1 行目が !!ATOK_TANGO_TEXT_HEADER_1)。
 // 返り値: (登録できた数, 登録できなかった行の説明)
 std::pair<int, std::vector<std::string>> UserDict::import_text(const u16& text, const std::string& pack, bool trim_surface) {
     // 読み直し・重なりの確かめ・保存はまとめて 1 回 (1 語ごとにファイル全体を書き直していて、8000 語で 2 分止まった。2026-11-18)
@@ -1012,6 +1041,7 @@ std::pair<int, std::vector<std::string>> UserDict::import_text(const u16& text, 
     for (auto& e : entries_) have.insert(pair_key(e.reading, e.word));
     int ok = 0, line_no = 0;
     std::vector<std::string> bad;
+    bool atok = false;
     size_t i = 0;
     while (i < text.size()) {
         size_t j = text.find(u'\n', i);
@@ -1021,6 +1051,7 @@ std::pair<int, std::vector<std::string>> UserDict::import_text(const u16& text, 
         line_no++;
         if (!line.empty() && line.back() == u'\r') line.pop_back();
         if (!line.empty() && line[0] == 0xFEFF) line.erase(0, 1);
+        if (line.compare(0, 6, u"!!ATOK") == 0 || line.compare(0, 6, u"!!atok") == 0) atok = true;
         if (line.empty() || line[0] == u'!' || line[0] == u'#') continue;
         const char16_t sep = line.find(u'\t') != u16::npos ? u'\t' : u',';
         std::vector<u16> f;
@@ -1048,7 +1079,10 @@ std::pair<int, std::vector<std::string>> UserDict::import_text(const u16& text, 
             }
         }
         if (f.size() < 2) { bad.push_back(std::to_string(line_no) + " 行目: 読みと語句がありません"); continue; }
+        if (atok && f.size() >= 3)   // 自動で登録された語などに付く後ろの印
+            while (!f[2].empty() && (f[2].back() == u'*' || f[2].back() == u'$' || f[2].back() == u' ')) f[2].pop_back();
         auto pg = pos_from_label(f.size() >= 3 ? f[2] : u16());
+        if (atok && f.size() >= 3) fix_atok_verb(f[2], pg.first, pg.second, f[0], f[1]);
         Entry en;
         std::string err = make_entry(f[0], f[1], pg.first, pg.second, pack, en, trim_surface);
         if (err.empty()) {

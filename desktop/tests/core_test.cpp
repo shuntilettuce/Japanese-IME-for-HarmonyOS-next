@@ -1933,6 +1933,39 @@ int main(int argc, char** argv) {
         if (UserDict::pos_from_label(u"顔文字").first != "kaomoji") { printf("FAIL pos label\n"); failures++; }
         if (UserDict::pos_from_label(u"感動詞").first != "interjection") { printf("FAIL pos label 感動詞\n"); failures++; }
     }
+    {   // ---- ATOK の単語ファイルの読み込み (品詞の読み替え・語尾)
+        auto check = [&](const char* name, bool ok, const std::string& note = "") {
+            printf("%s %s%s%s\n", ok ? "ok  " : "FAIL", name, note.empty() ? "" : ": ", note.c_str());
+            if (!ok) failures++;
+        };
+        fs::remove(work / "ud_import.json");
+        fs::remove(work / "ud_import2.json");
+        UserDict d(work / "ud_import.json");
+        auto r = d.import_text(u"!!ATOK_TANGO_TEXT_HEADER_1\r\n"
+                               u"ほしぐま\t星熊\t固有人姓\r\nゆうぎ\t勇儀\t固有人名\r\nたまも\t玉藻\t固有人他*\r\n"
+                               u"ぐぐる\tググる\tラ行五段\r\nばずる\tバズる\tラ行五段*\r\nえが\t描\tカ行五段\r\nたべる\t食べる\t一段動詞\r\n"
+                               u"えもい\tエモい\t形容詞\r\nかわい\t可愛\t形容詞\r\nしんちょく\t進捗\t名詞サ変\r\nあいする\t愛する\tサ変動詞\r\n"
+                               u"きゅうと\t京都\t固有地名\r\nじゃすと\tジャスト\t固有組織\r\nすまほ\tスマホ\t固有商品\r\nしずか\t静か\t形容動詞\r\n"
+                               u"おつかれ\tお疲れ\t独立語\r\n");
+        struct Want { const char16_t *r, *w; const char *pos, *group; };
+        const Want want[] = {
+            {u"ほしぐま", u"星熊", "person", ""}, {u"ゆうぎ", u"勇儀", "person", ""}, {u"たまも", u"玉藻", "person", ""},
+            {u"ぐぐる", u"ググる", "verb", "godan"}, {u"ばずる", u"バズる", "verb", "godan"}, {u"えがく", u"描く", "verb", "godan"},
+            {u"たべる", u"食べる", "verb", "ichidan"}, {u"えもい", u"エモい", "adjective", ""}, {u"かわいい", u"可愛い", "adjective", ""},
+            {u"しんちょく", u"進捗", "noun", ""}, {u"あい", u"愛", "noun", ""}, {u"きゅうと", u"京都", "place", ""},
+            {u"じゃすと", u"ジャスト", "org", ""}, {u"すまほ", u"スマホ", "org", ""}, {u"しずか", u"静か", "noun", ""}, {u"おつかれ", u"お疲れ", "noun", ""},
+        };
+        check("atok import count", r.first == int(std::size(want)) && r.second.empty(), std::to_string(r.first) + (r.second.empty() ? "" : " " + r.second[0]));
+        for (size_t i = 0; i < std::size(want) && i < d.entries().size(); i++) {
+            const auto& e = d.entries()[i];
+            check("atok import", e.reading == want[i].r && e.word == want[i].w && e.pos == want[i].pos && e.group == want[i].group,
+                  to_utf8(e.reading) + " " + to_utf8(e.word) + " " + e.pos + " " + e.group);
+        }
+        // ATOK の見出しが無いファイルでは、語尾を足さない (形の合わない行は今までどおり断る)
+        UserDict m(work / "ud_import2.json");
+        auto r2 = m.import_text(u"!Microsoft IME Dictionary Tool\r\nだめ\t駄目\t動詞\r\nつかう\t使う\t動詞ワ行五段\r\n");
+        check("other import unchanged", r2.first == 1 && r2.second.size() == 1 && m.entries()[0].pos == "verb");
+    }
 
     {   // 単語の前後の空白: 既定は取り除く。チェックを外したときは表記の前後を残す (読みは取り除く)
         UserDict td(work / "userdict_trim.json");
