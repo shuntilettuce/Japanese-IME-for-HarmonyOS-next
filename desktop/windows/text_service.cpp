@@ -213,6 +213,20 @@ const Preserved PRESERVED[] = {
     {{0x5a9f1b09, 0x7c3e, 0x4e0b, {0x9e, 0x8d, 0x2b, 0x6a, 0x1f, 0x4c, 0x7d, 0x11}}, VK_OEM_3, TF_MOD_ALT},
 };
 
+// 起動する exe に渡す引数を "" で囲む (CommandLineToArgvW が元の字に戻す形)
+std::wstring quote_arg(const std::wstring& s) {
+    std::wstring o = L"\"";
+    size_t bs = 0;
+    for (wchar_t c : s) {
+        if (c == L'\\') { bs++; continue; }
+        o.append(c == L'"' ? bs * 2 + 1 : bs, L'\\');
+        bs = 0;
+        o += c;
+    }
+    o.append(bs * 2, L'\\');
+    return o + L"\"";
+}
+
 // ショートカットキーの「入力中だけ効く」機能 -> 押したときと同じ KeyEvent (composer に渡す)。知らない id は false
 bool shortcut_compose_event(const std::string& id, KeyEvent& ev) {
     ev = KeyEvent();
@@ -228,6 +242,7 @@ bool shortcut_compose_event(const std::string& id, KeyEvent& ev) {
         {"han_alpha", Key::F10, false, false},
         {"seg_shrink", Key::Left, true, false},
         {"seg_grow", Key::Right, true, false},
+        {"seg_commit", Key::CommitSeg, false, false},
         {"seg_prev", Key::Left, false, false},
         {"seg_next", Key::Right, false, false},
         {"cand_delete", Key::Delete, false, true},
@@ -928,8 +943,8 @@ bool TextService::resolve_shortcut(const std::string& func, bool open, bool comp
     KeyEvent cev;
     if (shortcut_compose_event(func, cev)) {   // 入力中だけ効く機能: KeyEvent にして composer に渡す
         if (!composing || !composer_->will_handle(cev)) return false;
-        // 文節の伸び縮みは変換中だけ (入力中の Ctrl+K/L は元のキーのまま。今までと同じ)
-        if ((func == "seg_shrink" || func == "seg_grow") && !composer_->converting()) return false;
+        // 文節の伸び縮みと部分確定は変換中だけ (入力中の Ctrl+K/L は元のキーのまま。今までと同じ)
+        if ((func == "seg_shrink" || func == "seg_grow" || func == "seg_commit") && !composer_->converting()) return false;
         ev = cev;
         out = Action::Compose;
         return true;
@@ -962,6 +977,11 @@ bool TextService::resolve_shortcut(const std::string& func, bool open, bool comp
         return true;
     }
     if (func == "open_dict") { out = Action::OpenDict; return true; }
+    if (func == "register_word") {   // 打っていないとき。日本語入力がオフなら元のキーのまま (Ctrl+F7 を使うソフトがある)
+        if (composing || !open || !ctx) return false;
+        out = Action::RegisterWord;
+        return true;
+    }
     if (func == "model_toggle") { out = Action::ModelToggle; return true; }
     if (func == "clip_history") { out = Action::ClipHistory; return true; }
     if (func == "voice_input") { if (!voice_available()) return false; out = Action::VoiceInput; return true; }
@@ -1003,7 +1023,11 @@ TextService::Action TextService::classify(WPARAM vk, LPARAM lp, KeyEvent& ev, IT
         if (shunti::is_modifier_vk(shunti::normalize_shortcut_vk(k.vk))) continue;   // 修飾キー単独は食べない
         if (k.press != shunti::PressKind::Single) continue;
         Action out = Action::None;
-        if (resolve_shortcut(sc.second, open, composing, ctx, ev, out)) return out;
+        if (resolve_shortcut(sc.second, open, composing, ctx, ev, out)) {
+            // ↓ だけに部分確定を割り当てた: 候補を選び始めた後は次の候補へ (Composer が決める)
+            if (ev.key == Key::CommitSeg && vk == VK_DOWN && !ctrl && !shift && !alt) ev.shift = true;
+            return out;
+        }
     }
     if (managed_active && !shunti::is_modifier_vk(shunti::normalize_shortcut_vk(UINT(vk)))) return Action::PressManaged;
     if (!composing && (!ctx || keyboard_disabled(ctx))) return Action::None;
@@ -1339,6 +1363,19 @@ void TextService::execute_action(Action a, ITfContext* ctx, KeyEvent ev, WPARAM 
             // ショートカットキー「ユーザー辞書を開く」: 設定を --dict で起動し、辞書の欄を開く
             const std::wstring exe = (module_dir() / L"shunti_settings.exe").wstring();
             ShellExecuteW(nullptr, L"open", exe.c_str(), L"--dict", nullptr, SW_SHOWNORMAL);
+            break;
+        }
+        case Action::RegisterWord: {
+            // ショートカットキー「単語を登録」: 選んでいる文字を表記に、推し量った読みを読みに入れて、登録の窓だけを開く
+            u16 word;
+            bool secure = true;   // パスワードの欄の文字は渡さない
+            if (ctx) edit(ctx, TF_ES_SYNC | TF_ES_READ, [this, ctx, &secure](TfEditCookie ec) { secure = is_secure_field(ec, ctx); });
+            const u16 reading = secure ? u16() : reconvert_reading(ctx, false, &word);
+            for (char16_t c : word) if (c < 0x20) { word.clear(); break; }   // 何行も選んでいるときは、空の欄で開く
+            if (word.size() > 64) word.clear();
+            const std::wstring args = L"--register " + quote_arg(W(word.empty() ? u16() : reading)) + L" " + quote_arg(W(word));
+            const std::wstring exe = (module_dir() / L"shunti_settings.exe").wstring();
+            ShellExecuteW(nullptr, L"open", exe.c_str(), args.c_str(), nullptr, SW_SHOWNORMAL);
             break;
         }
         case Action::ModelToggle: {

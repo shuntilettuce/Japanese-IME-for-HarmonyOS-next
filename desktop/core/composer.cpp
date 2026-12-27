@@ -1023,6 +1023,15 @@ bool Composer::press_convert(const KeyEvent& ev) {
         case Key::Enter:
             commit_all();
             return true;
+        case Key::CommitSeg:   // 部分確定 (ATOK・MS-IME の Ctrl+↓・Ctrl+N): 選んでいる文節までを確定する
+            // shift つき = 修飾なしの ↓ に割り当てた: 候補を選び始めた後は、普通の ↓ と同じく次の候補へ
+            if (ev.shift && s.changed) {
+                pred_tab_.clear();
+                set_sel(s.sel + 1);
+                return true;
+            }
+            commit_front(focus_ + 1);
+            return true;
         case Key::Escape:
             if (cand_open_ && !options.always_cands) cand_open_ = false;
             else if (!cancel_reconvert()) back_to_input();
@@ -2588,6 +2597,43 @@ void Composer::commit_all() {
     kana_ = reading;   // 固定した文節は segs_ に移っているので、全文の読みで控える (確定の取り消し・再変換)
     commit_text(t);
     to_idle();
+}
+
+void Composer::commit_front(size_t n) {
+    if (n >= segs_.size()) { commit_all(); return; }
+    const std::vector<Seg> rest(segs_.begin() + long(n), segs_.end());
+    u16 carry = ctx_, done;   // 残りの文節の左の文脈は、いま確定した文まで
+    for (size_t i = 0; i < n; i++) { carry += segs_[i].surface; done += segs_[i].reading; }
+    segs_.resize(n);
+    first_cands_.clear();     // 文全体の候補なので、一部だけの確定の記録には使えない
+    const std::string via = first_via_;
+    commit_all();
+    post_.clear();            // 入力の途中なので、文の流れの続きは出さない
+    segs_ = rest;
+    for (auto& s : segs_) kana_ += s.reading;
+    caret_ = kana_.size();
+    ctx_ = tail(carry, options.ctx_max);
+    raw_.clear();             // 打ったキーの並びは文全体の物
+    raw_valid_ = false;
+    base_.clear();
+    for (auto& s : segs_) base_.push_back({s.reading, s.surface});
+    // 候補の木は残りの分だけにする (位置は tree_off_ でずらす)。確定した所と残りにまたがる枝があれば使わない
+    const int cut = int(done.size()) - tree_off_;
+    std::vector<TreeNode> tree;
+    bool straddle = false;
+    for (auto& t : tree_) {
+        int rs = INT32_MAX, re = INT32_MIN;
+        for (auto* v : {&t.main, &t.fork})
+            for (auto& w : *v) { rs = std::min(rs, w.rs); re = std::max(re, w.re); }
+        if (re <= cut) continue;
+        straddle |= rs < cut;
+        tree.push_back(t);
+    }
+    tree_ = straddle ? std::vector<TreeNode>() : std::move(tree);
+    tree_off_ = -cut;
+    first_via_ = via;
+    focus_ = 0;
+    state_ = State::Convert;
 }
 
 void Composer::log(LogEvent e) {
