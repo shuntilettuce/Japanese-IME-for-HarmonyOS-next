@@ -3275,7 +3275,7 @@ void bk_save() {
     const std::string b = make_backup(g_dir, parts);
     const bool ok = !b.empty() && write_file_atomic(path, b);
     SetCursor(old);
-    MessageBoxW(g_bk, T(ok ? 407 : 408), T(406), ok ? MB_ICONINFORMATION : MB_ICONWARNING);
+    MessageBoxW(g_bk, T(ok ? 407 : 408), T(417), ok ? MB_ICONINFORMATION : MB_ICONWARNING);
     if (ok) DestroyWindow(g_bk);
 }
 
@@ -3314,7 +3314,7 @@ void open_export() {
     }
     RECT r = {0, 0, S(400), S(250)};
     AdjustWindowRectExForDpi(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE, 0, g_dpi);
-    g_bk = CreateWindowExW(0, L"ShuntiImeExport", T(406), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+    g_bk = CreateWindowExW(0, L"ShuntiImeExport", T(417), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
                            CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, g_wnd, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!g_bk) return;
     HWND keep = g_wnd;
@@ -3416,8 +3416,9 @@ void build() {
     y += 148;
     make(L"BUTTON", T(124), BS_PUSHBUTTON | WS_TABSTOP, 10, y, 120, 25, ID_ADVANCED);
     make(L"BUTTON", T(125), BS_PUSHBUTTON | WS_TABSTOP, 138, y, 120, 25, ID_UPDATE);
-    make(L"BUTTON", T(415), BS_PUSHBUTTON | WS_TABSTOP, 266, y, 100, 25, ID_EXPORT);   // 書き出す… (12/29)
-    make(L"BUTTON", T(416), BS_PUSHBUTTON | WS_TABSTOP, 372, y, 100, 25, ID_IMPORT);   // 読み込む…
+    y += 35;
+    make(L"BUTTON", T(415), BS_PUSHBUTTON | WS_TABSTOP, 10, y, 140, 25, ID_EXPORT);   // 設定を書き出す… (12/29)
+    make(L"BUTTON", T(416), BS_PUSHBUTTON | WS_TABSTOP, 158, y, 140, 25, ID_IMPORT);   // 設定を読み込む…
     y += 35;
 
     std::wstring about = std::wstring(L"shunti IME ") + VERSION;
