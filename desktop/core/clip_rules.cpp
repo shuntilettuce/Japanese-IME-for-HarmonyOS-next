@@ -36,7 +36,8 @@ const std::vector<Template>& templates() {
          "共有ボタンでコピーした URL に付く印を消します。\n誰が共有したかが相手に伝わらなくなります。", K::RemoveParam,
          "youtube.com,youtu.be,youtube-nocookie.com", "si,pp,feature,embeds_referring_euri,embeds_referring_origin,source_ve_path", "", true},
         {"strip_x", "追跡用の部分を剥がす", "X の共有の印を剥がす",
-         "X の共有で付く印を消します。\n共有した人と端末の印です。", K::RemoveParam, "x.com,twitter.com", "s,t,ref_src,ref_url", "", true},
+         "X の URL の後ろに付く印を消します。\n共有した人と端末の印です。検索の言葉 (q) などは残します。", K::RemoveParam,
+         "x.com,twitter.com,vxtwitter.com,fxtwitter.com,fixupx.com,fixvx.com", "*,!q,!f,!src,!lang,!vertical", "", true},   // 12/29 ?Yg=… のような名前の変わる印が残った
         {"strip_insta", "追跡用の部分を剥がす", "Instagram・Threads の共有の印を剥がす",
          "共有で付く印を消します。\n共有した人のアカウントの印です。", K::RemoveParam, "instagram.com,threads.net,threads.com", "igsh,igshid", "", true},
         {"strip_spotify", "追跡用の部分を剥がす", "Spotify の共有の印を剥がす",
@@ -173,6 +174,10 @@ bool Rules::load(const fs::path& p) {
             for (auto& r : x->arr) {
                 if (r.type != json::Value::Object) continue;
                 Rule u = read_rule(r);
+                if (u.id == "strip_x" && u.find == "s,t,ref_src,ref_url") {   // 12/29 前の初めの値のままなら、今の初めの値に (名前の変わる印も消す)
+                    const int ti = template_index(u.id);
+                    if (ti >= 0) { u.site = templates()[size_t(ti)].site; u.find = templates()[size_t(ti)].find; u.desc = templates()[size_t(ti)].desc; }
+                }
                 if (usable(u)) rules.push_back(u);
             }
         return true;
@@ -376,7 +381,9 @@ struct Url {
         for (size_t i = 0; i < q.size();) {
             bool m = false;
             for (auto& p : ps)
-                if (p.back() == '*' ? q[i].first.compare(0, p.size() - 1, p, 0, p.size() - 1) == 0 : q[i].first == p) { m = true; break; }
+                if (p[0] != '!' && (p.back() == '*' ? q[i].first.compare(0, p.size() - 1, p, 0, p.size() - 1) == 0 : q[i].first == p)) { m = true; break; }
+            for (auto& p : ps)   // !名前 = 消さない (* で全部消すときに残す項目)
+                if (p[0] == '!' && q[i].first == p.substr(1)) { m = false; break; }
             if (m) { q.erase(q.begin() + long(i)); q_has_eq.erase(q_has_eq.begin() + long(i)); hit = true; }
             else i++;
         }
