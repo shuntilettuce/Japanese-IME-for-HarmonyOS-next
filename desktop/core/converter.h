@@ -103,6 +103,7 @@ public:
     // 確定した文になる経路のうちコストのいちばん低いものの語 (読み・表記・品詞)。経路が無ければ空
     std::vector<Word> path_pos(const u16& reading, const u16& text) const;
     u16 latin_word(const u16& key) const;
+    u16 reading_of(const u16& text) const;       // 表記の読みを辞書から推し量る (再変換・単語登録)。読めない漢字があれば空
     bool has_word(const u16& reading, const u16& surface) const;   // 読み・表記の語が辞書にあるか   // 綴り (小文字) の辞書の英字の語の表記 (無ければ空)
     // 予測: 読みが prefix で始まる辞書の語
     std::vector<u16> complete(const u16& prefix, int max, int max_extra = 6);

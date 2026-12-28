@@ -2840,19 +2840,70 @@ u16 Composer::reading_of(const u16& text) const {
     if (kana_only) return to_hiragana(text);
     for (auto it = recent_.rbegin(); it != recent_.rend(); ++it)
         if (it->first == text) return it->second;
-    return u16();
+    // 覚えが無い文 (ほかの人の文・前に入れた文・確定した文の一部): ユーザー辞書、無ければ変換の辞書から読みを推し量る。
+    // 1 回のキーで何度か聞かれる (押す前の確かめと実行) ので、同じ文の答えは取っておく
+    if (reading_memo_.first == text) return reading_memo_.second;
+    u16 r;
+    bool kanji = false;   // 英数字・記号だけの文は読みに戻さない (キーはアプリに渡す)
+    for (char16_t c : text) {
+        if (c < 0x20) return u16();   // 改行・タブを含む選択は 1 つの文として扱えない
+        kanji = kanji || is_hira(c) || (c >= 0x30A1 && c <= 0x30FE) || c == u'々' || (c >= 0x3400 && c <= 0x9FFF) || (c >= 0xD800 && c <= 0xFAFF);
+    }
+    if (kanji && dict_) {
+        dict_->refresh();
+        for (auto& e : dict_->entries())
+            if (e.word == text && e.pos != "abbrev" && e.pos != "kaomoji") { r = e.reading; break; }
+    }
+    if (kanji && r.empty() && conv_) r = conv_->reading_of(text);
+    reading_memo_ = {text, r};
+    return r;
 }
 
-bool Composer::start_reconvert(const u16& reading, const u16& original) {
+bool Composer::start_reconvert(const u16& reading, const u16& original, bool keep_original) {
     if (reading.empty() || state_ != State::Idle) return false;
     unknown_abandon_run();
     start_input();
     insert(reading);
     raw_valid_ = false;   // 打ったキーの並びが無い
     convert_all();
+    if (keep_original) show_original(reading, original);
     restore_ = original;
     rebuild_view();
     return true;
+}
+
+// 再変換の始まりは、選んだ元の表記のまま見せる (ATOK・MS-IME と同じ。違う語に変わると、何を直そうとしたか分からなくなる)。
+// 次の候補から選び直す。漢字の無い文 (かな・ローマ字) は変換するために選んだものなので、変換した形を見せる
+void Composer::show_original(const u16& reading, const u16& original) {
+    if (state_ != State::Convert || segs_.empty()) return;
+    if (std::none_of(original.begin(), original.end(), [](char16_t c) { return c == u'々' || (c >= 0x3400 && c <= 0x9FFF) || (c >= 0xD800 && c <= 0xFAFF); })) return;
+    u16 shown;
+    for (auto& s : segs_) shown += s.surface;
+    if (shown != original) {
+        // 元の表記になる語の並びを文節に分ける。無ければ (辞書に無い書き方) 全体を 1 つの文節にする
+        std::vector<Seg> segs;
+        const std::vector<Word> words = conv_ ? conv_->path_pos(reading, original) : std::vector<Word>();
+        for (auto& p : group_phrases(words)) {
+            Seg s{p.reading, p.surface};
+            if (p.head_r < p.reading.size() && p.head_s < p.surface.size()) {
+                s.tail_r = p.reading.substr(p.head_r);
+                s.tail_s = p.surface.substr(p.head_s);
+            }
+            segs.push_back(std::move(s));
+        }
+        if (segs.empty()) segs.push_back(Seg{reading, original});
+        segs_ = std::move(segs);
+        if (segs_.size() != 1) whole_.clear();
+        tree_.clear();   // 木は変換の 1 位の形なので合わない
+        first_cands_.insert(first_cands_.begin(), original);
+        base_.clear();
+        for (auto& s : segs_) base_.push_back({s.reading, s.surface});
+        focus_ = 0;
+    }
+    if (options.always_cands) {   // 見た目が変わらないので、候補の窓を最初から出して変換中だと分かるようにする
+        load_cands(focus_);
+        cand_open_ = true;
+    }
 }
 
 // 再変換をやめた: 読みに置き換えた元の文に戻す (元の文は入力欄から消えているので、変換中の文字をそれで確定する)
@@ -2888,7 +2939,7 @@ bool Composer::undo_commit() {
     last_style_.clear();
     if (!recent_.empty() && recent_.back().first == surface) recent_.pop_back();
     if (flow) for (size_t i = 0; i < surface.size(); i++) flow->backspace();
-    return start_reconvert(reading, surface);
+    return start_reconvert(reading, surface, false);   // 確定の取り消しは、今までどおり変換し直す
 }
 
 u16 Composer::romaji_reading(const u16& text) const {
