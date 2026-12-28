@@ -127,7 +127,8 @@ def render(md, base_level=3):
 
 def clean_body(body):
     """先頭の題名の見出し (Release の題名と同じ) と「導入方法」の節を落とす (導入はサイトのページで案内する)"""
-    lines = (body or "").replace("\r\n", "\n").split("\n")
+    # 本文に隠した注釈 (更新の確認の画面に出す要約など) はサイトに出さない
+    lines = re.sub(r"<!--.*?-->\n?", "", (body or "").replace("\r\n", "\n"), flags=re.S).split("\n")
     while lines and not lines[0].strip():
         lines.pop(0)
     if lines and re.match(r"#{1,2}\s+shunti IME for ", lines[0]):
