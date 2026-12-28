@@ -7,6 +7,8 @@ rem Build Tools が無い所 (GitHub の runner など) では vswhere で Visua
 if not exist "%VCVARS%\vcvarsall.bat" for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "VCVARS=%%i\VC\Auxiliary\Build"
 if /I "%~1"=="arm64" goto arm64
 call "%VCVARS%\vcvars64.bat" >nul || exit /b 1
+rem 縦書きの欄での候補の窓の位置
+call "%~dp0build_vertical_test.bat" || (echo FAIL vertical & exit /b 1)
 set ROOT=%~dp0..\..
 set OUT=%~dp0..\build\test
 if not exist "%OUT%" mkdir "%OUT%"

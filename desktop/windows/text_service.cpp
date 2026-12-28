@@ -17,6 +17,7 @@
 #include "langbar.h"
 #include "shortcut_key.h"
 #include "strings.h"
+#include "vertical_pos.h"
 #include "voice_target.h"
 
 // 試験用: 設定のフォルダに layout_trace.on があるときだけ、配列が受け取ったキーと時刻を layout_trace.txt に書く
@@ -2007,6 +2008,53 @@ PosRects resolve_position(HRESULT hr_range, const RECT& range, HRESULT hr_sel, c
     return p;
 }
 
+// 縦書きの行の幅 (字の送りの向きの長さを測るときの、字の大きさの代わり)
+LONG pos_column_width(const RECT& sel, const RECT& range, const RECT* cache) {
+    for (const RECT* r : {&sel, &range, cache})
+        if (r && r->right - r->left > 1) return r->right - r->left;
+    return 1;
+}
+
+// 縦書きのときの resolve_position。字は上から下へ進むので、選択位置から戻す・頭から進めるのは縦の向き (up_shift・cache_shift)
+PosRects resolve_vertical(HRESULT hr_range, const RECT& range, HRESULT hr_sel, const RECT& sel, HWND hwnd, LONG up_shift,
+                          const RECT* cache, HWND cache_root, LONG cache_shift) {
+    PosRects p;
+    p.hr_range = hr_range;
+    p.range = range;
+    p.hr_sel = hr_sel;
+    p.sel = sel;
+    p.used = range;
+    if (hr_range == S_OK && pos_rect_nonempty(range) && pos_in_monitor(range, hwnd)) {
+        p.ok = true;
+    } else if (hr_sel == S_OK && pos_rect_nonempty(sel)) {
+        p.used = sel;
+        p.used.top -= up_shift;
+        p.ok = p.from_sel = true;
+    } else if (cache && pos_cache_usable(hwnd, *cache, cache_root)) {
+        p.used = *cache;
+        p.used.top += cache_shift;
+        p.used.bottom += cache_shift;
+        p.ok = p.from_cache = true;
+    }
+    return p;
+}
+
+// 縦書きで、候補の窓などが避ける四角。head から下はこれから字が続く所なので画面の下の端まで、
+// 入力中の字が次の列へ折り返しているときはその列まで広げる。from = 入力中の字の頭から何字目を head にしたか
+RECT vertical_line(TfEditCookie ec, ITfContextView* view, ITfRange* range, LONG from, const PosRects& p, RECT head) {
+    ComPtr<ITfRange> rest;
+    if (view && range && p.ok && !p.from_sel && !p.from_cache && SUCCEEDED(range->Clone(&rest))) {
+        LONG moved = 0;
+        BOOL clipped = FALSE;
+        RECT rc = {};
+        rest->ShiftStart(ec, from, &moved, nullptr);
+        if (view->GetTextExt(ec, rest.Get(), &rc, &clipped) == S_OK) head = widen_to_columns(head, rc);
+    }
+    MONITORINFO mi = {sizeof mi};
+    if (GetMonitorInfoW(MonitorFromRect(&head, MONITOR_DEFAULTTONEAREST), &mi)) head.bottom = std::max(head.bottom, mi.rcWork.bottom);
+    return head;
+}
+
 // デバッグ用のビルド (SHUNTI_INPUT_LOG) だけ、位置取りの値を %APPDATA%\shunti IME\debug_input_log.jsonl に書く
 void log_position(const std::wstring& app, const char* op, const PosRects& p, const RECT& final_rc, HWND hwnd, bool hidden = false) {
     if constexpr (INPUT_LOG_ENABLED) {
@@ -2091,12 +2139,15 @@ void TextService::update_strip(TfEditCookie ec, ITfContext* ctx, const View& v) 
     }
     if (!hwnd) hwnd = GetFocus();
     const bool cache_ok = pos_cache_usable(hwnd, caret_rc_, caret_root_);
-    const LONG lh = pos_line_height(sel_rc, range_rc, cache_ok ? &caret_rc_ : nullptr);
+    const LONG lh = strip_.vertical ? pos_column_width(sel_rc, range_rc, cache_ok ? &caret_rc_ : nullptr)
+        : pos_line_height(sel_rc, range_rc, cache_ok ? &caret_rc_ : nullptr);
     const LONG near_x = measure_text_width(v.text.c_str(), v.text.size(), lh);
-    const PosRects p = resolve_position(hr_range, range_rc, hr_sel, sel_rc, hwnd, 0, near_x,
-                                        &caret_rc_, caret_root_, 0);
+    const PosRects p = strip_.vertical
+        ? resolve_vertical(hr_range, range_rc, hr_sel, sel_rc, hwnd, near_x, &caret_rc_, caret_root_, 0)
+        : resolve_position(hr_range, range_rc, hr_sel, sel_rc, hwnd, 0, near_x, &caret_rc_, caret_root_, 0);
     RECT rc = p.used;
     place_fallback(p.ok, rc, hwnd);
+    if (strip_.vertical) rc = vertical_line(ec, view.Get(), r.Get(), 0, p, rc);
     log_position(app_name(), "strip", p, rc, hwnd);
     strip_.show(v.typed, v.typed_fixed, v.typed_mark, rc, hwnd, v.typed_heat);
 }
@@ -2105,6 +2156,8 @@ void TextService::update_candidates(TfEditCookie ec, ITfContext* ctx, const View
     if (!v.notice.empty()) notice_ctx_ = ctx;
     else notice_ctx_.Reset();
     const std::wstring notice = format_notice(v);
+    cand_.vertical = strip_.vertical = is_vertical_writing(ec, ctx, GetFocus());
+    if (cand_.vertical) cand_.avoid = {};   // 帯を出さないときに、前に出した帯の四角を避けない
     // 確定した後の文の流れの続き (お疲れ様です -> 。 -> 本日の進捗報告です。): カーソルの所に小さく。Tab かクリックで入れる
     if (!comp_) strip_.hide();
     if (!comp_ && !v.post.empty()) {
@@ -2198,15 +2251,18 @@ void TextService::update_candidates(TfEditCookie ec, ITfContext* ctx, const View
     }
     if (!hwnd) hwnd = GetFocus();
     const bool cache_ok = pos_cache_usable(hwnd, caret_rc_, caret_root_);
-    const LONG lh = pos_line_height(sel_rc, range_rc, cache_ok ? &caret_rc_ : nullptr);
+    const LONG lh = cand_.vertical ? pos_column_width(sel_rc, range_rc, cache_ok ? &caret_rc_ : nullptr)
+        : pos_line_height(sel_rc, range_rc, cache_ok ? &caret_rc_ : nullptr);
     const size_t from = size_t(std::max(0, std::min<int>(at, int(v.text.size()))));
     const LONG left_shift = measure_text_width(v.text.c_str() + from, v.text.size() - from, lh);
     const LONG cache_shift = measure_text_width(v.text.c_str(), from, lh);
     const LONG near_x = left_shift + lh;
-    const PosRects p = resolve_position(hr_range, range_rc, hr_sel, sel_rc, hwnd, left_shift, near_x,
-                                        &caret_rc_, caret_root_, cache_shift);
+    const PosRects p = cand_.vertical
+        ? resolve_vertical(hr_range, range_rc, hr_sel, sel_rc, hwnd, left_shift, &caret_rc_, caret_root_, cache_shift)
+        : resolve_position(hr_range, range_rc, hr_sel, sel_rc, hwnd, left_shift, near_x, &caret_rc_, caret_root_, cache_shift);
     RECT rc = p.used;
     place_fallback(p.ok, rc, hwnd);
+    if (cand_.vertical) rc = vertical_line(ec, view.Get(), r.Get(), at, p, rc);
     log_position(app_name(), "cand", p, rc, hwnd);
     cand_.set_tree(v.tree, v.tree_rs, v.tree_re, v.cand_short, v.cand_scores, v.cand_fork);
     cand_.avoid = strip_.shown_rect();
@@ -2214,7 +2270,7 @@ void TextService::update_candidates(TfEditCookie ec, ITfContext* ctx, const View
     // 候補の窓が打ったかなの帯を隠すなら、帯を窓の外 (窓が上なら窓のさらに上、下なら窓の下) へ動かす (12/10)
     const RECT cw = cand_.shown_rect(), sw = strip_.shown_rect();
     RECT both;
-    if (cw.right > cw.left && sw.right > sw.left && IntersectRect(&both, &cw, &sw)) {
+    if (!cand_.vertical && cw.right > cw.left && sw.right > sw.left && IntersectRect(&both, &cw, &sw)) {
         const int h = sw.bottom - sw.top;
         strip_.move_y(cw.top < rc.top ? cw.top - h - 2 : cw.bottom + 2);
     }
@@ -2418,9 +2474,13 @@ void TextService::voice_update_candidates(TfEditCookie ec, ITfContext* ctx) {
     const bool cache_ok = pos_cache_usable(hwnd, caret_rc_, caret_root_);
     const LONG lh = pos_line_height(sel_rc, range_rc, cache_ok ? &caret_rc_ : nullptr);
     const LONG near_x = measure_text_width(sg.text.c_str(), sg.text.size(), lh);
-    const PosRects p = resolve_position(hr_range, range_rc, hr_sel, sel_rc, hwnd, 0, near_x, &caret_rc_, caret_root_, 0);
+    cand_.vertical = is_vertical_writing(ec, ctx, GetFocus());
+    const PosRects p = cand_.vertical
+        ? resolve_vertical(hr_range, range_rc, hr_sel, sel_rc, hwnd, 0, &caret_rc_, caret_root_, 0)
+        : resolve_position(hr_range, range_rc, hr_sel, sel_rc, hwnd, 0, near_x, &caret_rc_, caret_root_, 0);
     RECT rc = p.used;
     place_fallback(p.ok, rc, hwnd);
+    if (cand_.vertical) rc = vertical_line(ec, view.Get(), r.Get(), off, p, rc);
     log_position(app_name(), "voice", p, rc, hwnd);
     cand_.label.clear();
     cand_.set_tree({}, -1, -1);

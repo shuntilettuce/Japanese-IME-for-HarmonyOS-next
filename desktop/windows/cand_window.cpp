@@ -13,6 +13,7 @@
 #include "input_log.h"
 #include "strings.h"
 #include "theme_ui.h"
+#include "vertical_pos.h"
 
 namespace shunti {
 namespace win {
@@ -203,6 +204,11 @@ void CandWindow::show(const std::vector<u16>& cands, int sel, const RECT& anchor
         const int gap = MulDiv(2, int(dpi_), 96);
         if (y < anchor.top && avoid.top - height_ - gap >= wa.top) y = avoid.top - height_ - gap;
         else y = avoid.bottom + gap;
+    }
+    if (vertical) {
+        const POINT p = place_beside(anchor, width_, height_, wa, avoid, MulDiv(4, int(dpi_), 96));
+        x = p.x;
+        y = p.y;
     }
     if (!tree_.empty()) {   // 候補の木は背景の無い窓で
         ShowWindow(hwnd_, SW_HIDE);
@@ -1081,7 +1087,13 @@ void KeyStrip::show(const u16& typed, bool fixed, const std::vector<bool>& mark,
     const int px = MulDiv(5, int(dpi_), 96), py = MulDiv(1, int(dpi_), 96);
     w_ = sz.cx + px * 2;
     h_ = tm.tmHeight + py * 2;
-    const int x = anchor.left - px, y = anchor.top - h_ - MulDiv(1, int(dpi_), 96);
+    int x = anchor.left - px, y = anchor.top - h_ - MulDiv(1, int(dpi_), 96);
+    MONITORINFO mi = {sizeof mi};
+    if (vertical && GetMonitorInfoW(MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST), &mi)) {
+        const POINT p = place_beside(anchor, w_, h_, mi.rcWork, RECT{}, MulDiv(4, int(dpi_), 96));
+        x = p.x;
+        y = p.y;
+    }
     apply_theme_window(hwnd_, stl, false);
     SetWindowPos(hwnd_, HWND_TOPMOST, x, y, w_, h_, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(hwnd_, nullptr, FALSE);    UpdateWindow(hwnd_);   // その場で描く (issue #91)
