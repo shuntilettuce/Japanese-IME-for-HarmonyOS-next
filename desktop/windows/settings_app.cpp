@@ -23,6 +23,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "../core/backup.h"
 #include "../core/clip_rules.h"
 #include "../core/flow.h"
 #include "../core/settings.h"
@@ -3246,6 +3247,120 @@ void cut_recent_log() {
 
 void show_settings();
 
+// ---------------- 設定・辞書・学習の書き出しと読み込み (core/backup.h、12/29 #105 の案) ----------------
+// 窓口は「書き出す…」「読み込む…」の 1 組。書き出すときに入れる分類をチェックで選ぶ (設定だけなら人に渡せる)
+enum { ID_EXPORT = 1900, ID_IMPORT, BK_PART0 = 1910, BK_SAVE = 1920 };
+HWND g_bk = nullptr;
+const unsigned BK_PARTS[] = {BACKUP_SETTINGS, BACKUP_DICT, BACKUP_LEARN, BACKUP_AI, BACKUP_APPS};
+const int BK_LABEL[] = {401, 402, 403, 404, 405};
+
+void bk_save() {
+    unsigned parts = 0;
+    for (int i = 0; i < 5; i++) if (IsDlgButtonChecked(g_bk, BK_PART0 + i) == BST_CHECKED) parts |= BK_PARTS[i];
+    if (!parts) return;
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    wchar_t path[MAX_PATH];
+    swprintf_s(path, parts == BACKUP_SETTINGS ? L"shunti-IME-settings-%04d%02d%02d" : L"shunti-IME-%04d%02d%02d", t.wYear, t.wMonth, t.wDay);
+    OPENFILENAMEW of = {};
+    of.lStructSize = sizeof(of);
+    of.hwndOwner = g_bk;
+    of.lpstrFilter = L"JSON (*.json)\0*.json\0";
+    of.lpstrFile = path;
+    of.nMaxFile = MAX_PATH;
+    of.lpstrDefExt = L"json";
+    of.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetSaveFileNameW(&of)) return;
+    HCURSOR old = SetCursor(LoadCursor(nullptr, IDC_WAIT));
+    const std::string b = make_backup(g_dir, parts);
+    const bool ok = !b.empty() && write_file_atomic(path, b);
+    SetCursor(old);
+    MessageBoxW(g_bk, T(ok ? 407 : 408), T(406), ok ? MB_ICONINFORMATION : MB_ICONWARNING);
+    if (ok) DestroyWindow(g_bk);
+}
+
+LRESULT CALLBACK bk_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    LRESULT dark = 0;
+    if (dark_proc_message(h, m, w, l, dark)) return dark;
+    if (m == WM_COMMAND) {
+        const int id = LOWORD(w);
+        if (id == IDCANCEL) DestroyWindow(h);
+        else if (id == BK_SAVE) bk_save();
+        else if (id >= BK_PART0 && id < BK_PART0 + 5) {
+            bool any = false;
+            for (int i = 0; i < 5; i++) any |= IsDlgButtonChecked(h, BK_PART0 + i) == BST_CHECKED;
+            EnableWindow(GetDlgItem(h, BK_SAVE), any);
+        }
+        return 0;
+    }
+    if (m == WM_CLOSE) { DestroyWindow(h); return 0; }
+    if (m == WM_DESTROY) { EnableWindow(g_wnd, TRUE); SetForegroundWindow(g_wnd); g_bk = nullptr; return 0; }
+    return DefWindowProcW(h, m, w, l);
+}
+
+void open_export() {
+    if (g_bk) { SetForegroundWindow(g_bk); return; }
+    static bool reg = false;
+    if (!reg) {
+        WNDCLASSEXW wc = {sizeof wc};
+        wc.lpfnWndProc = bk_proc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+        wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
+        wc.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101));
+        wc.lpszClassName = L"ShuntiImeExport";
+        RegisterClassExW(&wc);
+        reg = true;
+    }
+    RECT r = {0, 0, S(400), S(250)};
+    AdjustWindowRectExForDpi(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE, 0, g_dpi);
+    g_bk = CreateWindowExW(0, L"ShuntiImeExport", T(406), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+                           CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, g_wnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!g_bk) return;
+    HWND keep = g_wnd;
+    g_wnd = g_bk;
+    make(L"STATIC", T(400), 0, 10, 10, 380, 36, 0);
+    for (int i = 0; i < 5; i++) {
+        make(L"BUTTON", T(BK_LABEL[i]), BS_AUTOCHECKBOX | WS_TABSTOP, 20, 52 + i * 28, 370, 22, BK_PART0 + i);
+        if (BK_PARTS[i] != BACKUP_APPS) CheckDlgButton(g_bk, BK_PART0 + i, BST_CHECKED);
+    }
+    make(L"BUTTON", T(406), BS_DEFPUSHBUTTON | WS_TABSTOP, 270, 210, 120, 28, BK_SAVE);
+    g_wnd = keep;
+    apply_window_theme(g_bk);
+    EnableWindow(g_wnd, FALSE);
+    ShowWindow(g_bk, SW_SHOW);
+}
+
+void do_import() {
+    wchar_t path[MAX_PATH] = L"";
+    OPENFILENAMEW of = {};
+    of.lStructSize = sizeof(of);
+    of.hwndOwner = g_wnd;
+    of.lpstrFilter = L"JSON (*.json)\0*.json\0";
+    of.lpstrFile = path;
+    of.nMaxFile = MAX_PATH;
+    of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&of)) return;
+    std::string b;
+    if (!read_file(path, b)) { MessageBoxW(g_wnd, T(410), T(409), MB_ICONWARNING); return; }
+    // 何が置き換わるかを先に見せる (中身はまだ確かめていない。確かめるのは restore_backup)
+    std::wstring what;
+    for (int i = 0; i < 5; i++)
+        if (b.find(std::string("\"") + backup_part_name(BK_PARTS[i]) + "\"") != std::string::npos) what += std::wstring(L"・") + T(BK_LABEL[i]) + L"\n";
+    if (what.empty()) { MessageBoxW(g_wnd, T(410), T(409), MB_ICONWARNING); return; }
+    if (MessageBoxW(g_wnd, (std::wstring(T(411)) + L"\n\n" + what + L"\n" + T(412)).c_str(), T(409), MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) != IDOK) return;
+    HCURSOR old = SetCursor(LoadCursor(nullptr, IDC_WAIT));
+    const RestoreError e = restore_backup(g_dir, b);
+    SetCursor(old);
+    load_settings(g_dir / L"settings.json", g_s);
+    if (refresh_window_colors()) apply_window_theme(g_wnd);
+    show_settings();
+    if (e == RestoreError::None)
+        MessageBoxW(g_wnd, (std::wstring(T(413)) + L"\n" + (g_dir / BACKUP_BEFORE).wstring()).c_str(), T(409), MB_ICONINFORMATION);
+    else
+        MessageBoxW(g_wnd, T(e == RestoreError::WriteFailed ? 414 : 410), T(409), MB_ICONWARNING);
+}
+
 void build() {
     int y = 8;
     group(T(32), y, 89);
@@ -3301,6 +3416,8 @@ void build() {
     y += 148;
     make(L"BUTTON", T(124), BS_PUSHBUTTON | WS_TABSTOP, 10, y, 120, 25, ID_ADVANCED);
     make(L"BUTTON", T(125), BS_PUSHBUTTON | WS_TABSTOP, 138, y, 120, 25, ID_UPDATE);
+    make(L"BUTTON", T(415), BS_PUSHBUTTON | WS_TABSTOP, 266, y, 100, 25, ID_EXPORT);   // 書き出す… (12/29)
+    make(L"BUTTON", T(416), BS_PUSHBUTTON | WS_TABSTOP, 372, y, 100, 25, ID_IMPORT);   // 読み込む…
     y += 35;
 
     std::wstring about = std::wstring(L"shunti IME ") + VERSION;
@@ -3415,6 +3532,8 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
             else if (id == ID_ADVANCED) open_advanced();
             else if (id == ID_UPDATE) check_update(true);
+            else if (id == ID_EXPORT) open_export();
+            else if (id == ID_IMPORT) do_import();
             else if (id == ID_RECENT_FORGET) forget_recent_learning();
             else if (id == ID_LOG_CUT) cut_recent_log();
             else if (id == ID_LICENSE) {
