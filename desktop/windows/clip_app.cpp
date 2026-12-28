@@ -131,6 +131,14 @@ bool recording_on() {
     return !(x && x->type == json::Value::Bool && !x->b);
 }
 
+// 書き換え (clip_rules.json の enabled) がオンか。履歴を切っていても、書き換えのために常駐する (12/29)
+bool rewrite_on() {
+    cliprules::Rules r;
+    r.load(g_dir.parent_path() / L"clip_rules.json");
+    return r.enabled;
+}
+bool resident() { return recording_on() || rewrite_on(); }
+
 // ---------------------------------------------------------------- 保存 (clips.json)
 void save_index() {
     std::string o = "[\n";
@@ -585,26 +593,6 @@ bool to_clipboard(const Clip& c) {
     return ok;
 }
 
-// 書き換えた知らせ (通知の領域のふきだし。Windows 10 以降は通知として出る)。アイコンは出してすぐ消す
-void notify_rewrite(const std::vector<std::string>& applied, const std::wstring& result) {
-    NOTIFYICONDATAW n = {sizeof n};
-    n.hWnd = g_wnd;
-    n.uID = 7;
-    n.uFlags = NIF_ICON | NIF_TIP | NIF_INFO;
-    n.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101));
-    if (!n.hIcon) n.hIcon = LoadIconW(nullptr, IDI_INFORMATION);
-    wcsncpy_s(n.szTip, L"shunti IME", _TRUNCATE);
-    wcsncpy_s(n.szInfoTitle, T(372), _TRUNCATE);
-    std::wstring body;
-    for (size_t i = 0; i < applied.size() && i < 3; i++) body += L"・" + from_utf8(applied[i]) + L"\n";
-    body += result.size() > 120 ? result.substr(0, 120) + L"…" : result;
-    wcsncpy_s(n.szInfo, body.c_str(), _TRUNCATE);
-    n.dwInfoFlags = NIIF_NONE | NIIF_RESPECT_QUIET_TIME;
-    Shell_NotifyIconW(NIM_DELETE, &n);
-    Shell_NotifyIconW(NIM_ADD, &n);
-    SetTimer(g_wnd, 9, 20000, nullptr);   // 少し後にアイコンを消す (WM_TIMER の 9)
-}
-
 void hide() {
     g_pop = -1;
     ShowWindow(g_wnd, SW_HIDE);
@@ -849,6 +837,65 @@ void paint(HDC dc0) {
     DeleteDC(dc);
 }
 
+// 書き換えた知らせ。Windows の通知はゲーム中・集中モードで出ないので (12/29 ユーザー「通知が出てない」)、
+// 画面の右下に小さい窓を 4 秒だけ出す。前に出ず (WS_EX_NOACTIVATE)、クリックも通す
+const wchar_t* const NOTE_CLASS = L"shunti_clip_note";
+HWND g_note = nullptr;
+std::wstring g_note_text;
+
+LRESULT CALLBACK note_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_TIMER) { KillTimer(h, 1); ShowWindow(h, SW_HIDE); return 0; }
+    if (m == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        RECT rc;
+        GetClientRect(h, &rc);
+        const Colors k = colors();
+        HBRUSH bg = CreateSolidBrush(k.panel), br = CreateSolidBrush(k.border);
+        FillRect(dc, &rc, bg);
+        FrameRect(dc, &rc, br);
+        DeleteObject(bg);
+        DeleteObject(br);
+        RECT r = {rc.left + px(12), rc.top + px(10), rc.right - px(12), rc.bottom - px(10)};
+        const size_t nl = g_note_text.find(L'\n');
+        text_in(dc, r, g_note_text.substr(0, nl), g_font, k.accent, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+        r.top += px(24);
+        if (nl != std::wstring::npos) text_in(dc, r, g_note_text.substr(nl + 1), g_small, k.text, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+void notify_rewrite(const std::vector<std::string>& applied, const std::wstring& result) {
+    if (!g_note) {
+        WNDCLASSW wc{};
+        wc.lpfnWndProc = note_proc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = NOTE_CLASS;
+        wc.style = CS_DROPSHADOW;
+        RegisterClassW(&wc);
+        g_note = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED, NOTE_CLASS, L"", WS_POPUP,
+                                 0, 0, 1, 1, nullptr, nullptr, wc.hInstance, nullptr);
+        if (!g_note) return;
+        SetLayeredWindowAttributes(g_note, 0, 240, LWA_ALPHA);
+    }
+    std::wstring body;
+    for (size_t i = 0; i < applied.size() && i < 3; i++) body += L"・" + from_utf8(applied[i]) + L"\n";
+    body += result.size() > 90 ? result.substr(0, 90) + L"…" : result;
+    g_note_text = std::wstring(T(372)) + L"\n" + body;
+    // マウスのある画面の作業領域 (タスクバーを除く) の右下
+    POINT pt;
+    GetCursorPos(&pt);
+    MONITORINFO mi{sizeof mi};
+    GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY), &mi);
+    const int w = px(340), hgt = px(120);
+    SetWindowPos(g_note, HWND_TOPMOST, mi.rcWork.right - w - px(16), mi.rcWork.bottom - hgt - px(16), w, hgt, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(g_note, nullptr, TRUE);
+    UpdateWindow(g_note);
+    SetTimer(g_note, 1, 4000, nullptr);
+}
+
 void make_fonts() {
     if (g_font) DeleteObject(g_font);
     if (g_small) DeleteObject(g_small);
@@ -957,7 +1004,7 @@ void clear_unpinned() {
 LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_CLIPBOARDUPDATE:
-            if (!recording_on() && !IsWindowVisible(h)) { DestroyWindow(h); return 0; }   // 設定で切った: 常駐をやめる
+            if (!resident() && !IsWindowVisible(h)) { DestroyWindow(h); return 0; }   // 設定で切った: 常駐をやめる
             SetTimer(h, TIMER_READ, 150, nullptr);   // 続けて変わったら最後の 1 回だけ読む
             return 0;
         case WM_SHOWLIST: show_list(reinterpret_cast<HWND>(wp)); return 0;
@@ -971,14 +1018,6 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_TIMER:
-            if (wp == 9) {   // 書き換えの知らせのアイコンを消す
-                KillTimer(h, 9);
-                NOTIFYICONDATAW n = {sizeof n};
-                n.hWnd = h;
-                n.uID = 7;
-                Shell_NotifyIconW(NIM_DELETE, &n);
-                return 0;
-            }
             if (wp == TIMER_READ) {
                 KillTimer(h, TIMER_READ);
                 record();
@@ -988,13 +1027,13 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 KillTimer(h, TIMER_PASTE);
                 send_ctrl_v();
                 g_pasting = false;
-                if (!recording_on()) DestroyWindow(h);   // 記録しない設定なら、使い終わったら閉じる
+                if (!resident()) DestroyWindow(h);   // 記録しない設定なら、使い終わったら閉じる
             }
             return 0;
         case WM_ACTIVATE:
             if (LOWORD(wp) == WA_INACTIVE && IsWindowVisible(h) && !g_pasting) {
                 hide();
-                if (!recording_on()) DestroyWindow(h);
+                if (!resident()) DestroyWindow(h);
             }
             return 0;
         case WM_MOUSEMOVE: {
@@ -1113,7 +1152,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     if (g_dir.empty()) return 1;
     std::error_code ec;
     fs::create_directories(g_dir, ec);
-    if (!show && !recording_on()) return 0;   // 記録しない設定: 常駐しない
+    if (!show && !resident()) return 0;   // 記録も書き換えもしない設定: 常駐しない
 
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     gp::GdiplusStartupInput gsi;

@@ -355,7 +355,8 @@ STDMETHODIMP TextService::ActivateEx(ITfThreadMgr* tm, TfClientId cid, DWORD) {
     // クリップボードの履歴の記録と書き換え (常駐していなければ 1 回だけ起動)。書き換えは clip_rules.json の enabled (無ければオン)
     std::string cr;
     const bool rewrite = !read_file(user_dir() / L"clip_rules.json", cr) || cr.find("\"enabled\": false") == std::string::npos;
-    if (st.clip_history || rewrite) start_clip_listener();
+    clip_wanted_ = st.clip_history || rewrite;
+    if (clip_wanted_) start_clip_listener();
     return S_OK;
 }
 
@@ -2913,6 +2914,7 @@ bool TextService::is_secure_field(TfEditCookie ec, ITfContext* ctx) {
 }
 
 STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr* focus, ITfDocumentMgr*) {
+    if (clip_wanted_) start_clip_listener();   // 入れ直しなどで常駐が止まっていたら起こす (1 分に 1 回まで見る)
     PerfScope perf("set_focus");
     if (INPUT_LOG_ENABLED && composer_) composer_->log_simple("field", "");
     ComPtr<ITfContext> newctx;
