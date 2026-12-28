@@ -98,6 +98,10 @@ private:
     std::vector<TLine> tlines_;
     std::vector<TPath> tpaths_;
     std::vector<std::pair<float, float>> tdots_;   // 二股の印の位置
+    bool vfont_ = false;   // 今のフォントが縦書き用か
+    int phys_w() const { return vertical ? height_ : width_; }   // 窓の大きさ (縦書きは絵を回すので幅と高さが入れ替わる)
+    int phys_h() const { return vertical ? width_ : height_; }
+    void present(HDC wdc, HDC dc) const;
     int tree_w_ = 0, tree_h_ = 0, list_x_ = 0, lw_ = 0, lh_ = 0;   // lw_・lh_ = 候補の一覧の幅と高さ      // 帯の幅と高さ、候補の一覧の左 (選んでいる文節の下)
     HFONT tfont_ = nullptr, tsmall_ = nullptr, talt_ = nullptr;
     int row_h_ = 0, pad_ = 0, num_w_ = 0, width_ = 0, height_ = 0, footer_h_ = 0, notice_h_ = 0;
