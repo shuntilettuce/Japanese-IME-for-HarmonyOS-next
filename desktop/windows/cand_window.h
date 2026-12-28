@@ -20,6 +20,7 @@ public:
     ~CandWindow();
     // 重ねない四角 (打ったキーの帯。画面の座標、空なら無し)。窓が画面の下に入らず上に出す時に、帯とかぶっていた (12/10)
     RECT avoid = {};
+    bool vertical = false;   // 縦書きの欄: 字の下ではなく行の横に出す (vertical_pos.h)
     // anchor = 選んでいる文節の字の画面上の四角。owner = 入力欄の窓
     // sugg = 提案 (候補の上の 1 行。空なら出さない)
     // sugg = 提案 (いちばん下の行の左に札で並べる)。sugg_sel = 選んでいる提案 (-1 = 提案の列に入っていない)
@@ -113,6 +114,7 @@ public:
     void show(const u16& typed, bool fixed, const std::vector<bool>& mark, const RECT& anchor, HWND owner,
               const std::vector<float>& heat = {});
     RECT shown_rect() const;   // 出ている四角 (出ていなければ空)
+    bool vertical = false;     // 縦書きの欄: 字の上ではなく行の横に出す
     void move_y(int y);        // 縦の位置だけ動かす (候補の窓とかぶらないように)
     void hide();
     void destroy();
