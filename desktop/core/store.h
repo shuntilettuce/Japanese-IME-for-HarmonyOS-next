@@ -176,9 +176,9 @@ public:
     void remove(const u16& reading, const u16& word);
     // まとめて消す (読み, 表記)。消した数。保存は 1 回だけ
     int remove_many(const std::vector<std::pair<u16, u16>>& items);
-    // まとめて登録 (MS-IME の一覧の出力の形 / CSV / Mozc の TSV)。pack に入れる (空なら未収録)。(登録できた数, できなかった行の説明)
+    // まとめて登録 (MS-IME の一覧の出力の形 / CSV / Mozc の TSV / ATOK の単語ファイル)。pack に入れる (空なら未収録)。(登録できた数, できなかった行の説明)
     std::pair<int, std::vector<std::string>> import_text(const u16& text, const std::string& pack = "", bool trim_surface = true);
-    // MS-IME の品詞名から内部の品詞
+    // MS-IME・Mozc・ATOK の品詞名から内部の品詞
     static std::pair<std::string, std::string> pos_from_label(const u16& label);
     // 書き出し (MS-IME の「一覧の出力」と同じ形: 読み<TAB>語句<TAB>品詞)
     u16 export_text() const;
