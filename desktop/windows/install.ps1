@@ -126,22 +126,33 @@ function Invoke-AdminPart {
         foreach ($f in $Copy) { Remove-Item -LiteralPath (Join-Path $Dest ((Get-DestName $f) + '.new')) -Force -ErrorAction SilentlyContinue }
         throw
     }
-    Unregister-All
-    foreach ($f in $Copy) {
-        $name = Get-DestName $f
-        $to = Join-Path $Dest $name
-        Remove-OrRetire $to
-        Rename-Item -LiteralPath "$to.new" -NewName $name -Force
-        Unblock-File -LiteralPath $to -ErrorAction SilentlyContinue
-    }
-    # 前の版の音声入力の部品 (0.8.4 で使わなくなった。音素の辞書は初回に作る)。配布物に無ければ消す
-    foreach ($f in @('voice_trie.bin', 'voice_e1.bin', 'voice_e2ph.bin', 'voice_lex_ph.bin', 'voice_xs2l.bin')) {
-        $to = Join-Path $Dest $f
-        if (($Copy -notcontains $f) -and (Test-Path -LiteralPath $to)) { Remove-OrRetire $to }
-    }
-    foreach ($pair in (Get-Pairs)) {
-        $p = Invoke-Regsvr $pair
-        if ($p.ExitCode -ne 0) { throw "登録に失敗しました ($($pair.Dll): $($p.ExitCode))" }
+    try {
+        Unregister-All
+        foreach ($f in $Copy) {
+            $name = Get-DestName $f
+            $to = Join-Path $Dest $name
+            # 使用中のアプリの IME が写しの間に shunti_host を起動し直し、辞書をつかむので、差し替える直前に止める
+            Get-Process -Name 'shunti_host' -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue; [void]$_.WaitForExit(3000) }
+            Remove-OrRetire $to
+            Rename-Item -LiteralPath "$to.new" -NewName $name -Force
+            Unblock-File -LiteralPath $to -ErrorAction SilentlyContinue
+        }
+        # 前の版の音声入力の部品 (0.8.4 で使わなくなった。音素の辞書は初回に作る)。配布物に無ければ消す
+        foreach ($f in @('voice_trie.bin', 'voice_e1.bin', 'voice_e2ph.bin', 'voice_lex_ph.bin', 'voice_xs2l.bin')) {
+            $to = Join-Path $Dest $f
+            if (($Copy -notcontains $f) -and (Test-Path -LiteralPath $to)) { Remove-OrRetire $to }
+        }
+        foreach ($pair in (Get-Pairs)) {
+            $p = Invoke-Regsvr $pair
+            if ($p.ExitCode -ne 0) { throw "登録に失敗しました ($($pair.Dll): $($p.ExitCode))" }
+        }
+    } catch {
+        # 登録を外したまま終わらないように、今ある DLL を登録し直してから失敗を知らせる
+        foreach ($pair in (Get-Pairs)) {
+            $dll = Join-Path $Dest $pair.Dll
+            if (Test-Path -LiteralPath $dll) { try { [void](Invoke-Regsvr $pair) } catch {} }
+        }
+        throw
     }
     try {
         New-Item -Path $UninstallKey -Force | Out-Null
