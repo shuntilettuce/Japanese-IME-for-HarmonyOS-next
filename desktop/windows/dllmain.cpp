@@ -53,6 +53,8 @@ const GUID* const CATEGORIES[] = {
     &GUID_TFCAT_TIPCAP_COMLESS,
     &GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
     &GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+    // 候補を自分で描ける IME だけを読み込むアプリ (TF_TMAE_UIELEMENTENABLEDONLY) にも読み込まれるように (12/29 Edge・Firefox で読み込まれない報告)
+    &GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
 };
 
 std::wstring guid_str(const GUID& g) {
