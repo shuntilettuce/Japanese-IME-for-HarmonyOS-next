@@ -809,16 +809,19 @@ int main(int argc, char** argv) {
         Settings sb;
         const bool loaded = load_settings(work / "shortcut_kind_settings.json", sb);
         ok_line("press kind settings roundtrip", loaded && sb.shortcuts == kinds);
-        // 古い設定 (shortcuts_v 3) は元の割り当てをそのまま読み、Ctrl 長押しの既定だけを 1 回足す
+        // 古い設定 (shortcuts_v 3) は元の割り当てをそのまま読み、後から増えた既定だけを 1 回足す
         {
             std::ofstream f(work / "shortcut_old_settings.json");
             f << "{\"keymap\":\"msime\",\"shortcuts_v\":3,\"shortcuts\":[\"Ctrl+U=hiragana\",\"Ctrl+Shift+Space=voice_input\"]}\n";
         }
         Settings old;
         const bool old_loaded = load_settings(work / "shortcut_old_settings.json", old);
-        const bool old_ok = old_loaded && old.shortcuts.size() == 3 && old.shortcuts[0].first == "Ctrl+U" &&
+        const bool old_ok = old_loaded && old.shortcuts.size() == 6 && old.shortcuts[0].first == "Ctrl+U" &&
                             old.shortcuts[0].second == "hiragana" && old.shortcuts[1].first == "Ctrl+Shift+Space" &&
-                            old.shortcuts[2].first == press_kind_key("Ctrl", PressKind::Long) && old.shortcuts[2].second == "voice_input";
+                            old.shortcuts[2].first == press_kind_key("Ctrl", PressKind::Long) && old.shortcuts[2].second == "voice_input" &&
+                            old.shortcuts[3] == std::make_pair(std::string("Ctrl+Down"), std::string("seg_commit")) &&
+                            old.shortcuts[4] == std::make_pair(std::string("Ctrl+N"), std::string("seg_commit")) &&
+                            old.shortcuts[5] == std::make_pair(std::string("Ctrl+F7"), std::string("register_word"));
         ok_line("press kind old settings keep entries and add default", old_ok);
         save_settings(work / "shortcut_old_settings.json", old);
         Settings old2;
@@ -826,7 +829,7 @@ int main(int argc, char** argv) {
         ok_line("press kind old settings migration runs once", old2.shortcuts == old.shortcuts);
         std::string saved_text;
         if (std::ifstream f(work / "shortcut_old_settings.json", std::ios::binary); f) saved_text.assign(std::istreambuf_iterator<char>(f), {});
-        ok_line("press kind settings writes v4", saved_text.find("\"shortcuts_v\": 4") != std::string::npos);
+        ok_line("press kind settings writes v5", saved_text.find("\"shortcuts_v\": 5") != std::string::npos);
 
         const PressKey ctrl{SC_VK_CONTROL, false, false, false};
         const PressKey shift{SC_VK_SHIFT, false, false, false};
@@ -2041,6 +2044,84 @@ int main(int argc, char** argv) {
     keys(c, "tesutoyomi{sp}");
     expect("space = live top (userdict)", c.view().text, u"試験読語");
     keys(c, "{esc}{esc}");
+
+    {   // ---- 部分確定: 選んでいる文節までを確定して、残りは変換中のまま
+        auto check = [&](const char* name, bool ok, const std::string& note = "") {
+            printf("%s %s%s%s\n", ok ? "ok  " : "FAIL", name, note.empty() ? "" : ": ", note.c_str());
+            if (!ok) failures++;
+        };
+        auto key = [](Composer& c, Key k, bool shift = false) { KeyEvent e; e.key = k; e.shift = shift; c.press(e); };
+        Converter conv;
+        conv.open(lex.data(), lex.size(), model.data(), model.size(), 1);
+        conv.set_suggest(true);
+        auto type = [](Composer& c, const char* s) { for (; *s; s++) { KeyEvent k; k.ch = char16_t(*s); c.press(k); } };
+        fs::remove(work / "ud_commit.json");
+        fs::remove(work / "learn_commit.json");
+        UserDict dict(work / "ud_commit.json");
+        Learning learn(work / "learn_commit.json");
+        Composer c(&conv, &learn, &dict, work / "unk2.json");
+        c.options.cand_tree = true;
+        auto start = [&] {
+            type(c, "kyouhakaiginosiryouwotukurimasu");
+            key(c, Key::Space);
+            c.take_commit();
+            return c.view().text;
+        };
+        const u16 all = start();
+        const Span f0 = c.view().spans[0];
+        const u16 first = all.substr(0, size_t(f0.len));
+        const size_t n = c.view().spans.size();
+        key(c, Key::CommitSeg);
+        u16 got = c.take_commit();
+        check("commit front", got == first && c.converting() && c.view().text == all.substr(first.size()) && c.view().spans.size() == n - 1,
+              to_utf8(got) + " | " + to_utf8(c.view().text));
+        check("commit front focus", c.view().spans[0].kind == SpanKind::Focused && c.view().cand_open && !c.view().cands.empty());
+        bool tree_ok = !c.view().tree.empty();
+        int re = -1;
+        for (auto& t : c.view().tree) for (auto& w : t.main) { tree_ok = tree_ok && w.rs >= 0 && (re < 0 || w.rs == re); re = w.re; }
+        check("commit front tree", tree_ok && c.view().tree_rs == c.view().tree[0].main[0].rs);
+        // 残りの文節は、今までどおり選べる・全部確定できる
+        key(c, Key::Space);
+        const u16 rest = c.view().text;
+        key(c, Key::Enter);
+        check("commit front rest", c.take_commit() == rest && !c.composing());
+
+        // 2 つ目の文節を選んでいれば、そこまでを確定する
+        const u16 all2 = start();
+        key(c, Key::Right);
+        const Span f1 = c.view().spans[1];
+        key(c, Key::CommitSeg);
+        check("commit to focus", c.take_commit() == all2.substr(0, size_t(f1.start + f1.len)) && c.converting());
+        // Esc で残りだけが読みに戻る
+        key(c, Key::Escape);
+        check("commit front escape", c.composing() && !c.converting() && c.view().typed.find(u"きょう") == u16::npos, to_utf8(c.view().typed));
+        c.cancel();
+
+        // 1 つずつ最後まで
+        const u16 all3 = start();
+        u16 sum;
+        for (int i = 0; i < 20 && c.composing(); i++) { key(c, Key::CommitSeg); sum += c.take_commit(); }
+        check("commit one by one", sum == all3 && !c.composing(), to_utf8(sum));
+
+        // ↓ に割り当てたとき (shift つき): 候補を選び始めたら次の候補、そうでなければ部分確定
+        start();
+        key(c, Key::Down);
+        const int sel = c.view().cand_sel;
+        key(c, Key::CommitSeg, true);
+        check("down browses", c.take_commit().empty() && c.view().cand_sel == sel + 1);
+        key(c, Key::Right);
+        key(c, Key::CommitSeg, true);
+        check("down commits", !c.take_commit().empty() && c.converting());
+        c.cancel();
+
+        // 再変換の途中で一部を確定したら、Esc で元の文は戻さない (確定した分と二重になる)
+        c.start_reconvert(u"きょうはかいぎです", u"今日は会議です");
+        key(c, Key::CommitSeg);
+        const u16 part = c.take_commit();
+        key(c, Key::Escape);
+        check("commit front in reconvert", !part.empty() && c.take_commit().empty() && c.composing());
+        c.cancel();
+    }
 
     // ---- まとめて登録 (MS-IME の一覧の出力の形)・読みに記号と英数字
     {

@@ -17,6 +17,14 @@ inline const char* keymap_ctrl_chars(const std::string& keymap) {
     return "UIOPT";
 }
 
+// 版 5 で増えた既定 (古い設定にも 1 回だけ足す): 部分確定 (ATOK・MS-IME と同じ Ctrl+↓・Ctrl+N)・単語登録 (ATOK・MS-IME と同じ Ctrl+F7)
+inline std::vector<std::pair<std::string, std::string>> shortcuts_added_v5(const std::string& keymap) {
+    std::vector<std::pair<std::string, std::string>> out = {{"Ctrl+Down", "seg_commit"}};
+    if (keymap != "kotoeri") out.push_back({"Ctrl+N", "seg_commit"});
+    out.push_back({"Ctrl+F7", "register_word"});
+    return out;
+}
+
 // 既定のショートカットキーの一覧。ctrl は型ごとの 5 字、ctrl_space・muhenkan_off・reconvert が false の機能は
 // 入れない (古い settings.json を読み替えるときに、オフにしていた機能をそのままにするため)。
 inline std::vector<std::pair<std::string, std::string>> build_default_shortcuts(
@@ -51,6 +59,7 @@ inline std::vector<std::pair<std::string, std::string>> build_default_shortcuts(
         else if (keymap == "kotoeri") out.push_back({"Ctrl+Shift+R", "reconvert"});
         else out.push_back({"Henkan", "reconvert"});
     }
+    for (auto& p : shortcuts_added_v5(keymap)) out.push_back(p);
     return out;
 }
 

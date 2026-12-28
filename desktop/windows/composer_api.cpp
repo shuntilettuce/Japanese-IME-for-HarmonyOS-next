@@ -45,7 +45,7 @@ namespace {
 std::string key_name(const KeyEvent& ev) {
     if (ev.key == Key::Char) return to_utf8(u16(1, ev.ch));
     static const char* names[] = {"", "sp", "enter", "bs", "del", "esc", "left", "right", "up", "down", "home", "end", "tab",
-                                  "pgup", "pgdn", "f6", "f7", "f8", "f9", "f10", "henkan", "muhenkan", "eisu"};
+                                  "pgup", "pgdn", "f6", "f7", "f8", "f9", "f10", "henkan", "muhenkan", "eisu", "commit_seg"};
     return std::string("{") + (ev.shift ? "S-" : "") + names[int(ev.key)] + "}";
 }
 
