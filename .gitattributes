@@ -7,6 +7,8 @@ entry/src/main/resources/rawfile/*.base binary
 entry/src/main/resources/rawfile/*.bin binary
 # グライドの語の一覧も取り出すときに変えない (中身のハッシュと読み込みがずれる)
 entry/src/main/resources/rawfile/glide_*.tsv binary
+# 同じ読みの語を選び直す表
+desktop/data/kkc_context.bin binary
 android/gradlew text eol=lf
 *.bat text eol=crlf
 desktop/linux/tools/* text eol=lf

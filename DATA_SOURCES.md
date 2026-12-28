@@ -175,6 +175,12 @@ Transformer（標準 S9 約640万・正確 M5 約1580万・軽量 XS6 と PureXS
 - 異字同訓の書き分けの例文: 上の報告の用例の句（「客と会う時刻」など約1500句）ごとに、その句を使った新しい例文を Claude（Anthropic）で作り、読みを SudachiPy で確かめたもの（S9・PureXS2）。
 - 評価だけに使ったもの（学習には入れていない）: AJIMEE-Bench（CC BY-SA 3.0）、開発者本人の入力ログ（集計値のみ）。
 
+### 同じ読みの語を選び直す表（Windows 版）— CC BY-SA 4.0
+
+`desktop/data/kkc_context.bin`。Wikipedia日本語版（2026年12月のダンプ）の約230万文を SudachiPy + SudachiDict（Apache 2.0）で語に分け、
+同じ読みの語（約4650の読み）ごとに、前後に出やすい字の並びと語を学んだもの。文そのものは入っていない。
+表示: "Wikipedia contributors, Japanese Wikipedia"。作り方は [tools/context_words](./tools/context_words/README.md)。
+
 ### 辞書 shuntorge — 辞書ファイル全体は CC BY-SA 4.0（独自部分は単独では MIT）
 
 下の表の Wikipedia日本語版と JMdict/EDICT の部分が CC BY-SA 4.0 のため、`kkc_lex.bin` 全体を CC BY-SA 4.0 で配布している。

@@ -2552,6 +2552,7 @@ void layernorm(const float* x, int T, int d, const float* w, const float* b, flo
 
 #include "voice_ph.inc"   // 音声入力 (β) の音素の入口 (kkc_convert_phones)
 #include "pos_voice.h"
+#include "context_words.h"
 // 12/09: 音素の辞書 (voice_lex_ph.bin) を普通の辞書 (kkc_lex.bin、版 1) から作る。shuntllim の make_lex_ph.py と同じ結果 (バイト単位で一致)。
 // 読みを語ごとに発音の正規のかなに直し (phon.py の spoken・g2p・p2k)、新しい読みの順に並べ替える。語・表記・コスト・接続の表は元のまま
 namespace vph {
@@ -4089,6 +4090,48 @@ std::vector<ustr> date_candidates(const ustr& r) {
 // ---------------------------------------------------------------- M5: 個人化 (学習側のラティス kkcnative2 の add_variant_edges・style_marks と同じ決まり)
 static const int32_t VAR_PENALTY = 300;   // 足した書き方の候補のコストの上乗せ (辞書だけのドラフトは元の書き方のまま)
 
+// 同じ読みの語の選び直し (context_words.h)。1 位の経路の語ごとに、前後の文字列からの点数が 1 位の語より高い同じ読みの語の点を上げる
+static context_words::Table g_context_words;
+KKC_API int kkc_set_context_words(const void* data, size_t size) { return g_context_words.open(data, size) ? 1 : 0; }
+
+static void prefer_by_context(kkc_engine* e, std::vector<Edge>& E, const ustr& r, const ustr& ctx, const ustr& right) {
+    // 点数の差が MARGIN 以下なら何もしない (手がかりが弱いとき)。超えた分の WEIGHT 倍を足す。AJIMEE-Bench と Wikipedia の文 500 で選んだ
+    constexpr float MARGIN = 1.0f, WEIGHT = 1.5f;
+    // 1 位の語が左の文脈にそのまま出てくるときは、モデルがそれをまねただけのことがある (前の行に 後世 があると、次の行の こうせい も
+    // 後世 になる) ので、手がかりを重く見る。前の文に同じ語がある Wikipedia の 200 文では、1 文も悪くならなかった
+    constexpr float COPIED_MARGIN = 0.5f, COPIED_WEIGHT = 3.0f;
+    if (g_context_words.empty()) return;
+    std::vector<float>& u = e->last_u;
+    std::vector<ustr> res;
+    std::vector<SegInfo> segs;
+    if (!nbest(e->lex, E, int(r.size()), u.data(), e->m.beta, e->m.gamma, 1, 1, res, &segs)) return;
+    const ustr& top = res[0];
+    size_t at = 0;
+    int s = 0;
+    context_words::Table::Group g;
+    std::vector<uint32_t> fs;
+    std::vector<float> score;
+    for (const SegInfo& sg : segs) {
+        const size_t begin = at;
+        const int s0 = s;
+        for (int l = 0; at < top.size() && l < sg.l16; at++) l += top[at] >= 0x10000 ? 2 : 1;
+        s = sg.e;
+        if (sg.e - s0 < 2 || !g_context_words.find(r.substr(size_t(s0), size_t(sg.e - s0)), g)) continue;
+        const auto index = [&](const ustr& w) { return size_t(std::find(g.surfaces.begin(), g.surfaces.end(), w) - g.surfaces.begin()); };
+        const size_t now = index(top.substr(begin, at - begin));
+        if (now == g.surfaces.size()) continue;
+        context_words::features(ctx + top.substr(0, begin), top.substr(at) + right, fs);
+        context_words::Table::score(g, fs, score);
+        const bool copied = ctx.find(g.surfaces[now]) != ustr::npos;
+        const float margin = copied ? COPIED_MARGIN : MARGIN, weight = copied ? COPIED_WEIGHT : WEIGHT;
+        for (size_t i = 0; i < E.size(); i++) {
+            if (E[i].s != s0 || E[i].e != sg.e || E[i].kind != K_DICT) continue;
+            const size_t k = index(E[i].surf);
+            if (k < g.surfaces.size() && score[k] - score[now] > margin) u[i] += weight * (score[k] - score[now] - margin);   // 点の単位はコスト 1000 = 1
+        }
+    }
+}
+
 static int count_bucket(int n) { return n <= 0 ? 0 : n == 1 ? 1 : n == 2 ? 2 : n <= 4 ? 3 : n <= 9 ? 4 : n <= 19 ? 5 : 6; }
 static int rate_bucket(double s) { return s < .2 ? 1 : s < .4 ? 2 : s < .6 ? 3 : s < .8 ? 4 : 5; }
 
@@ -4476,6 +4519,7 @@ KKC_API int kkc_convert(kkc_engine* e, const uint16_t* ctx, int nctx, const uint
         e->ro.rd = r;   // 表記の表の左の文脈 (読みの前の字・左の文脈の最後の字) に使う
         e->ro.left = nctx > 0 ? char32_t(ctx[nctx - 1]) : 0;
         scores(e, rstart, n, E, e->last_u);
+        prefer_by_context(e, E, r, from16(ctx, size_t(nctx)), from16(rctx.data(), rctx.size()));
         if (e->typo_bias != 0)
             for (size_t i = 0; i < E.size(); i++)
                 if (E[i].kind == K_TYPO) e->last_u[i] -= e->typo_bias;
