@@ -2854,7 +2854,22 @@ u16 Composer::reading_of(const u16& text) const {
         for (auto& e : dict_->entries())
             if (e.word == text && e.pos != "abbrev" && e.pos != "kaomoji") { r = e.reading; break; }
     }
-    if (kanji && r.empty() && conv_) r = conv_->reading_of(text);
+    if (kanji && r.empty() && conv_) {
+        // 辞書の道の候補 (先頭がいちばん安い道)。いちばん安い道の読みを変換して元の表記が候補に出るならそれを採る。
+        // 出ないときだけ、ほかの読みを変換して、元の表記がいちばん上に出る読みを採る (市場 → しじょう・いちば をモデルで選ぶ。12/29)。
+        // 両方の読みで元の表記が出るときは、辞書の道を信じる (入れた を はいれた と読まない)
+        const std::vector<u16> rs = conv_->readings_of(text);
+        int best = INT32_MAX;
+        for (size_t k = 0; k < rs.size(); k++) {
+            const Conversion c = conv_->convert(u16(), rs[k], 30);
+            const auto it = std::find(c.cands.begin(), c.cands.end(), text);
+            const int rank = it == c.cands.end() ? 1000 : int(it - c.cands.begin());
+            if (rank < best) { best = rank; r = rs[k]; }
+            if (k == 0 && rank < 1000) break;
+            if (rank == 0) break;
+        }
+        if (r.empty() && !rs.empty()) r = rs[0];
+    }
     reading_memo_ = {text, r};
     return r;
 }

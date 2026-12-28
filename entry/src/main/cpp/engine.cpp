@@ -5365,6 +5365,22 @@ KKC_API int kkc_reading_of(kkc_engine* e, const uint16_t* text, int n, uint16_t*
     }
     std::u16string r;
     for (size_t k = path.size(); k-- > 0;) r += path[k]->read;
+    // 読みの候補: いちばん安い道と、その道の語を 1 つだけ同じ区間の別の読みに替えた道 (市場 → しじょう・いちば)。
+    // どれを採るかは呼ぶ側がモデルで決める (12/29、#104 の作りに足した)。改行で区切る
+    std::vector<std::u16string> alts{r};
+    for (size_t k = path.size(); k-- > 0 && alts.size() < 8;) {
+        std::u16string head, tail;
+        for (size_t j = path.size(); j-- > k + 1;) head += path[j]->read;
+        for (size_t j = k; j-- > 0;) tail += path[j]->read;
+        for (const Arc& a : from[size_t(path[k]->s)]) {
+            if (a.e != path[k]->e || a.read == path[k]->read) continue;
+            std::u16string x = head + a.read + tail;
+            if (std::find(alts.begin(), alts.end(), x) == alts.end()) alts.push_back(std::move(x));
+            if (alts.size() >= 8) break;
+        }
+    }
+    r.clear();
+    for (size_t k = 0; k < alts.size(); k++) r += (k ? u"\n" : u"") + alts[k];
     if (int(r.size()) > cap) return 0;
     for (size_t k = 0; k < r.size(); k++) out[k] = uint16_t(r[k]);
     return int(r.size());
