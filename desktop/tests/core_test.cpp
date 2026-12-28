@@ -1220,6 +1220,25 @@ int main(int argc, char** argv) {
     c.options.live_commit = false;   // リアルタイム確定は下でまとめて試す
     c.set_rephrase(&syn, &proof);
 
+    // ---- 予測を増やしても インスト (ボーカル無しの曲) を塞がない・丸数字は 1 位にしない (12/28)
+    {
+        auto first_two = [&](const char* k, const char16_t* want) {
+            keys(c, k);
+            const View& v = c.view();
+            int at = -1;
+            for (size_t i = 0; i < v.cands.size(); i++) if (v.cands[i] == want) { at = int(i); break; }
+            const u16 top = v.cands.empty() ? u16() : v.cands[0];
+            printf("     %s: %s at %d (top %s)\n", k, u8(want).c_str(), at, u8(top).c_str());
+            keys(c, "{esc}{esc}{esc}");
+            c.take_commit();
+            return std::make_pair(at, top);
+        };
+        auto a = first_two("insuto", u"インスト");
+        if (a.first < 0 || a.first > 2) { printf("FAIL insuto kept\n"); failures++; } else printf("ok   insuto kept\n");
+        auto b = first_two("maruiti{sp}", u"①");
+        auto d = first_two("iti{sp}", u"①");
+        if (b.first <= 0 || d.first == 0) { printf("FAIL circled not top\n"); failures++; } else printf("ok   circled not top\n");
+    }
     // ---- 隠した語: 文の途中・文節の候補にも出さない (12/27 ブログの報告「愛はあるじゃないか」)
     {
         learning.hide_manual(u"あい", u"愛");
