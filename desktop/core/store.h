@@ -193,6 +193,11 @@ public:
     void rename_pack(const std::string& from, const std::string& to);
     // パックを無くす。with_words なら中の語も消し、そうでなければ未収録に戻す。対象の語の数
     int remove_pack(const std::string& name, bool with_words);
+    // 辞書の同期 (dict_sync.h) 用: ファイルを読めたか (無いときも true)
+    bool loaded() const { return loaded_; }
+    // 全部の語を入れ替えて保存する。expected (呼ぶ側が見た version()) の後に、ほかで書き換わっていれば何もせず Changed
+    enum class Replace { Ok, Changed, Failed };
+    Replace replace_all(const std::vector<Entry>& next, uint32_t expected);
     std::vector<Form> engine_forms() const;
     // 英字の語 (表記が英字・数字・間の空白だけ): (小文字・空白なしの綴り, 表記)
     // 版ごとに作り直して持っておく (打つたびに全部の語を見ないように。2026-11-18 10 万語の辞書)
@@ -203,7 +208,7 @@ public:
     uint32_t version() const { return version_; }
 
 private:
-    void save();
+    bool save();
     // 読み・表記をそろえて形を確かめる。よければ空を返して out に入れる (重なりは見ない)
     std::string make_entry(const u16& reading, const u16& word, const std::string& pos, const std::string& group, const std::string& pack, Entry& out,
                            bool trim_surface = true) const;

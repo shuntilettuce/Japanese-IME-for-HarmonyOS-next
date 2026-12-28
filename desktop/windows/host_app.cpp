@@ -15,6 +15,7 @@
 #include "../core/composer_wire.h"
 #include "../core/layout.h"
 #include "composer_api.h"
+#include "dict_sync_win.h"
 #include "globals.h"
 #include "host_proto.h"
 #include "input_log.h"
@@ -400,6 +401,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     std::thread([] {
         std::lock_guard<std::mutex> lock(g_core_mu);
         refresh_engine();
+    }).detach();
+    // 辞書の同期 (設定で同期ファイルを選んだときだけ働く)
+    std::thread([] {
+        dict_sync_win::loop(user_dir(), [](const std::function<void()>& write) {
+            std::lock_guard<std::mutex> lock(g_core_mu);
+            write();
+        });
     }).detach();
     std::thread(voice_hook_thread).detach();
     // 版つきの名前のパイプ (すでに入っている古い DLL 用): その版の形で話す

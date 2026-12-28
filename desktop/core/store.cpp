@@ -1271,8 +1271,8 @@ void UserDict::remove(const u16& reading, const u16& word) {
     save();
 }
 
-void UserDict::save() {
-    if (!loaded_) return;
+bool UserDict::save() {
+    if (!loaded_) return false;
     version_++;
     // 1 語 1 行 (手で読み書きしやすく。1 行に全部つなげていて見にくかった。ブログの報告 2026-10-18)
     std::string o = "[\n";
@@ -1285,7 +1285,16 @@ void UserDict::save() {
              (e.pack.empty() ? std::string() : ",\"k\":" + json::quote(e.pack)) + "}";
     }
     o += entries_.empty() ? "]\n" : "\n]\n";
-    if (write_file_atomic(file_, o)) stamp_of(file_, stamp_);
+    if (!write_file_atomic(file_, o)) return false;
+    stamp_of(file_, stamp_);
+    return true;
+}
+
+UserDict::Replace UserDict::replace_all(const std::vector<Entry>& next, uint32_t expected) {
+    refresh();
+    if (version_ != expected) return Replace::Changed;
+    entries_ = next;
+    return save() ? Replace::Ok : Replace::Failed;
 }
 
 std::vector<UserDict::Form> UserDict::engine_forms() const {

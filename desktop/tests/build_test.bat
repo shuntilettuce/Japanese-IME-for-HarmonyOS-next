@@ -10,6 +10,9 @@ call "%VCVARS%\vcvars64.bat" >nul || exit /b 1
 set ROOT=%~dp0..\..
 set OUT=%~dp0..\build\test
 if not exist "%OUT%" mkdir "%OUT%"
+rem 辞書の同期 (dict_sync.h)
+cl /nologo /O2 /EHsc /std:c++17 /utf-8 /W3 /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /Fo"%OUT%\\" /Fe"%OUT%\dict_sync_test.exe" "%~dp0dict_sync_test.cpp" "%ROOT%\desktop\core\store.cpp" "%ROOT%\desktop\core\text.cpp" >nul || exit /b 1
+"%OUT%\dict_sync_test.exe" "%OUT%\dswork" || (echo FAIL dict_sync_test & exit /b 1)
 cl /nologo /c /O2 /EHsc /std:c++17 /utf-8 /W3 /arch:AVX2 /Fo"%OUT%\engine_avx2.obj" "%ROOT%\entry\src\main\cpp\engine_avx2.cpp" || exit /b 1
 cl /nologo /O2 /EHsc /std:c++17 /utf-8 /W3 /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /I"%ROOT%\entry\src\main\cpp" /Fo"%OUT%\\" /Fe"%OUT%\core_test.exe" ^
   "%~dp0core_test.cpp" "%ROOT%\desktop\core\text.cpp" "%ROOT%\desktop\core\romaji.cpp" "%ROOT%\desktop\core\store.cpp" ^
