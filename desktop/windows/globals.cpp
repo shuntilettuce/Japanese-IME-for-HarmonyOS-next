@@ -116,6 +116,7 @@ Core::Core()
         std::string t;
         if (read_file(dir_ / L"kkc_synonyms.tsv", t)) synonyms.load(t);
         if (read_file(dir_ / L"kkc_proof.tsv", t)) proof.load(t);
+        if (read_file(dir_ / L"kkc_homophones.tsv", t)) homophones.load(t);
     }
     settings.refresh();
     use_model(settings.get().model, settings.get().dict);
@@ -230,8 +231,13 @@ void open_clip_history() {
 }
 
 void start_clip_listener() {
-    static LONG tried = 0;   // プロセスに 1 回だけ
-    if (InterlockedExchange(&tried, 1)) return;
+    // 前はプロセスに 1 回だけで、入れ直しで止まった常駐が、開いているアプリからは起き直さなかった (12/29 「効かない時がある」)。
+    // 今は 1 分に 1 回まで見て、止まっていれば起こす
+    static volatile LONGLONG last = 0;
+    const LONGLONG now = LONGLONG(GetTickCount64());
+    const LONGLONG prev = last;
+    if (prev && now - prev < 60000) return;
+    if (InterlockedCompareExchange64(&last, now, prev) != prev) return;
     if (HANDLE m = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\shunti_clip")) { CloseHandle(m); return; }   // もう常駐している
     if (in_package()) return;   // ストア形式のアプリの中から起動すると、起動したプロセスの書き込みもアプリ専用の写しにリダイレクトされる
     // 管理者として動くアプリ・サンドボックス (AppContainer) の中からは起動しない (記録するのは普通の権限の 1 つだけ)

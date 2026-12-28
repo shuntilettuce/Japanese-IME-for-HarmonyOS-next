@@ -190,6 +190,7 @@ Core::Core() : learning(user_dir() / "learned.json"), dict(user_dir() / "userdic
     std::string t;   // 言い換えと校正の表 (辞書と同じフォルダ。無ければ使わない)
     if (read_file(dir_ / "kkc_synonyms.tsv", t)) synonyms.load(t);
     if (read_file(dir_ / "kkc_proof.tsv", t)) proof.load(t);
+    if (read_file(dir_ / "kkc_homophones.tsv", t)) homophones.load(t);
 }
 
 void Core::use_model(const std::string& name) {
@@ -225,6 +226,7 @@ ShuntiState::ShuntiState(ShuntiEngine* engine, fcitx::InputContext* ic)
     composer_.flow = &engine->core().flow;
     composer_.set_style_log(&engine->core().style);
     composer_.set_rephrase(&engine->core().synonyms, &engine->core().proof);
+    composer_.set_homophones(&engine->core().homophones);
     // 変換の文脈 = 入力欄のカーソルの左 (アプリが教えてくれるときだけ。教えてくれなければこれまでに確定した文を使う)
     composer_.set_context_provider([this]() -> u16 {
         if (!ic_->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText)) return {};

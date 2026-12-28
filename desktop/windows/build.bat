@@ -32,6 +32,7 @@ xcopy /D /Y /Q "%ROOT%\entry\src\main\resources\rawfile\kkc_variants.tsv" "%DIST
 xcopy /D /Y /Q "%ROOT%\entry\src\main\resources\rawfile\kkc_register.bin" "%DIST%\" >nul
 xcopy /D /Y /Q "%ROOT%\entry\src\main\resources\rawfile\kkc_synonyms.tsv" "%DIST%\" >nul
 xcopy /D /Y /Q "%ROOT%\entry\src\main\resources\rawfile\kkc_proof.tsv" "%DIST%\" >nul
+xcopy /D /Y /Q "%ROOT%\entry\src\main\resources\rawfile\kkc_homophones.tsv" "%DIST%\" >nul
 rem light / high conversion models (models\, fetched by tools\fetch_ai_assets.py; optional)
 if exist "%ROOT%\models\kkc_model_light.bin" xcopy /D /Y /Q "%ROOT%\models\kkc_model_light.bin" "%DIST%\" >nul
 if exist "%ROOT%\models\kkc_model_s2.bin" copy /Y "%ROOT%\models\kkc_model_s2.bin" "%DIST%\" >nul

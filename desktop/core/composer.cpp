@@ -1505,6 +1505,7 @@ void Composer::update_live() {
     perf_mark("live_convert");
     live_paths_ = c.paths;
     apply_learned_words(c, conv_ctx());
+    fix_homophones(conv_ctx(), c);
     drop_hidden(kana_, c);
     perf_mark("live_learned");
     live_words_ = c.words;
@@ -2160,6 +2161,21 @@ std::vector<Word> Composer::split_compounds(const std::vector<Word>& words) cons
     return out;
 }
 
+// 取り違えやすい同じ読みの語を表で選び直す (12/29、#109 の案)。直した文を 1 位に、元の文を 2 位に。語の区切りは字数が同じなので保つ
+void Composer::fix_homophones(const u16& ctx, Conversion& c) {
+    if (!homo_ || homo_->empty() || c.cands.empty()) return;
+    const u16 fixed = homo_->apply(ctx, c.cands[0]);
+    if (fixed == c.cands[0] || fixed.size() != c.cands[0].size()) return;
+    size_t at = 0;
+    for (auto& w : c.words) {
+        if (at + w.surface.size() > fixed.size()) break;
+        w.surface = fixed.substr(at, w.surface.size());
+        at += w.surface.size();
+    }
+    c.cands.erase(std::remove(c.cands.begin() + 1, c.cands.end(), fixed), c.cands.end());
+    c.cands.insert(c.cands.begin(), fixed);
+}
+
 // 隠した語を含む文の候補を外す。1 位の語の並びに隠した語があれば 1 位も外し、語の並びは捨てる (固めない)
 void Composer::drop_hidden(const u16& reading, Conversion& c) {
     if (!learning_ || c.cands.empty()) return;
@@ -2190,6 +2206,7 @@ std::vector<Composer::Seg> Composer::convert_phrases(const u16& ctx, const u16& 
     if (conv_) prime_keys(reading);
     Conversion c = conv_ ? conv_->convert(ctx, reading, kCandidates) : Conversion();
     last_tree_ = std::move(c.tree);
+    fix_homophones(ctx, c);
     if (whole) {
         Conversion w;
         w.cands = c.cands;

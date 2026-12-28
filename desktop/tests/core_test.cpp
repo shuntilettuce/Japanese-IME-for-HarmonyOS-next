@@ -1223,6 +1223,36 @@ int main(int argc, char** argv) {
     c.options.live_commit = false;   // リアルタイム確定は下でまとめて試す
     c.set_rephrase(&syn, &proof);
 
+    // ---- 取り違えやすい同じ読みの語の表 (kkc_homophones.tsv、12/29 #109 の例文)
+    {
+        Homophones homo;
+        {
+            std::ifstream f(fs::path(argv[1]).parent_path() / "kkc_homophones.tsv", std::ios::binary);
+            homo.load(std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()));
+        }
+        c.set_homophones(&homo);
+        struct { const char* k; const char16_t* want; } t[] = {
+            {"genkouwokouseisuru", u"原稿を校正する"},
+            {"kouseimisugamitukatta", u"校正ミスが見つかった"},
+            {"kizinokouseiwokimeru", u"記事の構成を決める"},
+            {"genkouwosaikouseisita", u"原稿を再構成した"},
+            {"kazokukouseiwooshietekudasai", u"家族構成を教えてください"},
+            {"genkounokouseiwokangaeru", u"原稿の構成を考える"},
+            {"genkouwoizisuru", u"現行を維持する"},
+            {"genkounomamakeisaisuru", u"原稿のまま掲載する"},
+            {"genkounosisutemunokouseiwokangaeru", u"現行のシステムの構成を考える"},
+        };
+        int bad = 0;
+        for (auto& x : t) {
+            keys(c, x.k);
+            const u16 got = c.view().cands.empty() ? u16() : c.view().cands[0];
+            if (got != x.want) { printf("     homophone %s: %s (want %s)\n", x.k, u8(got).c_str(), u8(x.want).c_str()); bad++; }
+            keys(c, "{esc}{esc}{esc}");
+            c.take_commit();
+        }
+        if (bad) { printf("FAIL homophones %d\n", bad); failures++; } else printf("ok   homophones %d\n", int(sizeof t / sizeof t[0]));
+        c.set_homophones(nullptr);
+    }
     // ---- 予測を増やしても インスト (ボーカル無しの曲) を塞がない・丸数字は 1 位にしない (12/28)
     {
         auto first_two = [&](const char* k, const char16_t* want) {
