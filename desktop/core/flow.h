@@ -46,6 +46,6 @@ void forget_all(const std::filesystem::path& dir);
 // AI学習で育てた中身 (どのモデルの分も) だけを消す
 void forget_ai_learn(const std::filesystem::path& dir);
 // since (秒) 以降の、種類が kinds に入っている控え (recent_add の種類の字) を元に戻す。戻した件数を返す
-int forget_recent(const std::filesystem::path& dir, long long since, const std::string& kinds = "LHSFC");
+int forget_recent(const std::filesystem::path& dir, long long since, const std::string& kinds = "LHSFCU");
 
 }  // namespace shunti

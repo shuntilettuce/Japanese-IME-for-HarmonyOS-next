@@ -19,7 +19,8 @@
 #include "strings.h"
 #include "voice_target.h"
 
-// 試験用: 設定のフォルダに layout_trace.on があるときだけ、配列が受け取ったキーと時刻を layout_trace.txt に書く
+#ifdef SHUNTI_INPUT_LOG
+// 試験用 (デバッグ版だけ): 設定のフォルダに layout_trace.on があるときだけ、配列が受け取ったキーと時刻を layout_trace.txt に書く
 static void layout_trace(const char* op, const std::string& k, uint64_t t) {
     static int on = -1;
     if (on < 0) { std::error_code ec; on = std::filesystem::exists(shunti::win::user_dir() / L"layout_trace.on", ec) ? 1 : 0; }
@@ -29,6 +30,9 @@ static void layout_trace(const char* op, const std::string& k, uint64_t t) {
     fprintf(f, "%llu %s %s\n", (unsigned long long)t, op, k.c_str());
     fclose(f);
 }
+#else
+static void layout_trace(const char*, const std::string&, uint64_t) {}
+#endif
 
 // 配列の同時押しの判定に使う時刻 (ms)。GetTickCount64 は約 16ms 刻みで重なりを測るには粗いので、性能カウンタで
 static uint64_t layout_now_ms() {

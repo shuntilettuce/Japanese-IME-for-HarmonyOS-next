@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "store.h"
+#include "unknown_words.h"
 
 namespace shunti {
 
@@ -201,6 +202,7 @@ int forget_recent(const std::filesystem::path& dir, long long since, const std::
     std::vector<Learning::Undo> us;
     std::vector<std::pair<u16, std::array<float, 2>>> ss;
     std::vector<std::pair<u16, u16>> fs_;
+    std::vector<UnknownWordLearner::Undo> uw;
     std::string kept;
     int n = 0;
     size_t st = 0;
@@ -224,6 +226,7 @@ int forget_recent(const std::filesystem::path& dir, long long since, const std::
                            f.size() == 8 ? from_utf8(f[7]) : u16(), f.size() == 8 ? to_int(f[6].c_str()) : 0});
         else if (f.size() == 5 && f[1] == "S") ss.push_back({from_utf8(f[2]), {std::strtof(f[3].c_str(), nullptr), std::strtof(f[4].c_str(), nullptr)}});
         else if (f.size() == 4 && f[1] == "F") fs_.push_back({from_utf8(f[2]), from_utf8(f[3])});
+        else if (f.size() == 7 && f[1] == "U") uw.push_back({from_utf8(f[2]), from_utf8(f[3]), to_int(f[4].c_str()), f[5] == "1", to_int(f[6].c_str())});
         else if (f.size() != 5 || f[1] != "C") continue;   // C は行を捨てるだけ
         n++;
     }
@@ -235,6 +238,10 @@ int forget_recent(const std::filesystem::path& dir, long long since, const std::
     fl.load(dir / L"flow.tsv");
     for (auto& [k, v] : fs_) fl.unbump(k, v);
     fl.save();
+    std::reverse(uw.begin(), uw.end());
+    UnknownWordLearner words(dir / L"unknown_words.json");
+    words.unrecord(uw);
+    words.save();
     write_file_atomic(dir / RECENT_FILE, kept);
     return n;
 }

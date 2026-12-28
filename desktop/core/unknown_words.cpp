@@ -262,6 +262,12 @@ void UnknownWordLearner::evict_weakest() {
     entries_.erase(entries_.begin() + long(victim));
 }
 
+// 足した分を「最近の学習の控え」に残す (inferred・level は足す前の値)
+void UnknownWordLearner::note_recent(const u16& reading, const u16& surface, int add, bool inferred, Confidence level) {
+    if (!enabled()) return;
+    recent_add(file_.parent_path(), {"U", to_utf8(reading), to_utf8(surface), std::to_string(add), inferred ? "1" : "0", std::to_string(int(level))});
+}
+
 // 読みと表記の回数を増やす。読みが無ければ作り、上限なら弱い読みを追い出す。
 // 表記が上限に達している読みでは、新しい表記を足さずに捨てる。
 void UnknownWordLearner::bump(const u16& reading, const u16& surface, int add, bool inferred, Confidence level) {
@@ -273,6 +279,7 @@ void UnknownWordLearner::bump(const u16& reading, const u16& surface, int add, b
     }
     for (auto& s : e->surfaces) {
         if (s.word != surface) continue;
+        note_recent(reading, surface, add, s.inferred, s.level);
         s.count += add;
         if (inferred) s.inferred = true;
         if (level != Confidence::None) s.level = level;
@@ -280,6 +287,7 @@ void UnknownWordLearner::bump(const u16& reading, const u16& surface, int add, b
         return;
     }
     if (e->surfaces.size() >= MAX_SURFACES_PER_KEY) return;
+    note_recent(reading, surface, add, false, Confidence::None);
     e->surfaces.push_back({surface, add, inferred, level});
     dirty_ = true;
 }
@@ -295,11 +303,13 @@ void UnknownWordLearner::offer_quasi(const u16& reading, const u16& surface, Con
     for (auto& s : e->surfaces) {
         if (s.word != surface) continue;
         if (s.inferred || s.count >= LEARN_THRESHOLD) return;
+        if (s.count <= 0 || s.level != level) note_recent(reading, surface, s.count <= 0 ? 1 - s.count : 0, s.inferred, s.level);
         if (s.count <= 0) { s.count = 1; dirty_ = true; }
         if (s.level != level) { s.level = level; dirty_ = true; }
         return;
     }
     if (e->surfaces.size() >= MAX_SURFACES_PER_KEY) return;
+    note_recent(reading, surface, 1, false, Confidence::None);
     e->surfaces.push_back({surface, 1, false, level});
     dirty_ = true;
 }
@@ -710,6 +720,24 @@ bool UnknownWordLearner::forget(const u16& reading, const u16& surface) {
     version_++;
     if (e->surfaces.empty()) entries_.erase(entries_.begin() + (e - entries_.data()));
     return true;
+}
+
+void UnknownWordLearner::unrecord(const std::vector<Undo>& us) {
+    refresh();
+    for (const auto& u : us) {
+        Entry* e = find_entry(u.reading);
+        if (!e) continue;
+        auto it = std::find_if(e->surfaces.begin(), e->surfaces.end(), [&](const auto& s) { return s.word == u.surface; });
+        if (it == e->surfaces.end()) continue;
+        it->count -= u.add;
+        it->inferred = u.inferred;
+        it->level = Confidence(std::clamp(u.level, 0, int(Confidence::High)));
+        dirty_ = true;
+        if (it->count > 0) continue;
+        e->surfaces.erase(it);
+        if (e->surfaces.empty()) entries_.erase(entries_.begin() + (e - entries_.data()));
+    }
+    if (dirty_) version_++;
 }
 
 u16 inferred_notice(const u16& surface, const u16& reading) {
