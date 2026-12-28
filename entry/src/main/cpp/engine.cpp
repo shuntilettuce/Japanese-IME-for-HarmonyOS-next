@@ -17,6 +17,7 @@
 //             int32 文字数, u32 文字[] (語彙の 4 番から)、あとは float32 の重み (export_model の順)
 //             版 3 は最後にコストゲート (エッジごとに Mozc の語のコストをどれだけ信じるか、学習の --cost-gate) の重み (dk, dk) と (dk) が付く
 #include "engine.h"
+#include "homophone.h"
 
 #include <algorithm>
 #include <chrono>
@@ -3243,6 +3244,56 @@ int nbest(const Lex& L, const std::vector<Edge>& E, int n, const float* u, doubl
     return int(res.size());
 }
 
+// 1 位の経路の語を、前後の語を根拠に同じ読みの別の語へ替える (homophone.h)。替える先のエッジの点数を、替える元の少し上にする。
+// 辞書に 記事の構成 のような長い 1 語があり、替える先の語が無いときは、その語の終わりを替えたエッジを足す。
+// ctx = 左の文脈、right = カーソルの後ろの文
+void prefer_homophones(kkc_engine* e, std::vector<Edge>& E, int n, const ustr& ctx, const ustr& right) {
+    if (std::none_of(E.begin(), E.end(), [](const Edge& ed) {
+            return ed.kind == K_DICT && std::any_of(std::begin(homophone::RULES), std::end(homophone::RULES), [&](const homophone::Rule& r) { return ed.surf == r.to; });
+        })) return;   // ほとんどの変換はここで終わる
+    std::vector<float>& u = e->last_u;
+    const double beta = e->m.beta;
+    std::vector<ustr> res;
+    std::vector<SegInfo> segs;
+    if (!nbest(e->lex, E, n, u.data(), beta, e->m.gamma, 1, 1, res, &segs)) return;
+    ustr& top = res[0];   // 直したら書き換えて、次の規則はそれを見る
+    const auto own = [&](size_t i) { return beta * E[i].cost - 1000.0 * u[i]; };
+    for (const homophone::Rule& rule : homophone::RULES) {
+        const ustr from = rule.from, to = rule.to;
+        size_t at = 0;
+        int s = 0;
+        for (const SegInfo& sg : segs) {
+            const size_t begin = at;
+            const int s0 = s;
+            for (int l = 0; at < top.size() && l < sg.l16; at++) l += top[at] >= 0x10000 ? 2 : 1;
+            s = sg.e;
+            const ustr w = top.substr(begin, at - begin);
+            if (!homophone::ends(w, rule.from) || !homophone::applies(rule, ctx + top.substr(0, at - from.size()), top.substr(at) + right)) continue;
+            const ustr want = w.substr(0, w.size() - from.size()) + to;
+            int src = -1, dst = -1;
+            for (size_t i = 0; i < E.size(); i++) {
+                if (E[i].s != s0 || E[i].e != sg.e) continue;
+                if (E[i].surf == w && (src < 0 || own(i) < own(size_t(src)))) src = int(i);
+                if (E[i].kind == K_DICT && E[i].surf == want && (dst < 0 || own(i) < own(size_t(dst)))) dst = int(i);
+            }
+            if (src < 0 || (dst >= 0 && own(size_t(dst)) - own(size_t(src)) > rule.max_gap)) continue;
+            const double goal = own(size_t(src)) - 300.0;   // 元の語は 2 位に残る
+            top.replace(at - from.size(), from.size(), to);
+            if (dst >= 0) { u[size_t(dst)] = std::max(u[size_t(dst)], float((beta * E[size_t(dst)].cost - goal) / 1000.0)); continue; }
+            const size_t m = E.size(), dk = size_t(e->ro.dk);
+            Edge ne = E[size_t(src)];
+            ne.surf = want;
+            E.push_back(std::move(ne));
+            u.push_back(float((beta * E[m].cost - goal) / 1000.0));
+            if (e->ro.on && e->ro.q.size() == m * dk && e->ro.k.size() == m * dk)   // AI学習が持つエッジごとの値も、元の語のもので揃える
+                for (std::vector<float>* v : {&e->ro.q, &e->ro.k}) {
+                    const std::vector<float> row(v->begin() + ptrdiff_t(size_t(src) * dk), v->begin() + ptrdiff_t(size_t(src + 1) * dk));
+                    v->insert(v->end(), row.begin(), row.end());
+                }
+        }
+    }
+}
+
 double ms_since(std::chrono::steady_clock::time_point t) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
 }
@@ -4484,6 +4535,7 @@ KKC_API int kkc_convert(kkc_engine* e, const uint16_t* ctx, int nctx, const uint
             for (size_t i = 0; i < E.size(); i++)
                 if (E[i].kind == K_LATIN) e->last_u[i] -= pen;
         }
+        prefer_homophones(e, E, n, from16(ctx, size_t(nctx)), from16(rctx.data(), rctx.size()));
         if (e->ro.on) { e->ro.E = E; e->ro.n = n; }   // 確定したときに学ぶためのラティス
         e->times[3] = ms_since(t0);
         t0 = std::chrono::steady_clock::now();

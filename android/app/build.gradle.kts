@@ -72,7 +72,7 @@ val buildKkc by tasks.registering(Exec::class) {
     val out = layout.buildDirectory.file("kkc/jniLibs/arm64-v8a/libkkc.so")
     val sources = listOf(File(engineDir, "engine.cpp"), File(engineDir, "glide.cpp"), File(engineDir, "glide_nn.cpp"), file("src/main/cpp/jni.cpp"), file("src/main/cpp/voice_jni.cpp"))
     val voiceDir = File(repo, "desktop/windows")   // 声の入力の部品 (voice_heard_core.h ほか、Windows の声の窓と共通)
-    inputs.files(sources, File(engineDir, "engine.h"), File(engineDir, "glide.h"), File(engineDir, "glide_nn.h"), File(engineDir, "ai_learn.h"), File(engineDir, "phrase_ends.h"), File(engineDir, "../../../../desktop/core/pos_classes.h"), File(engineDir, "pos_voice.h"), File(engineDir, "voice_ph.inc"),
+    inputs.files(sources, File(engineDir, "engine.h"), File(engineDir, "glide.h"), File(engineDir, "glide_nn.h"), File(engineDir, "ai_learn.h"), File(engineDir, "phrase_ends.h"), File(engineDir, "homophone.h"), File(engineDir, "../../../../desktop/core/pos_classes.h"), File(engineDir, "pos_voice.h"), File(engineDir, "voice_ph.inc"),
         File(voiceDir, "voice_heard_core.h"), File(voiceDir, "voice_core.h"), File(voiceDir, "voice_e1.h"))
     outputs.file(out)
     val os = System.getProperty("os.name").lowercase()
