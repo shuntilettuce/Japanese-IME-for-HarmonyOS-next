@@ -39,6 +39,7 @@ void open_hand() {
 // 部品が揃っているときだけメニューに出す (声の部品は別に入れる。無い配布物ではメニューも出さない)
 }  // namespace
 bool voice_available() {
+    if (!user_settings().get().voice_enabled) return false;   // 設定でオフ (既定)
     std::error_code ec;
     return std::filesystem::exists(module_dir() / L"shunti_voice.exe", ec) && std::filesystem::exists(module_dir() / L"voice_e3.bin", ec) &&
            std::filesystem::exists(module_dir() / L"voice_xs3l0.bin", ec);

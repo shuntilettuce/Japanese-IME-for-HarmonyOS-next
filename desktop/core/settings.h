@@ -149,6 +149,7 @@ struct Settings {
     bool punct_commit = false;       // 句読点 (、。！？) を打ったら確定する (ComposerOptions::punct_commit)
     bool voice_learn = false;        // 声の入力の学習 (β、12/09。候補の選び直しから語と聞き間違いの癖を覚える)。既定はオフ
     bool mode_tip = true;            // かな・英数を切り替えた時にカーソルの下へ「あ」「A」を出す (12/10)
+    bool voice_enabled = false;      // 音声入力を使う (12/28 既定はオフ。オフならショートカットも長押しの見張りも止める。Ctrl 長押しがゲームのダッシュとぶつかった)
     bool voice_auto_commit = true;   // 音声入力終了の自動検知: 話した後 1 秒ほど黙ると録音を止めて変換する (12/09。12/26 既定をオンに)
     std::string voice_hold_mode = "hold";   // 声の入力の長押し: hold = 押している間だけ録音、toggle = 長押しで始め、もう一度押すか無音で止める
     bool clip_history = true;        // クリップボードの履歴を残す (Windows: shunti_clip.exe が常駐して記録する。2026-11-05)

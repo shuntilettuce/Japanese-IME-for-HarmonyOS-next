@@ -43,7 +43,7 @@ constexpr wchar_t VERSION[] = L"1.0.1";
 
 enum Id {
     ID_PUNCT = 100, ID_SPACE, ID_DIGITS, ID_LIVE, ID_LIVEDISPLAY, ID_LIVECOMMIT, ID_SUGGEST,
-    ID_ADVANCED, ID_UPDATE, ID_RESET, ID_RECENT_SPAN, ID_RECENT_FORGET, ID_RECENT_SPAN_AI, ID_RECENT_FORGET_AI, ID_LEARN_LOG, ID_LEARN_CLEAR, ID_LICENSE, ID_GITHUB, ID_MODEL, ID_DICT, ID_CANDTREE, ID_SPACELIT, ID_LATIN, ID_CAPS, ID_TYPO, ID_PUNCTCOMMIT, ID_AILEARN, ID_CLIPHIST, ID_LOG_CUT, ID_DICTMGR, ID_REPHRASE, ID_PROOF, ID_SUPPRESSED, ID_VOICEAUTO, ID_VOICELEARN, ID_VOICERESET, ID_VOICEHOLD, ID_MODETIP, ID_INFERREAD, ID_LEARNUNK, ID_CLIPRULES,
+    ID_ADVANCED, ID_UPDATE, ID_RESET, ID_RECENT_SPAN, ID_RECENT_FORGET, ID_RECENT_SPAN_AI, ID_RECENT_FORGET_AI, ID_LEARN_LOG, ID_LEARN_CLEAR, ID_LICENSE, ID_GITHUB, ID_MODEL, ID_DICT, ID_CANDTREE, ID_SPACELIT, ID_LATIN, ID_CAPS, ID_TYPO, ID_PUNCTCOMMIT, ID_AILEARN, ID_CLIPHIST, ID_LOG_CUT, ID_DICTMGR, ID_REPHRASE, ID_PROOF, ID_SUPPRESSED, ID_VOICEAUTO, ID_VOICEON, ID_VOICELEARN, ID_VOICERESET, ID_VOICEHOLD, ID_MODETIP, ID_INFERREAD, ID_LEARNUNK, ID_CLIPRULES,
 };
 
 // 変換モデル (settings.json の model の値と、画面の表示)。名前は配布の呼び名 (開発名は出さない)
@@ -700,6 +700,7 @@ void save() {
     g_s.typo_fix = checked(ID_TYPO);
     g_s.punct_commit = checked(ID_PUNCTCOMMIT);
     g_s.clip_history = checked(ID_CLIPHIST);
+    g_s.voice_enabled = checked(ID_VOICEON);
     g_s.voice_auto_commit = checked(ID_VOICEAUTO);
     g_s.voice_hold_mode = selected(ID_VOICEHOLD) == 1 ? "toggle" : "hold";
     g_s.mode_tip = checked(ID_MODETIP);
@@ -3109,7 +3110,8 @@ void build() {
     make(L"BUTTON", T(373), BS_PUSHBUTTON | WS_TABSTOP, 310, y + 327, 140, 25, ID_CLIPRULES);   // クリップボードの書き換え (12/26)
     make(L"BUTTON", T(284), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 354, 430, 22, ID_REPHRASE);
     make(L"BUTTON", T(285), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 379, 430, 22, ID_PROOF);
-    make(L"BUTTON", T(303), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 404, 430, 22, ID_VOICEAUTO);   // 声の入力: 無音で自動確定 (12/09)
+    make(L"BUTTON", T(399), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 404, 200, 22, ID_VOICEON);   // 音声入力を使う (12/28)
+    make(L"BUTTON", T(303), BS_AUTOCHECKBOX | WS_TABSTOP, 230, y + 404, 224, 22, ID_VOICEAUTO);   // 声の入力: 無音で自動確定 (12/09)
     make(L"STATIC", T(361), 0, 24, y + 432, 170, 20, 0);
     combo(200, y + 428, 250, ID_VOICEHOLD, {T(362), T(363)});
     make(L"BUTTON", T(305), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 456, 280, 22, ID_VOICELEARN);   // 声の入力の学習 (β、12/09)
@@ -3174,6 +3176,7 @@ void show_settings() {
     check(ID_TYPO, g_s.typo_fix);
     check(ID_PUNCTCOMMIT, g_s.punct_commit);
     check(ID_CLIPHIST, g_s.clip_history);
+    check(ID_VOICEON, g_s.voice_enabled);
     check(ID_VOICEAUTO, g_s.voice_auto_commit);
     select(ID_VOICEHOLD, g_s.voice_hold_mode == "toggle" ? 1 : 0);
     check(ID_MODETIP, g_s.mode_tip);
@@ -3232,7 +3235,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             int id = LOWORD(w), code = HIWORD(w);
             if ((id == ID_PUNCT || id == ID_MODEL || id == ID_DICT || id == ID_LIVEDISPLAY || id == ID_VOICEHOLD) && code == CBN_SELCHANGE) { save(); if (id == ID_MODEL) show_settings(); }
             else if (id == IDCANCEL) DestroyWindow(h);   // 「閉じる」と Esc
-            else if (((id >= ID_SPACE && id <= ID_LIVECOMMIT) || id == ID_CANDTREE || id == ID_SPACELIT || id == ID_LATIN || id == ID_CAPS || id == ID_TYPO || id == ID_PUNCTCOMMIT || id == ID_CLIPHIST || id == ID_VOICEAUTO || id == ID_MODETIP || id == ID_INFERREAD || id == ID_LEARNUNK || id == ID_VOICELEARN || id == ID_REPHRASE || id == ID_PROOF) && code == BN_CLICKED) {
+            else if (((id >= ID_SPACE && id <= ID_LIVECOMMIT) || id == ID_CANDTREE || id == ID_SPACELIT || id == ID_LATIN || id == ID_CAPS || id == ID_TYPO || id == ID_PUNCTCOMMIT || id == ID_CLIPHIST || id == ID_VOICEAUTO || id == ID_VOICEON || id == ID_MODETIP || id == ID_INFERREAD || id == ID_LEARNUNK || id == ID_VOICELEARN || id == ID_REPHRASE || id == ID_PROOF) && code == BN_CLICKED) {
                 save();
                 if (id == ID_LEARNUNK) EnableWindow(GetDlgItem(g_wnd, ID_INFERREAD), g_s.learn_unknown_words);
             }
