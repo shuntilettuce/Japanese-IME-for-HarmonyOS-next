@@ -2496,8 +2496,10 @@ void Composer::load_cands(size_t i) {
                 else if (int(j) == s.fork_idx) fork = -1;
                 continue;
             }
-            list[k] = std::move(list[j]);
-            scores[k] = scores[j];
+            if (k != j) {   // 自分自身への move は中身を消す (libstdc++。Linux で括弧の候補が空になった)
+                list[k] = std::move(list[j]);
+                scores[k] = scores[j];
+            }
             k++;
         }
         list.resize(k);
