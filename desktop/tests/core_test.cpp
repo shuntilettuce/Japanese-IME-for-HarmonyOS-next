@@ -31,6 +31,13 @@
 #include "../windows/host_proto.h"
 #endif
 
+#ifdef __GLIBC__
+#include <malloc.h>
+#if __GLIBC_PREREQ(2, 33)
+#define HEAP_USED() ([] { const auto m = mallinfo2(); return double(m.uordblks + m.hblkhd) / 1048576; }())   // 使っているヒープ (MB)
+#endif
+#endif
+
 using namespace shunti;
 namespace fs = std::filesystem;
 
@@ -4126,6 +4133,29 @@ int main(int argc, char** argv) {
                        typo_sugg ? 1 : 0, spans.size(), fixed.cands.size(), typed.cands.size());
                 failures++;
             }
+        }
+    }
+
+    {   // 変換の控えの上限: 違う語をたくさん変換しても、結果は同じでメモリは増え続けない
+        Converter mc;
+        mc.set_latin_mid2(true);
+#ifdef HEAP_USED
+        const double h0 = HEAP_USED();
+#endif
+        if (!mc.open(lex.data(), lex.size(), model.data(), model.size(), 1)) { printf("FAIL cache limit open\n"); failures++; }
+        else {
+            const u16 r = u"きょうはあさからあめがふっているのでかいぎはちゅうしです";
+            const std::vector<u16> first = mc.convert(u"会社", r, 32).cands;
+            const char16_t* M[] = {u"かん", u"せい", u"こう", u"しょう", u"き", u"とう", u"か", u"し", u"そう", u"ちょう", u"けい", u"ほう", u"じ", u"きょう", u"たい", u"ぶん", u"けん",
+                                   u"しん", u"ご", u"はん", u"さい", u"りょう", u"ゆう", u"かく", u"せん", u"い", u"どう", u"めい", u"ひ"};
+            for (int i = 0; i < 400; i++) mc.convert(u"会社", u16(M[i % 29]) + M[(i * 7 + i / 29) % 29] + M[(i * 3 + 5) % 29] + M[(i * 11 + i / 13) % 29], 32);
+            if (mc.convert(u"会社", r, 32).cands == first && !first.empty()) printf("ok   same candidates after 400 conversions\n");
+            else { printf("FAIL candidates changed after 400 conversions\n"); failures++; }
+#ifdef HEAP_USED
+            const double mb = HEAP_USED() - h0;
+            printf("%s engine memory after 400 conversions: %.1f MB (up to 58)\n", mb <= 58 ? "ok  " : "FAIL", mb);
+            if (mb > 58) failures++;
+#endif
         }
     }
 

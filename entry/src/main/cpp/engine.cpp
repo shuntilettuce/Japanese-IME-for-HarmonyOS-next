@@ -2777,7 +2777,8 @@ struct kkc_engine {
     uint32_t lex_tag = 0;
     int index_used = 0;                         // 辞書の索引から指した中身 (1 = ブルームフィルタ、2 = 英単語)
     Pool pool;
-    std::unordered_map<int, std::vector<float>> prow[3];   // 版 5 の Pa・Pb・Pc の行 (使った文字だけ計算して覚える)
+    struct PRow { std::vector<float> v; uint32_t used = 0; };
+    std::unordered_map<int, PRow> prow[3];   // 版 5 の Pa・Pb・Pc の行 (使った文字だけ計算して覚える。trim_cache)
     double times[5] = {0, 0, 0, 0, 0};
     float typo_bias = 0;
     // 直しを候補の 1 位にする差 (1 字あたりのコスト)。kkc_set_typo_promote。200 で web の文 400 のうち 1 位を替えたのは 0、
@@ -2798,9 +2799,11 @@ struct kkc_engine {
     int char_filter = 7;   // 1 = 変体仮名・かなの拡張、2 = ヒエログリフ、4 = 麻雀牌・ドミノ・トランプ
     std::vector<std::pair<int, ustr>> suggest;   // (種類 KKC_SUGGEST_*, 表記)
     std::vector<int> typo_spans;   // 直前の変換の打ち間違いの直しのパスで、直したエッジの読みの区間 (始め, 終わり) の並び (kkc_typo_spans)
-    // 語の k は文脈に依らないので、打鍵をまたいで取っておく (表記+種別 -> K の行)。多くなったら捨てる
-    std::unordered_map<ustr, int> kcache;
+    // 語の k は文脈に依らないので、打鍵をまたいで取っておく (表記+種別 -> K の行)。多くなったら、しばらく使っていないものを捨てる
+    struct KRow { int id; uint32_t used; };
+    std::unordered_map<ustr, KRow> kcache;
     std::vector<float> K;
+    uint32_t tick = 0;   // scores を呼んだ回数 (used に入れて、最近使ったものを残す)
     std::vector<float> last_u;
     std::vector<uint8_t> heard_gap, heard_hlc;   // 12/09 次の kkc_convert_heard の間の段階・高低の確かさ (kkc_set_heard_extra)
     std::vector<Edge> ph_E;           // 直前の声の変換 (kkc_convert_phones・kkc_convert_heard) のラティス (スパンは音素の位置) と音素の数
@@ -3016,6 +3019,50 @@ void encode(kkc_engine* E, const std::vector<int>& tok, const std::vector<int>& 
     layernorm(x.data(), T, d, M.normw, M.normb, E->h.data());
 }
 
+// y += a·x。8 つずつ書くと -O2 でも SIMD になる (4 倍速い)。1 つずつ足すのと値は同じ
+void axpy(float a, const float* __restrict x, float* __restrict y, int n) {
+    int j = 0;
+    for (; j + 8 <= n; j += 8)
+        for (int k = 0; k < 8; k++) y[j + k] += a * x[j + k];
+    for (; j < n; j++) y[j] += a * x[j];
+}
+
+// 控え (語の k と文字の行) の数の上限。超えたら、最近使った順に半分だけ残す (1 度に全部捨てると、次の変換で作り直す分が重い)。
+// 1 つの変換で足すのは多くても千ほどなので、K の確保は 8192 行 (4MB)、行は 13MB ほどに収まる
+constexpr size_t KCACHE_MAX = 7000, PROW_MAX = 12000;
+void trim_cache(kkc_engine* E) {
+    auto half = [](std::vector<uint32_t>& t) {   // 残すもののうち、いちばん前に使った時
+        std::nth_element(t.begin(), t.begin() + long(t.size() / 2), t.end());
+        return t[t.size() / 2];
+    };
+    std::vector<uint32_t> t;
+    if (E->kcache.size() > KCACHE_MAX) {
+        for (auto& kv : E->kcache) t.push_back(kv.second.used);
+        const uint32_t lim = half(t);
+        std::vector<int*> keep(E->kcache.size(), nullptr);   // K の行 -> 残す語
+        for (auto it = E->kcache.begin(); it != E->kcache.end();) {
+            if (it->second.used < lim) { it = E->kcache.erase(it); continue; }
+            keep[size_t(it->second.id)] = &it->second.id;
+            ++it;
+        }
+        const size_t dk = size_t(E->m.dk);
+        int n = 0;
+        for (size_t i = 0; i < keep.size(); i++) {   // K を前に詰める
+            if (!keep[i]) continue;
+            std::copy_n(E->K.begin() + long(i * dk), dk, E->K.begin() + long(size_t(n) * dk));
+            *keep[i] = n++;
+        }
+        E->K.resize(size_t(n) * dk);
+    }
+    if (E->prow[0].size() + E->prow[1].size() + E->prow[2].size() > PROW_MAX) {
+        t.clear();
+        for (auto& c : E->prow) for (auto& kv : c) t.push_back(kv.second.used);
+        const uint32_t lim = half(t);
+        for (auto& c : E->prow)
+            for (auto it = c.begin(); it != c.end();) it = it->second.used < lim ? c.erase(it) : std::next(it);
+    }
+}
+
 // エッジごとの u (学習側の forward_u と同じ)
 void scores(kkc_engine* E, int rstart, int n, const std::vector<Edge>& ed, std::vector<float>& u) {
     const Model& M = E->m;
@@ -3057,13 +3104,14 @@ void scores(kkc_engine* E, int rstart, int n, const std::vector<Edge>& ed, std::
     // 語ごとの k (表記と種別で 1 つ。打鍵をまたいで取っておく)
     auto& word_id = E->kcache;
     auto& K = E->K;
-    if (word_id.size() > 30000) { word_id.clear(); K.clear(); }
+    trim_cache(E);
+    const uint32_t tick = ++E->tick;
     auto word_k = [&](const Edge& e) {
         ustr key = e.surf;
         key.push_back(char32_t(0x110000 + e.kind));
         if (e.mark) key.push_back(char32_t(0x120000 + e.mark));
         auto it = word_id.find(key);
-        if (it != word_id.end()) return it->second;
+        if (it != word_id.end()) { it->second.used = tick; return it->second.id; }
         const int nc = int(e.surf.size());
         OPC(OP_WORDK, 1); OPC(OP_ELEM, (nc + 7ull) * d);
         const float inv = 1.0f / float(std::max(nc, 1));
@@ -3075,7 +3123,7 @@ void scores(kkc_engine* E, int rstart, int n, const std::vector<Edge>& ed, std::
             auto prow = [&](int part, int v) -> const float* {
                 auto& cache = E->prow[part];
                 auto it = cache.find(v);
-                if (it != cache.end()) return it->second.data();
+                if (it != cache.end()) { it->second.used = tick; return it->second.v.data(); }
                 OPC(OP_PROW, 1); OPC(OP_MAC_F32, (unsigned long long)d * d); OPC(OP_WBYTES, (unsigned long long)d * d * 4);
                 std::vector<float> out(size_t(d), 0.0f);
                 const float* er = M.emb.row(v, tbuf.data());
@@ -3083,15 +3131,13 @@ void scores(kkc_engine* E, int rstart, int n, const std::vector<Edge>& ed, std::
                 for (int i = 0; i < d; i++) {
                     const float x = er[i];
                     if (x == 0.0f) continue;
-                    const float* wr = W0 + size_t(i) * d;
-                    for (int j = 0; j < d; j++) out[size_t(j)] += x * wr[j];
+                    axpy(x, W0 + size_t(i) * d, out.data(), d);
                 }
-                return cache.emplace(v, std::move(out)).first->second.data();
+                return cache.emplace(v, kkc_engine::PRow{std::move(out), tick}).first->second.v.data();
             };
             for (int j = 0; j < d; j++) hid[j] = 0;
             for (char32_t c : e.surf) {
-                const float* p = prow(0, M.vid(c));
-                for (int j = 0; j < d; j++) hid[j] += p[j];
+                axpy(1.0f, prow(0, M.vid(c)), hid.data(), d);
             }
             const float* pb = prow(1, M.vid(e.surf.front()));
             const float* pc = prow(2, M.vid(e.surf.back()));
@@ -3119,7 +3165,7 @@ void scores(kkc_engine* E, int rstart, int n, const std::vector<Edge>& ed, std::
         int id = int(K.size() / dk);
         K.resize(K.size() + dk);
         linear(nullptr, hid.data(), 1, d, M.k2w, dk, M.k2b, dk, K.data() + size_t(id) * dk);
-        word_id[key] = id;
+        word_id[key] = {id, tick};
         return id;
     };
     u.resize(ed.size());
