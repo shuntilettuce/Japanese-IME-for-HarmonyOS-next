@@ -770,6 +770,18 @@ std::vector<u16> Converter::complete(const u16& prefix, int max, int max_extra) 
     return out;
 }
 
+std::vector<u16> Converter::words_of(const u16& reading, int max) const {
+    std::vector<u16> out;
+    if (!e_ || reading.empty()) return out;
+    std::vector<uint16_t> buf(size_t(max) * 64 + 64);
+    int n = kkc_words_of(e_, p16(reading), int(reading.size()), max, buf.data(), int(buf.size()));
+    for (size_t i = 0, st = 0; n > 0 && int(out.size()) < n && i < buf.size(); i++) {
+        if (buf[i] == 0) { out.emplace_back(reinterpret_cast<const char16_t*>(buf.data() + st), i - st); st = i + 1; }
+    }
+    if (!allow_slurs) out.erase(std::remove_if(out.begin(), out.end(), is_slur), out.end());
+    return out;
+}
+
 std::vector<Word> Converter::path_pos(const u16& reading, const u16& text) const {
     std::vector<Word> out;
     if (!e_ || reading.empty() || text.empty()) return out;

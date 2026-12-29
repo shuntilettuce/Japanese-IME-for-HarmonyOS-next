@@ -2637,7 +2637,7 @@ void Composer::load_more(size_t i) {
         for (auto& c : conv_->convert(left_context(i), head, s.limit).cands) more.push_back(c + s.tail_s);
     }
     // その読みの辞書の語を全部 (読みがちょうどその語。打ち切らない)
-    for (auto& w : conv_->complete(head, s.limit, 0)) more.push_back(w + s.tail_s);
+    for (auto& w : conv_->words_of(head, s.limit)) more.push_back(w + s.tail_s);
     for (auto& c : more)
         if (!learning_ || !learning_->hidden(s.reading, c)) push_unique(s.cands, c);
 }
