@@ -2658,6 +2658,15 @@ void Composer::resize_focus(int delta) {
         std::vector<Seg> after = convert_phrases(left_context(focus_ + 1), rest, nullptr);
         segs_.insert(segs_.end(), after.begin(), after.end());
     }
+    // 元の区切りに戻したら、表記も空白で変換した直後のものに戻す (前だけ・後ろだけの変換は文全体の変換と違うことがある)
+    bool same = base_.size() == segs_.size();
+    for (size_t k = 0; same && k < segs_.size(); k++) same = base_[k].first == segs_[k].reading && (k >= focus_ || base_[k].second == segs_[k].surface);
+    for (size_t k = focus_; same && k < segs_.size(); k++) {
+        Seg& x = segs_[k];
+        x.surface = base_[k].second;
+        const size_t n = x.tail_s.size();
+        if (x.surface.size() <= n || x.surface.compare(x.surface.size() - n, n, x.tail_s) != 0) { x.tail_r.clear(); x.tail_s.clear(); }
+    }
     whole_.clear();
     replace_hidden(focus_);
 }

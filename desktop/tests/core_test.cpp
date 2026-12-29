@@ -1446,6 +1446,14 @@ int main(int argc, char** argv) {
     expect("back to input", c.view().text, u"わたしはがくせいです");
     keys(c, "{esc}");
 
+    {   // 伸び縮みさせて元の区切りに戻したら、表記も元に戻る (公園を|散歩する → 公演を|散歩する になっていた)
+        Composer lc(&conv, nullptr, nullptr);
+        lc.options.private_mode = true;
+        keys(lc, "kouennwosannposuru{sp}");
+        const u16 before = lc.view().text;
+        keys(lc, "{S-left}{S-right}");
+        expect("resize and back restores the text", lc.view().text, before);
+    }
     // Shift+← で文節を縮める
     keys(c, "kaisyanidenwasuru{sp}");
     printf("     phrases: %s\n", u8(segs_of(c.view())).c_str());
