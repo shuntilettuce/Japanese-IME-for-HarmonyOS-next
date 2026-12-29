@@ -1404,6 +1404,17 @@ int main(int argc, char** argv) {
         expect("period after a number still ends the phrase", join({three, dot, {u"はしる", u"走る", 837, 837}}), u"3.|走る|");
     }
 
+    {   // ローマ字のまま打った英字の語の文節は、書き方の違いを候補に出す (読みだけの変換では出ない)
+        Composer lc(&conv, nullptr, nullptr);
+        lc.options.private_mode = true;
+        lc.set_keep(32);   // 遅い機械で前の方が先に固定されないように
+        keys(lc, "excelnofairuwohiraku{sp}");
+        const auto cs = lc.view().cands;
+        for (const char16_t* x : {u"Excelの", u"EXCELの"})
+            if (std::find(cs.begin(), cs.end(), x) == cs.end()) { printf("FAIL latin phrase cands: no %s in [%s]\n", u8(x).c_str(), u8(segs_of(lc.view())).c_str()); failures++; }
+            else printf("ok   latin phrase cands: %s\n", u8(x).c_str());
+    }
+
     // ---- 変換と文節
     auto t0 = std::chrono::steady_clock::now();
     keys(c, "kyouhaiitenkidesune{sp}");
