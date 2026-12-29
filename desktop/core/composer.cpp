@@ -2493,6 +2493,19 @@ void Composer::load_cands(size_t i) {
         if (!s.tail_r.empty())
             for (auto& c : conv_->convert(left_context(i), s.reading, 5).cands) push_unique(list, c);
     }
+    // 打ったキーから戻した英字の語 (うぃんどws → windows): 読みだけを変換し直しても出ないので、書き方の違いをここで足す
+    if (conv_ && s.surface.size() > s.tail_s.size() && s.reading != s.surface) {
+        const u16 word = s.surface.substr(0, s.surface.size() - s.tail_s.size());
+        if (word.size() >= 2 && head != word && std::all_of(word.begin(), word.end(), [](char16_t c) { return is_digit(c) || is_upper(c) || is_lower(c); }) &&
+            std::any_of(word.begin(), word.end(), [](char16_t c) { return is_upper(c) || is_lower(c); })) {
+            const u16 low = lower(word), known = conv_->latin_word(low);
+            std::vector<u16> forms;
+            for (const u16& x : {word, known, capital(low), low, upper(low)})
+                if (!x.empty()) push_unique(forms, x + s.tail_s);
+            for (auto& x : list) push_unique(forms, x);
+            list.swap(forms);
+        }
+    }
     add_brackets(s.reading, list);   // 学習の並べ替えより前に (よく選ぶ括弧が上に来るように)
     if (learning_) list = learning_->apply_order(s.reading, list);
     // いまの表記を先頭に (選ぶ前の並びがいちばん上から始まるように)
