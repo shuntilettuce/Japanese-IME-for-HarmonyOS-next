@@ -1395,6 +1395,15 @@ int main(int argc, char** argv) {
     keys(c, "{bs}{esc}");
     expect("esc clears", c.view().text, u"");
 
+    {   // 英数字の語・小数・桁区切りの途中では文節を分けない
+        auto join = [](const std::vector<Word>& ws) { u16 s; for (auto& p : group_phrases(ws)) s += p.surface + u"|"; return s; };
+        const Word s{u"s", u"s", 1851, 1851, true}, no{u"の", u"の", 433, 433}, three{u"3", u"3", 2044, 2044, true}, dot{u".", u".", 1851, 1851, true}, five{u"5", u"5", 2044, 2044, true};
+        expect("latin word stays in one phrase", join({{u"うぃんどw", u"window", 1851, 1851}, s, no}), u"windowsの|");
+        expect("latin word and digits stay in one phrase", join({{u"いp", u"ip", 1920, 1920}, {u"ほね", u"hone", 1851, 1851}, three, no}), u"iphone3の|");
+        expect("decimal stays in one phrase", join({three, dot, five, {u"きろ", u"キロ", 2011, 2011}}), u"3.5キロ|");
+        expect("period after a number still ends the phrase", join({three, dot, {u"はしる", u"走る", 837, 837}}), u"3.|走る|");
+    }
+
     // ---- 変換と文節
     auto t0 = std::chrono::steady_clock::now();
     keys(c, "kyouhaiitenkidesune{sp}");
