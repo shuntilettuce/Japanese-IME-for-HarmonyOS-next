@@ -245,9 +245,9 @@ struct Lex {
     bool latin = false;  // 英字のエッジ (K_LATIN) を作るか (モデルがエッジの種類 K_LATIN を知っているとき。kkc_open が決める)
     // 英字だけの語 (a-z A-Z と数字、2 字以上) の表: 小文字の綴り -> 表記・品詞・コスト (kkc_open が作って使い回す)
     LatinTable latin_words;
-    // 表記の先頭の字 -> (語の番号, 読みの番号)。漢字を含む 2 字以上の語だけ。確定済みの漢字の語の続き (直滑 + こう → 降) を探すのに使う。
+    // 表記の先頭の字 -> 語の番号 (読みは e_first から引く: reading_of_ent)。漢字を含む 2 字以上の語だけ。確定済みの漢字の語の続き (直滑 + こう → 降) を探すのに使う。
     // 初めて要るときに作る (kanji_continuation_edges)
-    mutable std::unordered_map<char32_t, std::vector<std::pair<uint32_t, uint32_t>>> head_idx;
+    mutable std::unordered_map<char32_t, std::vector<uint32_t>> head_idx;
     mutable bool head_built = false;
     int32_t abbr_lid = -1, abbr_rid = -1;   // 略語 (読みのアルファベットから作る GDP・IME) の品詞 (kkc_open で辞書の GDP から写す)
     static constexpr int RB = 16;      // 版 2 の読みの区切り
@@ -278,6 +278,9 @@ struct Lex {
         for (int k = i - i % RB; k <= i; k++) n = next_reading(k, buf);
         return buf;
     }
+
+    // j 番目の語の読みの番号
+    int reading_of_ent(uint32_t j) const { return int(std::upper_bound(e_first, e_first + nread + 1, j) - e_first) - 1; }
 
     static int cmp(const uint16_t* r, int rn, const uint16_t* k, int n) {
         const int m = std::min(rn, n);
@@ -1712,18 +1715,15 @@ void kanji_continuation_edges(const Lex& L, const ustr& ctx, const ustr& r, std:
     if (ctx.empty() || !is_kanji(ctx.back()) || r.empty()) return;
     if (!L.head_built) {   // 表記の先頭の字の索引を作る (よく使う語だけ: 辞書のコスト 7000 未満)
         L.head_built = true;
-        uint16_t rb[Lex::MAXR];
-        for (int i = 0; i < L.nread; i++) {
-            if (L.ver != 1) L.next_reading(i, rb);
-            for (uint32_t j = L.e_first[i]; j < L.e_first[i + 1]; j++) {
-                const Ent en = L.ent(j);
-                if (en.slen < 1 || en.cost >= 7000) continue;   // 1 字の語も入れる (左の文脈の終わりが完成した語かを見るため)
-                const uint16_t* q = L.s_blob + en.soff;
-                bool kan = false;
-                for (int x = 0; x < en.slen && !kan; x++) kan = is_kanji(q[x]);
-                if (kan) L.head_idx[char32_t(q[0])].push_back({j, uint32_t(i)});
-            }
+        for (uint32_t j = 0; j < L.e_first[L.nread]; j++) {
+            const Ent en = L.ent(j);
+            if (en.slen < 1 || en.cost >= 7000) continue;   // 1 字の語も入れる (左の文脈の終わりが完成した語かを見るため)
+            const uint16_t* q = L.s_blob + en.soff;
+            bool kan = false;
+            for (int x = 0; x < en.slen && !kan; x++) kan = is_kanji(q[x]);
+            if (kan) L.head_idx[char32_t(q[0])].push_back(j);
         }
+        for (auto& kv : L.head_idx) kv.second.shrink_to_fit();
     }
     const int n = int(r.size());
     int best_j = 0;
@@ -1738,7 +1738,7 @@ void kanji_continuation_edges(const Lex& L, const ustr& ctx, const ustr& r, std:
         if (it == L.head_idx.end()) continue;
         // 左の文脈の終わりがそれだけでよく使う語 (東京・会社) なら、語の切れ目で終わっているとみて続きを探さない (dev が 0.5 点落ちた)
         bool complete = false;
-        for (const auto& [j, ri] : it->second) {
+        for (const uint32_t j : it->second) {
             const Ent en = L.ent(j);
             if (en.slen != int(k) || en.cost >= 6000) continue;
             const uint16_t* q = L.s_blob + en.soff;
@@ -1747,7 +1747,7 @@ void kanji_continuation_edges(const Lex& L, const ustr& ctx, const ustr& r, std:
             if (same) { complete = true; break; }
         }
         if (complete) continue;
-        for (const auto& [j, ri] : it->second) {
+        for (const uint32_t j : it->second) {
             const Ent en = L.ent(j);
             if (en.slen <= int(k)) continue;
             const uint16_t* q = L.s_blob + en.soff;
@@ -1755,7 +1755,7 @@ void kanji_continuation_edges(const Lex& L, const ustr& ctx, const ustr& r, std:
             for (size_t x = 0; x < k && head; x++) head = q[x] == P[x];
             if (!head) continue;
             int rn = 0;
-            const uint16_t* rd = L.reading(int(ri), rn, rb);
+            const uint16_t* rd = L.reading(L.reading_of_ent(j), rn, rb);
             // 読みの終わりが今の読みの先頭 jj 字と同じ (前の k 字に読みが 1 字以上は残る)
             for (int jj = std::min(n, rn - int(k)); jj >= 1; jj--) {
                 bool tail = true;
