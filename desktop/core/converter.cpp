@@ -23,6 +23,9 @@ bool is_punct(const u16& s) {
     return !s.empty() && s.find_first_not_of(u"、。，．！？!?…‥・,.") == u16::npos;
 }
 
+bool ascii_digit(char16_t c) { return c >= u'0' && c <= u'9'; }
+bool ascii_alnum(char16_t c) { return ascii_digit(c) || (c >= u'a' && c <= u'z') || (c >= u'A' && c <= u'Z'); }
+
 // 長すぎる読みを分ける位置 (真ん中より前の最後の句読点の後ろ。無ければ真ん中)
 size_t split_point(const u16& kana) {
     size_t mid = std::min<size_t>(kana.size() / 2, 120);
@@ -821,6 +824,14 @@ std::vector<Phrase> group_phrases(const std::vector<Word>& words) {
             const Word& p = words[i - 1];
             attach = pos_class(w.lid) == '1' || is_punct(w.surface) || (pos_class(w.lid) == '4' && pos_class(p.rid) == '3');
             head = !attach && (pos_class(p.rid) == '2' || (p.pass && w.pass)) && !in_tail;
+            // 英字の語は、打った字のままの所 (s・17) と読みから戻した所 (window・py) が別の語になる。表記の英数字が続く間は分けない
+            if (!attach && !p.surface.empty() && !w.surface.empty() && ascii_alnum(p.surface.back()) && ascii_alnum(w.surface[0])) head = true;
+            // 小数点・桁区切り (3.5・1,000) は句読点ではなく数の一部
+            if ((w.surface == u"." || w.surface == u",") && !in_tail && i + 1 < words.size() && !p.surface.empty() && ascii_digit(p.surface.back()) &&
+                !words[i + 1].surface.empty() && ascii_digit(words[i + 1].surface[0])) {
+                attach = false;
+                head = true;
+            }
             // 辞書に無い語 (かなのまま・カタカナ) は名詞の ID なので自立語になる
         }
         if ((attach || head) && !out.empty()) {
