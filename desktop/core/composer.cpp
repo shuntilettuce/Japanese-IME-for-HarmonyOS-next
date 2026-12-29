@@ -522,6 +522,9 @@ void Composer::start_input() {
     post_.clear();
     u16 c = context_ ? context_() : u16();
     ctx_ = tail(c.empty() ? history_ : c, options.ctx_max);
+    // 行の先頭か (左が無い・改行の後。字下げの空白は飛ばす)。左の文を教えてくれないアプリでは先頭とみなす
+    const size_t at = c.find_last_not_of(u" \t\u3000");
+    line_head_ = at == u16::npos || c[at] == u'\r' || c[at] == u'\n' || c[at] == u'\v' || c[at] == 0x2028 || c[at] == 0x2029;
     state_ = State::Input;
     kana_.clear();
     caret_ = 0;
@@ -535,6 +538,28 @@ void Composer::start_input() {
     live_pending_ = false;
     prev_segs_.clear();
     composing_watermark_.clear();
+}
+
+// 句読点の設定に合わせた . と , の字
+char16_t Composer::punct_char(char16_t c) const {
+    if (c == u',') return options.punct == 1 || options.punct == 3 ? u'，' : u'、';
+    return options.punct == 1 || options.punct == 2 ? u'．' : u'。';
+}
+
+// 半角数字の直後に打った . と , の字 (before = その前の読み): 句読点の設定に合わせる。半角にした記号と、
+// 行の先頭の番号 (1.りんご・10.みかん。2 桁まで) の . は半角のまま
+char16_t Composer::punct_after_digit(char16_t c, const u16& before) const {
+    if (options.half_symbols.find(c) != u16::npos) return c;
+    if (c == u'.' && line_head_ && before.size() <= 2 && std::all_of(before.begin(), before.end(), is_digit)) return c;
+    return punct_char(c);
+}
+
+// 半角数字の後に打った 。、(．，) の後に数字が続いた: 小数点・桁区切りなので半角に戻す (3。 + 1 → 3.1)。t の終わりを見る
+static void punct_to_decimal(u16& t, size_t end) {
+    if (end < 2 || !is_digit(t[end - 2])) return;
+    char16_t& p = t[end - 1];
+    if (p == u'。' || p == u'．') p = u'.';
+    else if (p == u'、' || p == u'，') p = u',';
 }
 
 void Composer::insert(const u16& t) {
@@ -552,6 +577,7 @@ void Composer::type_kana(const u16& s) {
         commit_all();
         start_input();
         ctx_ = tail(carry, options.ctx_max);
+        line_head_ = false;
     } else if (state_ == State::Idle) {
         start_input();
     }
@@ -577,6 +603,7 @@ void Composer::type_char(char16_t c, bool raw) {
     if (raw) {   // テンキー: 詳細設定で半角・数字の設定に合わせる・全角 (直接入力は打っている間は半角を読みに足す)
         flush_romaji();
         const bool full = options.numpad == 2 || (options.numpad == 1 && options.digits_fullwidth);
+        if (is_digit(c)) punct_to_decimal(kana_, caret_);
         insert(u16(1, full && c > 0x20 && c < 0x7F ? char16_t(c + 0xFEE0) : c));
         return;
     }
@@ -598,7 +625,10 @@ void Composer::type_char(char16_t c, bool raw) {
         return;
     }
     if (romaji_.pending().empty() && is_digit(prev) && (c == u'-' || c == u',' || c == u'.' || c == u':' || c == u'/')) {
-        insert(u16(1, c));                                  // 数の続きの記号 (03-1234・1,000・3.14・12:30・9/27)
+        // 数の続きの記号 (03-1234・12:30・9/27)。. と , は文末かもしれないので句読点の設定に合わせておき、
+        // 次に数字が来たら半角にする (3.14・1,000。punct_to_decimal)。前は「100。」も「100.」になっていた
+        const bool mark = c == u'.' || c == u',';
+        insert(u16(1, mark ? punct_after_digit(c, frozen_reading() + kana_.substr(0, caret_)) : c));
         return;
     }
     // - を半角にしていれば、ローマ字の長音 (ー) にせずそのまま (詳細設定の記号の全角/半角)
@@ -636,9 +666,11 @@ void Composer::type_char(char16_t c, bool raw) {
         if (c == 0x309C && u16(semi).find(p) != u16::npos) { kana_[caret_ - 1] = char16_t(p + 2); return; }
     }
     if (c > 0x20 && c < 0x7F && !is_digit(c) && options.half_symbols.find(c) != u16::npos) insert(u16(1, c));   // 半角にした記号
-    else if (is_digit(c)) insert(u16(1, options.digits_fullwidth ? char16_t(c + 0xFEE0) : c));
-    else if (c == u',') insert(options.punct == 1 || options.punct == 3 ? u"，" : u"、");
-    else if (c == u'.') insert(options.punct == 1 || options.punct == 2 ? u"．" : u"。");
+    else if (is_digit(c)) {
+        punct_to_decimal(kana_, caret_);
+        insert(u16(1, options.digits_fullwidth ? char16_t(c + 0xFEE0) : c));
+    }
+    else if (c == u',' || c == u'.') insert(u16(1, punct_char(c)));
     else insert(u16(1, japanese_symbol(c)));
 }
 
@@ -672,6 +704,7 @@ void Composer::commit_at_punct() {
     if (state_ != State::Input || kana_.empty() || caret_ != kana_.size() || !romaji_.pending().empty()) return;
     // 感嘆符・疑問符でも文を切る (ユーザー 2026-11-03)。数字の後の . などは句読点にならないので続ける
     if (u16(u"、。，．！？!?").find(kana_.back()) == u16::npos) return;
+    if (kana_.size() >= 2 && is_digit(kana_[kana_.size() - 2]) && u16(u"、。，．").find(kana_.back()) != u16::npos) return;   // 3.5 の途中かもしれない
     if (options.live_display || options.space_literal) update_live();
     if (!live_shown()) {
         convert_all();
@@ -780,6 +813,11 @@ bool Composer::press_input(const KeyEvent& ev) {
                 kana_.erase(caret_ - 1, 1);
                 caret_--;
                 raw_valid_ = false;
+            }
+            // 小数の続きの数字を消した (3.1 → 3.): 文末かもしれないので、打ったときと同じ句読点に戻す
+            if (caret_ >= 2 && caret_ == kana_.size() && romaji_.pending().empty() && is_digit(kana_[caret_ - 2])) {
+                const char16_t p = kana_[caret_ - 1];
+                if (p == u'.' || p == u',') kana_[caret_ - 1] = punct_after_digit(p, frozen_reading() + kana_.substr(0, caret_ - 1));
             }
             if (kana_.empty() && romaji_.pending().empty() && frozen_.empty()) {
                 unknown_note_abandoned();
@@ -995,6 +1033,7 @@ bool Composer::press_convert(const KeyEvent& ev) {
             commit_all();
             start_input();
             ctx_ = tail(carry, options.ctx_max);
+            line_head_ = false;
             type_char(ev.ch, ev.raw);
             return true;
         }
@@ -2016,15 +2055,18 @@ void Composer::simulate_raw(u16& sim, std::vector<int32_t>& span) const {
             emit(rom.flush(), k);
             k++;
             // 記号は type_char と同じ字にする (_ → ＿・. → 。・# → ＃)。打ったままの字だと読みと合わず、キーの並びを渡せなかった
-            // (user_id が英字の語に当たらなかった。12/06)。数字の後の記号 (3.14) と半角にした記号は打ったまま
+            // (user_id が英字の語に当たらなかった。12/06)。数字の後の - : / と半角にした記号は打ったまま。
+            // 数字の後の . , は句読点にして、次も数字なら半角に戻す (3.14)
             const char16_t prev = sim.empty() ? 0 : sim.back();
             u16 o(1, key);
-            if (key > 0x20 && key < 0x7F && !is_digit(key) && !(is_digit(prev) && u16(u"-,.:/").find(key) != u16::npos) &&
+            if (key > 0x20 && key < 0x7F && !is_digit(key) && !(is_digit(prev) && u16(u"-:/").find(key) != u16::npos) &&
                 options.half_symbols.find(key) == u16::npos) {
-                if (key == u',') o = options.punct == 1 || options.punct == 3 ? u"，" : u"、";
-                else if (key == u'.') o = options.punct == 1 || options.punct == 2 ? u"．" : u"。";
+                if (key == u',' || key == u'.') o = u16(1, is_digit(prev) ? punct_after_digit(key, sim) : punct_char(key));
                 else if (!is_lower(key) && !is_upper(key)) o = u16(1, japanese_symbol(key));
-            } else if (is_digit(key) && options.digits_fullwidth) o = u16(1, char16_t(key + 0xFEE0));
+            } else if (is_digit(key)) {
+                punct_to_decimal(sim, sim.size());
+                if (options.digits_fullwidth) o = u16(1, char16_t(key + 0xFEE0));
+            }
             emit(o, k);
             continue;
         }
@@ -2742,6 +2784,7 @@ void Composer::commit_front(size_t n) {
     for (auto& s : segs_) kana_ += s.reading;
     caret_ = kana_.size();
     ctx_ = tail(carry, options.ctx_max);
+    line_head_ = false;
     raw_.clear();             // 打ったキーの並びは文全体の物
     raw_valid_ = false;
     base_.clear();
