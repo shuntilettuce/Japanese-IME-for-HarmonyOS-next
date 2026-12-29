@@ -235,6 +235,8 @@ public:
 private:
     enum class State { Idle, Input, Convert };
     std::vector<u16> post_;   // 文の流れの続き (view().post)
+    // 1 位の語の並び (p の分を at から取り、at を進める)
+    static std::vector<Word> take_words(const std::vector<Word>& words, size_t& at, const Phrase& p);
     struct Seg {
         u16 reading, surface;
         u16 tail_r, tail_s;      // 付属語の読みと表記 (候補は自立語だけを変換して、これをつなぐ)
@@ -250,6 +252,7 @@ private:
         int fork_idx = -1;
         std::vector<Seg> merged;
         u16 own_reading, own_tail_r, own_tail_s;
+        std::vector<Word> words;  // この文節の語 (変換した直後のもの)。固定した所との境目をつなぎ直すときに使う
         std::vector<u16> rephr;   // 候補のうち言い換え (右に「言い換え」と添える・学習しない)
         // この文節の候補に入れた提案・日付 (focus のとき global に写す。選んでも学習しない)
         std::vector<u16> sugg, sugg_typo, sugg_set, date_cands, quasi;

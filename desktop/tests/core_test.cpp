@@ -1607,6 +1607,11 @@ int main(int argc, char** argv) {
     printf("     hold commit: %s\n", u8(all).c_str());
     if (all.size() < 15) { printf("FAIL hold commit lost the head\n"); failures++; }
     expect("hold commit keeps the whole reading", c.undoable().second, u"きょうはいいてんきですねさんぽにいきたいけどあめがふりそうです");
+    // 固定は語の切れ目で少しずつ進むが、文節は付属語の手前で切れない (台風|が|築いて|いる)
+    keys(c, "asitanokaiginosiryouwozyunnbisuruhituyougaarimasu{sp}");
+    expect("hold: phrases keep their particles", segs_of(c.view()), u"[明日の]|会議の資料を|準備する|必要が|あります");
+    keys(c, "{esc}{esc}{esc}");
+    c.take_commit();
     // 読みを消し切って固定した文だけになっても、空白で文を失わない
     keys(c, "kyouhaiitenkidesunesanponiikitaikedoamegafurisoudesu{bs}{bs}{bs}{bs}{bs}{bs}{bs}{bs}{sp}");
     if (c.view().text.empty()) { printf("FAIL space with only the held part\n"); failures++; }
