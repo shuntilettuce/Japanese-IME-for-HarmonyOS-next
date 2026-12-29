@@ -57,6 +57,18 @@ object BunsetsuExtras {
     fun withSuffix(forms: List<String>, suffix: String): List<String> =
         if (suffix.isEmpty()) forms else forms.map { it + suffix }
 
+    /**
+     * 日付・時刻の形を at 番目から 1 つおきに混ぜる。続けて並べると形の多い日付がほかの表記を後ろへ押し出す (PC 版の日付の提案と同じ)
+     */
+    fun mixDates(list: MutableList<String>, dates: List<String>, at: Int) {
+        var pos = at
+        for (d in dates) {
+            if (d in list) continue
+            list.add(minOf(pos, list.size), d)
+            pos += 2
+        }
+    }
+
     fun isDateOrNumber(head: String, tail: String, text: String, now: Calendar): Boolean {
         if (tail.isEmpty()) {
             return text in DateTimePredictor.predict(head, now) || text in NumberFormatter.predict(head)

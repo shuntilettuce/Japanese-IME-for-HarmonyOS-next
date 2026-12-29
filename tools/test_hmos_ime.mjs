@@ -101,6 +101,17 @@ const tests = {
     a.h.handleEnterKey();
     assert.equal(a.text(), '端を渡る');
   },
+  '文節の候補で、日付の形は決めた順に、ほかの表記と 1 つおきに並ぶ': () => {
+    const words = { きょうの: { cands: ['今日の', '京の', '教の', '強の', '響の'], ends: [3, 4], lens: [2, 1] } };
+    const a = begin(words);
+    a.type('きょうの');
+    a.h.handleSpaceKey();
+    const dates = DateTimePredictor.predict('きょう', new Date()).map((d) => `${d}の`);
+    const shown = a.cands();
+    assert.equal(shown[0], '今日の');
+    assert.equal(shown[1], '京の');
+    assert.deepEqual(shown.filter((c) => dates.includes(c)), dates);
+  },
 };
 
 let bad = 0;

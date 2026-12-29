@@ -1224,9 +1224,8 @@ class InputHandler(
         fun addUnique(s: String) {
             if (s !in out) out.add(s)
         }
-        fun addAt(s: String, nonLearn: Boolean = false) {
-            if (s !in out) out.add(minOf(insAt, out.size), s)
-            if (nonLearn) nonLearning.add(s)
+        fun addAt(s: String) {
+            if (s !in out) out.add(minOf(insAt++, out.size), s)
         }
         r?.cands?.forEach { if (renderable(it)) addUnique(it) }
         addUnique(seg)
@@ -1239,14 +1238,18 @@ class InputHandler(
         for ((reading, suffix) in unknownReadings) {
             for (u in UnknownWordLearner.candidates(reading)) addAt(u + suffix)
         }
-        // 日付・時刻と数字の書き換えは 1 位のすぐ後ろに。頭の読みに付属語をつなげて出す (今日の -> 12月25日の)
+        // 数字の書き換えは 1 位のすぐ後ろに、日付・時刻はその後ろに 1 つおきに。頭の読みに付属語をつなげて出す (今日の -> 12月25日の)
         val now = Calendar.getInstance()
-        for (d in BunsetsuExtras.withSuffix(DateTimePredictor.predict(head, now) + NumberFormatter.predict(head), tail)) {
-            addAt(d, true)
-        }
+        val numbers = ArrayList(BunsetsuExtras.withSuffix(NumberFormatter.predict(head), tail))
+        val dates = ArrayList(BunsetsuExtras.withSuffix(DateTimePredictor.predict(head, now), tail))
         if (tail.isNotEmpty()) {
-            for (d in DateTimePredictor.predict(seg, now) + NumberFormatter.predict(seg)) addAt(d, true)
+            numbers.addAll(NumberFormatter.predict(seg))
+            dates.addAll(DateTimePredictor.predict(seg, now))
         }
+        for (n in numbers) addAt(n)
+        BunsetsuExtras.mixDates(out, dates, insAt + 1)
+        nonLearning.addAll(numbers)
+        nonLearning.addAll(dates)
         // 括弧は全種類 (文全体と同じ読みで引く)
         val brackets = Brackets.variants(seg)
         if (brackets.firstOrNull() == seg) {

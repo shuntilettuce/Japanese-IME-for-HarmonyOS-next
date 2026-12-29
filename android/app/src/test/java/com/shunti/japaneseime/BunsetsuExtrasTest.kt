@@ -50,6 +50,13 @@ class BunsetsuExtrasTest {
     }
 
     @Test
+    fun mixDates() {
+        val list = mutableListOf("今日の", "京の", "きょうの", "キョウの")
+        BunsetsuExtras.mixDates(list, listOf("2026年9月26日の", "京の", "9月26日の", "9/26の"), 2)
+        assertEquals(listOf("今日の", "京の", "2026年9月26日の", "きょうの", "9月26日の", "キョウの", "9/26の"), list)
+    }
+
+    @Test
     fun candidateToCommit() {
         val cands = listOf("お疲れ様でした", "お疲れ様", "お疲れさま")
         assertEquals("お疲れ様", BunsetsuExtras.candidateToCommit(cands, false, 0, "お疲れ様でした"))   // 打っていない「でした」を付けない
