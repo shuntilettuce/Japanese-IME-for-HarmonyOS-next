@@ -50,6 +50,17 @@ class BunsetsuExtrasTest {
     }
 
     @Test
+    fun candidateToCommit() {
+        val cands = listOf("お疲れ様でした", "お疲れ様", "お疲れさま")
+        assertEquals("お疲れ様", BunsetsuExtras.candidateToCommit(cands, false, 0, "お疲れ様でした"))   // 打っていない「でした」を付けない
+        assertEquals("お疲れ様でした", BunsetsuExtras.candidateToCommit(cands, false, 0, ""))
+        assertEquals("お疲れさま", BunsetsuExtras.candidateToCommit(cands, true, 2, "お疲れ様でした"))
+        assertEquals("木", BunsetsuExtras.candidateToCommit(listOf("木", "き", "記"), false, 2, ""))   // 選ぶのをやめた後は 1 位
+        assertEquals("お疲れ様でした", BunsetsuExtras.candidateToCommit(listOf("お疲れ様でした"), false, 0, "お疲れ様でした"))
+        assertEquals(null, BunsetsuExtras.candidateToCommit(emptyList(), false, 0, ""))
+    }
+
+    @Test
     fun placement() {
         val list = ArrayList(listOf("a", "b", "c", "d", "e", "f", "g"))
         BunsetsuExtras.readingWithinFirstFive(list, "f")

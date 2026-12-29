@@ -836,7 +836,7 @@ class InputHandler(
             commitBunsetsu()
             return
         }
-        val text = candidates.getOrNull(selectedCandidateIndex)
+        val text = BunsetsuExtras.candidateToCommit(candidates, inputState == InputState.SELECTING, selectedCandidateIndex, livePhrase)
         if (text.isNullOrEmpty()) {
             commitPending()
             return
@@ -1676,7 +1676,7 @@ class InputHandler(
     /** ライブ変換で見せる 1 位 (読み全体を変換した候補があるとき)。無ければ null (かなのまま見せる) */
     private fun liveTop(): String? =
         if (settings.liveDisplay && inputState == InputState.COMPOSING && conversionEnd == 0 && composingText.isNotEmpty())
-            candidates.firstOrNull()?.takeIf { it.isNotEmpty() } else null
+            BunsetsuExtras.candidateToCommit(candidates, false, 0, livePhrase)?.takeIf { it.isNotEmpty() } else null
 
     private fun showComposing() {
         val ic = host.ic ?: return
@@ -1725,6 +1725,9 @@ class InputHandler(
     /** 予測 (読みの続きの語・決まり文句) で出した候補。読みが打った分より長いので、打った読みでは学習しない */
     private var completions: Set<String> = emptySet()
 
+    /** 候補の先頭に足した決まり文句 (無ければ空)。入力中の確定とライブ変換では使わない */
+    private var livePhrase = ""
+
     /** 日付・数字の書き換え・絵文字・予測は、その場の値や記号や読みの違う語なので学習しない */
     private fun isNonLearningCandidate(reading: String, text: String): Boolean =
         text in completions ||
@@ -1745,6 +1748,7 @@ class InputHandler(
             return
         }
         livePending = true
+        livePhrase = ""
         candidates = host.ai?.provisional(conversionTarget()) ?: emptyList()
         quasiCandidates = emptyList()
         val flags = UnknownWordLearner.inferredFlags(conversionTarget(), candidates)
@@ -1854,6 +1858,7 @@ class InputHandler(
         // ユーザー辞書に登録した語は先頭に (HarmonyOS 版 withRegisteredWords と同じ)
         val user = userDict.lookup(target)
         if (user.isNotEmpty()) cands = ArrayList(user + cands.filter { it !in user })
+        livePhrase = phrase?.text?.takeIf { it !in user } ?: ""   // 自分で登録した語なら予測として除かない
         // メールアドレス: @ の後ろにドメインの候補 (HarmonyOS 版 emailCompletions と同じ。ユーザー 2026-10-13)
         var emailAt = minOf(1, cands.size)
         for (m in emailCompletions(target)) if (m !in cands) cands.add(emailAt++, m)

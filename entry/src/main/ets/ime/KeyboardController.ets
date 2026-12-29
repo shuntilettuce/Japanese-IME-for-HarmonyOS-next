@@ -3813,7 +3813,7 @@ export class InputHandler {
     const candidates = AppStorage.get<string[]>('candidates') ?? [];
     const idx = AppStorage.get<number>('selectedCandidateIndex') ?? 0;
     if (candidates.length > 0) {
-      const chosen = candidates[idx];
+      const chosen = state === InputState.SELECTING ? candidates[idx] : this.topConversion(candidates);
       const parts = this.splitAtConversionEnd(composing);
       const reading = parts[0];
       const tail = parts[1];
@@ -4668,8 +4668,18 @@ export class InputHandler {
     if (composing.length === 0 || this.isRangeShrunk(composing)) { return undefined; }
     const cands = AppStorage.get<string[]>('candidates') ?? [];
     if (cands.length === 0) { return undefined; }
-    const top = cands[0];
+    const top = this.topConversion(cands);
     return top.length > 0 ? top : undefined;
+  }
+
+  // 入力中の 1 位の変換。決まり文句の予測は先頭に出すが、打っていない言葉が付くので、押して選んだときだけ確定する
+  // (PC 版と同じ)。自分で登録した語なら予測として除かない
+  private topConversion(cands: string[]): string {
+    const target = this.conversionTarget();
+    const phrase = findPredictiveCompletion(target);
+    if (phrase === null || this.userDictLookup(target).indexOf(phrase) >= 0) { return cands[0]; }
+    const rest = cands.filter((c: string) => c !== phrase);
+    return rest.length > 0 ? rest[0] : cands[0];
   }
 
   private publishLiveTop(): void {

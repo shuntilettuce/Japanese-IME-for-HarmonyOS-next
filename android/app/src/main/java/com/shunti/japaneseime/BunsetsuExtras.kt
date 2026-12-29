@@ -4,6 +4,13 @@ import java.util.Calendar
 
 object BunsetsuExtras {
     /**
+     * 確定する候補。候補を選んでいる間は選んでいるもの、入力中は 1 位の変換。
+     * 決まり文句の予測 (phrase) は先頭に出すが、打っていない言葉が付くので、押して選んだときだけ確定する (PC 版と同じ)
+     */
+    fun candidateToCommit(cands: List<String>, selecting: Boolean, index: Int, phrase: String): String? =
+        if (selecting) cands.getOrNull(index) else cands.firstOrNull { it != phrase } ?: cands.firstOrNull()
+
+    /**
      * 辞書の長い複合語 (自然言語処理・日本語入力システム) を、辞書の語の組み合わせで文節に分ける (PC 版 Composer::split_compounds と同じ決まり。
      * ユーザー 2026-12-25)。表記はそのまま (つないだ表記が元と同じ分け方だけ)。対象は表記が漢字・カタカナだけで読みが 4 字以上の語。
      * 欠片の表記はどれも 2 字以上、カタカナの続きの途中では切らない。その中で欠片が多いほどよい。分けられなければ null
