@@ -158,6 +158,9 @@ private:
     bool context_carry_ok(ITfContext* ctx, HWND old_root);
     void drop_composition(bool clear_text);
     void expire_carry(ITfContext* ctx);
+    bool focus_wait();        // 打ちかけなら、同じ入力欄に戻るのを待ち始める
+    bool focus_wait_stop();   // 待っていたか
+    static void CALLBACK focus_timer_proc(HWND, UINT, UINT_PTR id, DWORD);
     void carry_log(const char* where, bool ok, ULONGLONG age_ms);
     bool init_key_sink();
     void uninit_key_sink();
@@ -191,6 +194,8 @@ private:
     HWND last_key_root_ = nullptr;
     bool carry_pending_ = false;
     HWND carry_root_ = nullptr;
+    UINT_PTR focus_timer_ = 0;
+    bool focus_gone_ = false;   // 待っても入力欄に戻らなかった
     size_t caret_text_len_ = 0;   // 覚えたときのキャレットの左の文の長さ
     ULONGLONG caret_at_ = 0;      // 覚えた時刻 (GetTickCount64)
     RECT last_rc_ = {};

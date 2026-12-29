@@ -52,6 +52,7 @@ namespace win {
 namespace {
 constexpr LONG CTX_CHARS = CTX_LIMIT;   // 変換の文脈に読むカーソルの左の字数 (詳細設定の字数の上限。使う字数は Composer が切る)
 constexpr ULONGLONG CARRY_MS = 500;
+constexpr UINT FOCUS_WAIT_MS = 100;   // 打ちかけで入力欄がなくなったとき、同じ欄に戻るのを待つ時間 (focus_wait)
 
 const wchar_t* W(const u16& s) { return reinterpret_cast<const wchar_t*>(s.c_str()); }
 
@@ -497,6 +498,7 @@ void TextService::remember_app_open(bool open, bool keep_newer) {
 
 STDMETHODIMP TextService::Deactivate() {
     if (tm_) remember_app_open(is_open(), true);   // ソフトの終了・IME の切り替え: このソフトでの状態を覚える (次に起動したとき戻す)
+    focus_wait_stop();
     finish_composition(TF_ES_SYNC);   // 後回しにすると下の composer_.reset() の後に動いて確定できない
     live_stop();
     layout_stop();
@@ -2913,6 +2915,36 @@ bool TextService::is_secure_field(TfEditCookie ec, ITfContext* ctx) {
     return secure;
 }
 
+// 打ちかけのまま「入力欄なし」になったとき: すぐには確定せず、同じ欄に戻るのを少し待つ。
+// Excel でセルを選んだだけの所から打つと、1 打目で編集用の窓に移る間に、いったん「入力欄なし」が来てから同じ欄に戻る。
+// そこで確定すると 1 打目の子音だけが切り離されて、「かんじ」が「あんじ」になっていた
+static thread_local TextService* g_focus_owner = nullptr;
+
+bool TextService::focus_wait() {
+    if (voice_.active || !comp_ || !comp_ctx_ || !composer_ || !composer_->pending_unconverted()) return false;
+    g_focus_owner = this;
+    focus_timer_ = SetTimer(nullptr, focus_timer_, FOCUS_WAIT_MS, focus_timer_proc);
+    return focus_timer_ != 0;
+}
+
+bool TextService::focus_wait_stop() {
+    const bool waiting = focus_timer_ != 0;
+    if (waiting) KillTimer(nullptr, focus_timer_);
+    focus_timer_ = 0;
+    if (g_focus_owner == this) g_focus_owner = nullptr;
+    return waiting;
+}
+
+void CALLBACK TextService::focus_timer_proc(HWND, UINT, UINT_PTR id, DWORD) {
+    KillTimer(nullptr, id);
+    TextService* self = g_focus_owner;
+    if (!self) return;
+    self->focus_wait_stop();
+    self->focus_gone_ = true;   // 戻らなかった: 欄を離れたときの処理をする
+    self->OnSetFocus(nullptr, nullptr);
+    self->focus_gone_ = false;
+}
+
 STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr* focus, ITfDocumentMgr*) {
     if (clip_wanted_) start_clip_listener();   // 入れ直しなどで常駐が止まっていたら起こす (1 分に 1 回まで見る)
     PerfScope perf("set_focus");
@@ -2920,6 +2952,8 @@ STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr* focus, ITfDocumentMgr*) {
     ComPtr<ITfContext> newctx;
     if (focus) focus->GetTop(&newctx);
     focus_ctx_ = newctx;
+    if (!newctx && !focus_gone_ && focus_wait()) return S_OK;
+    if (focus_wait_stop() && newctx && comp_ && comp_ctx_ == newctx.Get()) return S_OK;   // 同じ欄に戻った: 入力を続ける
     const HWND old_root = carry_pending_ ? carry_root_ : (comp_ctx_ ? context_root(comp_ctx_) : last_key_root_);
     if (newctx && context_carry_ok(newctx.Get(), old_root)) {
         sync_app_open();
