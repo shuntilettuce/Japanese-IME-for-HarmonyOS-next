@@ -3397,6 +3397,9 @@ KKC_API kkc_engine* kkc_open_index(const void* lex, size_t lex_size, const void*
             e->qw.push_back(quantize(w.l1w, M.d, M.ff));
             e->qw.push_back(quantize(w.l2w, M.ff, M.d));
         }
+        // float に戻した重み (版 5 以降) は、整数版があればもう使わない
+        std::vector<std::vector<float>>().swap(e->m.own);
+        for (LayerW& w : e->m.L) w.inw = w.outw = w.l1w = w.l2w = nullptr;
     }
 #endif
     return e;
