@@ -509,6 +509,14 @@ class MainActivity : Activity() {
             val root = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(px(20), px(16), px(20), px(16))
+                // 画面の端まで描く端末で、題名と「閉じる」が状態バーに重なって押せなかった (2026-12-30、S24 で確認)
+                setOnApplyWindowInsetsListener { v, insets ->
+                    if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        val b = insets.getInsets(android.view.WindowInsets.Type.systemBars())
+                        v.setPadding(px(20) + b.left, px(16) + b.top, px(20) + b.right, px(16) + b.bottom)
+                    }
+                    insets
+                }
             }
             val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             val title = text("登録した単語", 20f, bold = true)

@@ -55,6 +55,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
     private var viewSig = ""   // 画面の作りに効く設定。変わったら作り直す
 
     private var bar: LinearLayout? = null
+    private var micSlot: TextView? = null   // 右端のマイク (設定「マイクを候補バーの右端に置く」。⚙ の左に固定。issue #93)
     // 提案の行 (候補の帯の上。提案があるときだけ出す)
     private var suggBox: FrameLayout? = null
     private var suggRow: LinearLayout? = null
@@ -172,6 +173,8 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
     private fun sig() = listOf(
         settings.isDark(this), settings.heightPercent, settings.flickHints, settings.toggleInput, settings.candRows, settings.widthPercent, settings.offsetPercent, settings.bottomExtraDp,
         settings.oneHanded, settings.floating, resources.configuration.orientation,
+        // アプリの画面で変えたら、次にキーボードを出したときに作り直す (配列・マイクの位置が前のままだった。2026-12-30)
+        settings.kanaLayout, settings.alphaLayout, settings.voiceEnabled, settings.micRight,
     ).joinToString("/")
 
     override fun onCreateInputView(): View {
@@ -235,9 +238,20 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
                 true
             }
         }
+        val mic = TextView(this).apply {
+            typeface = JpFont.get(context)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextColor(theme.getValue("accent"))
+            gravity = Gravity.CENTER
+            setPadding((8 * dp).toInt(), 0, (8 * dp).toInt(), 0)
+            visibility = View.GONE
+            setOnClickListener { tick(); onMic() }
+        }
+        micSlot = mic
         val strip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(sc, LinearLayout.LayoutParams(0, (44 * rows * dp).toInt(), 1f))
+            addView(mic, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (44 * dp).toInt()))
             addView(gear, LinearLayout.LayoutParams((44 * dp).toInt(), (44 * dp).toInt()))
         }
         // 提案の行: 「提案」+ 札を横に (はみ出したら横に動かせる)。打ち間違いの直しは左寄せ、ほかは右寄せ
@@ -1074,15 +1088,21 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
             for ((i, s) in input.predictions.withIndex()) chips.add(s to { input.commitPrediction(i) })
             // 新しいコピーのチップが無いときも、帯の端にいつも「貼り付け」を置く (中身を読めない端末でも、ここから貼り付けられる)
             if (freshClip == null) chips.add(CLIP_PREFIX to { pasteFromClipboard() })
-            if (settings.voiceEnabled && settings.micRight) {
+        }
+        // 右端のマイク: 帯の中ではなく ⚙ の左に固定して置く (帯に入れると候補の後ろに付いて右端にならない)
+        micSlot?.let { m ->
+            val on = input.inputState == InputHandler.InputState.IDLE && settings.voiceEnabled && settings.micRight
+            m.visibility = if (on) View.VISIBLE else View.GONE
+            if (on) {
                 val label = when (voice?.state) {
                     VoiceEngine.State.RECORDING -> "止める"
                     VoiceEngine.State.BUSY -> "変換中…"
                     VoiceEngine.State.LOADING -> "準備中…"
-                    else -> MIC_MARK
+                    else -> ""
                 }
-                chips.add(label to { onMic() })
-                micAt = chips.size - 1
+                m.text = label
+                m.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                    if (label.isEmpty()) getDrawable(R.drawable.ic_mic)?.mutate()?.apply { setTint(theme.getValue("accent")) } else null, null, null, null)
             }
         }
         b.removeAllViews()

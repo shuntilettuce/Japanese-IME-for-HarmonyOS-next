@@ -288,7 +288,7 @@ class KeyboardView(
             val now = System.currentTimeMillis()
             if (cycle.size > 1 && prevR == r && prevC == c && now - togAt < TOGGLE_MS) {
                 togIdx = (togIdx + 1) % cycle.size
-                h.handleBackspace()
+                h.backspaceForToggle()
                 val s = cycle[togIdx]
                 if (h.inputMode == InputHandler.InputMode.ALPHANUMERIC) {
                     val t = if (s.length == 1 && s[0].isLetter()) s.lowercase() else s

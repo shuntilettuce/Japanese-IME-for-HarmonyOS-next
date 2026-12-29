@@ -1452,6 +1452,20 @@ class InputHandler(
         insertText(sym)
     }
 
+    /** トグル入力で前の字を替えるための 1 字消し。取消キーで戻す記録には残さない (残すと取消で替える前の字が戻る。2026-12-30) */
+    fun backspaceForToggle() {
+        val cs = composingUndoStack.size
+        val hs = hostUndoStack.size
+        val last = hostUndoStack.lastOrNull()
+        val lt = last?.text
+        val la = last?.at
+        val ltt = last?.t
+        handleBackspace()
+        while (composingUndoStack.size > cs) composingUndoStack.removeAt(composingUndoStack.size - 1)
+        while (hostUndoStack.size > hs) hostUndoStack.removeAt(hostUndoStack.size - 1)
+        if (last != null && hostUndoStack.lastOrNull() === last) { last.text = lt!!; last.at = la!!; last.t = ltt!! }
+    }
+
     // ---------------------------------------------------------------- 取消
     /**
      * 取消キー。入力中ならその場で 1 文字ずつ戻す。確定済みなら、入力欄への直前の操作 (入れた・消した) を
