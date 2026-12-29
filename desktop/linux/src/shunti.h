@@ -105,6 +105,7 @@ class ShuntiState : public fcitx::InputContextProperty {
 public:
     ShuntiState(ShuntiEngine* engine, fcitx::InputContext* ic);
     void keyEvent(fcitx::KeyEvent& event);
+    bool reconvert();   // 選んだ文字の再変換 (変換キー)
     void apply();                   // 確定する文・入力中の文字・候補の窓を Fcitx5 へ
     void finish();                  // 入力中のものを見えているまま確定する (入力欄を離れたとき・切り替えたとき)
     void cancel();                  // 入力中のものを捨てる (アプリが入力欄を作り直したとき)

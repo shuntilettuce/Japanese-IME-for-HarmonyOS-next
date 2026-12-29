@@ -431,6 +431,26 @@ void ShuntiState::applyClip() {
     ic_->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
 }
 
+// 再変換: 選んでいる文字を読みに戻して変換し直す (Windows 版の変換キーと同じ。#112)。
+// 選んだ範囲はアプリが教えてくれる周りの文字から取り、消してから変換中の文字に置き換える。読みが分からなければ何もしない
+bool ShuntiState::reconvert() {
+    if (!ic_->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText)) return false;
+    const auto& st = ic_->surroundingText();
+    if (!st.isValid() || st.cursor() == st.anchor()) return false;
+    const unsigned a = std::min(st.cursor(), st.anchor()), b = std::max(st.cursor(), st.anchor());
+    const std::string& t = st.text();
+    if (b > fcitx::utf8::length(t)) return false;
+    const size_t from = fcitx::utf8::ncharByteLength(t.begin(), a);
+    const size_t len = fcitx::utf8::ncharByteLength(t.begin() + from, b - a);
+    const u16 selected = from_utf8(t.substr(from, len));
+    const u16 reading = composer_.reading_of(selected);
+    if (reading.empty()) return false;
+    ic_->deleteSurroundingText(int(a) - int(st.cursor()), b - a);
+    if (!composer_.start_reconvert(reading, selected)) return false;
+    apply();
+    return true;
+}
+
 void ShuntiState::keyEvent(fcitx::KeyEvent& event) {
     if (clipKey(event)) return;
     if (!event.isRelease()) engine_->recordClip(ic_);
@@ -444,6 +464,7 @@ void ShuntiState::keyEvent(fcitx::KeyEvent& event) {
         engine_->applyConfig(composer_);
         engine_->useModel();
     }
+    if (!composer_.composing() && ev.key == Key::Henkan && reconvert()) { event.filterAndAccept(); return; }
     if (!composer_.will_handle(ev)) {
         // 何も打っていないときにアプリへ渡すキー (Backspace・Enter・矢印): 文の流れに知らせる
         if (!composer_.composing() && ev.key != Key::Char) {

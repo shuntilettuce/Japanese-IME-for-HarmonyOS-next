@@ -21,8 +21,9 @@ from gi.repository import GLib
 PREEDIT = 1 << 1
 FORMATTED_PREEDIT = 1 << 4
 CLIENT_SIDE_INPUT_PANEL = 1 << 39
+SURROUNDING_TEXT = 1 << 6
 
-SYM = {' ': 0x20, '\n': 0xFF0D, 'down': 0xFF54, 'up': 0xFF52, 'esc': 0xFF1B, 'bs': 0xFF08, 'pgdn': 0xFF56}
+SYM = {' ': 0x20, '\n': 0xFF0D, 'down': 0xFF54, 'up': 0xFF52, 'esc': 0xFF1B, 'bs': 0xFF08, 'pgdn': 0xFF56, 'henkan': 0xFF23}
 
 # desktop/core/composer.cpp の BRACKETS と同じ
 BRACKETS = ['（）', '()', '「」', '『』', '【】', '［］', '[]', '｛｝', '{}', '〔〕', '〈〉', '《》', '〖〗', '〘〙',
@@ -156,6 +157,22 @@ def main():
     expect('clip picked moves to top', ui.get('cands', [])[:1], ['二つ目⏎二行目'])
     press(['esc'])
     expect('clip esc closes', ui.get('cands', []), [])
+    # 再変換 (#112): 周りの文字と選んだ範囲を渡して変換キーを押すと、選んだ文字が変換中の文字になる
+    deleted = []
+    bus.add_signal_receiver(lambda o, n: deleted.append((int(o), int(n))), 'DeleteSurroundingText', 'org.fcitx.Fcitx.InputContext1', path=path)
+    ic.SetCapability(dbus.UInt64(PREEDIT | FORMATTED_PREEDIT | CLIENT_SIDE_INPUT_PANEL | SURROUNDING_TEXT))
+    ic.SetSurroundingText('会議の資料', dbus.UInt32(5), dbus.UInt32(0))
+    pump(0.2)
+    press(['henkan'])
+    expect('reconvert deletes selection', deleted, [(-5, 5)])
+    expect('reconvert shows original', ui.get('preedit', ''), '会議の資料')
+    press(['esc'])
+    expect('reconvert esc restores', ''.join(commits), '会議の資料')
+    commits.clear()
+    ic.SetSurroundingText('abc', dbus.UInt32(3), dbus.UInt32(0))
+    pump(0.2)
+    press(['henkan'])
+    expect('reconvert ascii passes', ui.get('preedit', ''), '')
     ic.FocusOut()
     pump(0.3)
     fc.terminate()

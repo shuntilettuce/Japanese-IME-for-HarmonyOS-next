@@ -35,7 +35,7 @@ class QwertyKeyboardView(
     private val rect = RectF()
 
     /** キー 1 つ: 表示・動作・幅 (1 = 普通のキー) */
-    private class Key(val label: String, val action: String, val w: Float = 1f)
+    private data class Key(val label: String, val action: String, val w: Float = 1f)
 
     private var shift = 0   // 0 なし, 1 次の 1 字だけ大文字, 2 ずっと大文字
     private var pressed: Key? = null
@@ -207,7 +207,7 @@ class QwertyKeyboardView(
                 val special = !k.action.startsWith("char:") && !k.action.startsWith("digit:") && k.action != "space"
                 keyPaint.color = theme.getValue(
                     when {
-                        k === pressed -> if (special) "funcBg" else "accentSoft"
+                        k == pressed -> if (special) "funcBg" else "accentSoft"
                         k.action == "enter" && h.inputState != InputHandler.InputState.IDLE -> "accent"
                         k.action == "shift" && shift > 0 -> "accent"
                         special -> "specialBg"
@@ -281,7 +281,7 @@ class QwertyKeyboardView(
                     }
                 }
                 val k = if (i >= 0) keyAt(e.getX(i), e.getY(i)) else null
-                if (k != null && k !== pressed && pressed?.action !in setOf("del", "left", "right")) {
+                if (k != null && k != pressed && pressed?.action !in setOf("del", "left", "right")) {
                     cancelLong()
                     pressed = k
                     invalidate()
