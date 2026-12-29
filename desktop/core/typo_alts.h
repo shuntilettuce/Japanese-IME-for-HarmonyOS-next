@@ -23,6 +23,10 @@ u16 decode_unit_texts(const std::vector<u16>& outs, bool letters, Romaji& rom);
 bool alt_readings(const std::vector<u16>& orig, const std::vector<std::vector<u16>>& alts, bool letters, Romaji& rom,
                   const u16& all, size_t off, std::vector<u16>& out);
 
+// ローマ字の並び orig のうち、頭の何単位を除いても off より後ろの直し (alt_readings) が変わらないか。kana = 除く分の読みの字数。
+// 打ち直しは 1 単位につき 20 通りほどを文全体の写しで作るので、固定した前の方まで含めると長い文で数十 MB になる
+size_t settled_units(const std::vector<u16>& orig, Romaji& rom, size_t off, size_t& kana);
+
 // 配列を使わない QWERTY のローマ字の単位の表 (打ったキーがそのまま単位。隣は QWERTY の物理キー)
 const Layout& qwerty_layout();
 

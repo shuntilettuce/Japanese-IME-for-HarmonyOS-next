@@ -23,6 +23,7 @@
 #include "../core/settings.h"
 #include "../core/shortcut.h"
 #include "../core/text.h"
+#include "../core/typo_alts.h"
 #include "../core/unknown_words.h"
 #include "../windows/voice_inline.h"
 
@@ -1483,6 +1484,30 @@ int main(int argc, char** argv) {
         printf("     live: %s  corrected: [%s]\n", u8(s.view().text).c_str(), u8(marked).c_str());
         if (marked.empty()) { printf("FAIL live typo correction not marked\n"); failures++; }
         keys(s, "{esc}");
+    }
+
+    {   // 長い文の打ち直し: 固定した前の方の分を作らなくても、直しの読みは並びまで同じ
+        std::string t;
+        for (int i = 0; i < 12; i++) t += "kyouhaasakaraamegahutteirunodekaigihatyuusidesu";
+        for (const std::string& k : {t, t + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", t + "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnna"}) {
+            std::vector<std::string> units;
+            units_from_keys(from_utf8(k), units);
+            std::vector<u16> orig, full, part;
+            for (auto& u : units) orig.push_back(qwerty_layout().unit_text(u));
+            Romaji rom;
+            const u16 all = decode_unit_texts(orig, true, rom);
+            const size_t off = all.size() - 5;
+            alt_readings(orig, qwerty_layout().typo_variants(units), true, rom, all, off, full);
+            size_t kana = 0;
+            const size_t cut = settled_units(orig, rom, off, kana), n = units.size();
+            units.erase(units.begin(), units.begin() + long(cut));
+            orig.erase(orig.begin(), orig.begin() + long(cut));
+            const auto alts = qwerty_layout().typo_variants(units);
+            alt_readings(orig, alts, true, rom, all.substr(kana), off - kana, part);
+            const bool few = k != t || n - cut <= 60;   // 同じ字の繰り返しのときは除かない
+            printf("%s long text alternatives: %zu readings, %zu of %zu keys\n", part == full && !full.empty() && few ? "ok  " : "FAIL", full.size(), n - cut, n);
+            if (part != full || full.empty() || !few) failures++;
+        }
     }
 
     {   // キー配列の打ち間違いの直し (2026-11-15): 物理キーの 1 打を直した並びを、同じ配列で読みに直して変換に渡す。

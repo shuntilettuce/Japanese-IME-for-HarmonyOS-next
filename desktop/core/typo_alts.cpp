@@ -37,20 +37,45 @@ bool kana_modify(char16_t& prev, char16_t c) {
     return false;
 }
 
+// Composer の replay と同じ: ローマ字の字は表に、それ以外は打ちかけを出してからそのまま
+static void feed_letters(const u16& o, Romaji& rom, u16& kana) {
+    for (char16_t key : o) {
+        const char16_t lk = key >= u'A' && key <= u'Z' ? char16_t(key + 32) : key;
+        if (key == lk && ((lk >= u'a' && lk <= u'z') || lk == u'-' || lk == u'\'' || rom.is_prefix(u16(1, lk)))) {
+            kana += rom.process(lk).committed;
+        } else {
+            kana += rom.flush();
+            kana += key;
+        }
+    }
+}
+
+size_t settled_units(const std::vector<u16>& orig, Romaji& rom, size_t off, size_t& kana) {
+    constexpr size_t KEEP = 16;   // 直しの影響が届かないように残す読みの字数
+    kana = 0;
+    if (off <= KEEP) return 0;
+    size_t cut = 0;
+    u16 s;
+    rom.reset();
+    for (size_t i = 0; i < orig.size() && s.size() < off; i++) {
+        feed_letters(orig[i], rom, s);
+        if (rom.pending().empty() && s.size() <= off - KEEP) { cut = i + 1; kana = s.size(); }
+    }
+    if (s.size() < off) { kana = 0; return 0; }
+    // 残す所が同じ字の繰り返し (ああああ) だと、ずっと前の 1 打の直しが off の後ろの違いになって出る: 除かない
+    for (size_t p = 1; p <= 4; p++) {
+        bool same = true;
+        for (size_t i = off - KEEP + p; i < off && same; i++) same = s[i] == s[i - p];
+        if (same) { kana = 0; return 0; }
+    }
+    return cut;
+}
+
 u16 decode_unit_texts(const std::vector<u16>& outs, bool letters, Romaji& rom) {
     u16 kana;
-    if (letters) {   // Composer の replay と同じ: ローマ字の字は表に、それ以外は打ちかけを出してからそのまま
+    if (letters) {
         rom.reset();
-        for (auto& o : outs)
-            for (char16_t key : o) {
-                const char16_t lk = key >= u'A' && key <= u'Z' ? char16_t(key + 32) : key;
-                if (key == lk && ((lk >= u'a' && lk <= u'z') || lk == u'-' || lk == u'\'' || rom.is_prefix(u16(1, lk)))) {
-                    kana += rom.process(lk).committed;
-                } else {
-                    kana += rom.flush();
-                    kana += key;
-                }
-            }
+        for (auto& o : outs) feed_letters(o, rom, kana);
         kana += rom.flush();
         return kana;
     }
