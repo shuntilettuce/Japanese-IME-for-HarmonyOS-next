@@ -5,7 +5,7 @@ Windows・Linux・Android・HarmonyOS で動くローカルAIによる日本語I
 
 モデルとエンジンもReleaseにて配布しています。ライセンス上でご自由に利用いただけます。
 
-**入手**: [Windows 版](https://github.com/shuntilettuce/Japanese-IME-for-HarmonyOS-next/releases/tag/windows-v1.0.2) ・ [Linux 版 (.deb)](https://github.com/shuntilettuce/Japanese-IME-for-HarmonyOS-next/releases/tag/linux-v1.0.2) ・ [Android 版](https://github.com/shuntilettuce/Japanese-IME-for-HarmonyOS-next/releases/tag/android-v1.4.0) ・ HarmonyOS 版（AppGallery で「shunti Japanese IME」）
+**入手**: [Windows 版](https://github.com/shuntilettuce/Japanese-IME-for-HarmonyOS-next/releases/tag/windows-v1.0.3) ・ [Linux 版 (.deb)](https://github.com/shuntilettuce/Japanese-IME-for-HarmonyOS-next/releases/tag/linux-v1.0.3) ・ [Android 版](https://github.com/shuntilettuce/Japanese-IME-for-HarmonyOS-next/releases/tag/android-v1.4.1) ・ HarmonyOS 版（AppGallery で「shunti Japanese IME」）
 
 > **開発者**: shuntilettuce
 > **貢献者**: [端島](https://github.com/Bakunetsuuuuu),[HiSubway](https://github.com/HiSubway),[AndroPlus-org](https://github.com/AndroPlus-org)
