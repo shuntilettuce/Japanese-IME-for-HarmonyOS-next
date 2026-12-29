@@ -25,15 +25,20 @@ object Suppressed {
     fun load(ctx: Context) {
         val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         map.clear()
-        runCatching {
-            val o = JSONObject(p.getString(KEY, "{}") ?: "{}")
-            for (k in o.keys()) {
-                val a = o.optJSONArray(k) ?: continue
-                val l = ArrayList<String>()
-                for (i in 0 until a.length()) a.optString(i).takeIf { it.isNotEmpty() }?.let { l.add(it) }
-                if (k.isNotEmpty() && l.isNotEmpty()) map[k] = l
-            }
+        runCatching { map.putAll(parse(p.getString(KEY, "{}") ?: "{}")) }
+    }
+
+    /** 保存した形 → 読みごとの表記。読み "" (読みを空けて足した表記) の行も残す */
+    internal fun parse(json: String): Map<String, MutableList<String>> {
+        val out = LinkedHashMap<String, MutableList<String>>()
+        val o = JSONObject(json)
+        for (k in o.keys()) {
+            val a = o.optJSONArray(k) ?: continue
+            val l = ArrayList<String>()
+            for (i in 0 until a.length()) a.optString(i).takeIf { it.isNotEmpty() }?.let { l.add(it) }
+            if (l.isNotEmpty()) out[k] = l
         }
+        return out
     }
 
     private fun save(ctx: Context) {
