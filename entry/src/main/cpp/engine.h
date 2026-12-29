@@ -120,6 +120,9 @@ KKC_API int kkc_last_segment_pos(kkc_engine* e, int32_t* lids, int32_t* rids, in
 KKC_API void kkc_user_clear(kkc_engine* e);
 // M5 の個人化 (版 6 のモデルのとき効く)。表記ゆれの表 (UTF-16 の TSV: かな 	 漢字 	 見出し 	 種類)。返り値は表記の数
 KKC_API int kkc_set_variants(kkc_engine* e, const uint16_t* tsv, int n);
+// 同じ読みの語を前後の文字列から選び直す表 (kkc_context.bin の中身。context_words.h)。プロセスに 1 つで、全部のエンジンに効く。
+// data は最後まで持っておくこと。最初の変換より前に 1 回呼ぶ。渡さなければ選び直さない。使えれば 1
+KKC_API int kkc_set_context_words(const void* data, size_t size);
 // モデルが M5 の個人化 (スタイルのマーク) を知っているか
 KKC_API int kkc_personal(kkc_engine* e);
 // 直前の変換で、打ち間違いの直しのパスの直したエッジの読みの区間 (始め, 終わり) × 返り値の数

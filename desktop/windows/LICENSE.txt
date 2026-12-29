@@ -6,6 +6,11 @@ MIT License (全文は下に)。Copyright (c) 2026 shuntilettuce
 ■ shuntelligence (AI 変換のモデル: 標準 S9・軽量 XS6・正確 M5・クリーン PureXS2)
 MIT License (全文は下に)。Copyright (c) 2026 shuntilettuce
 
+■ 同じ読みの語を前後の文字列から選び直す表 (kkc_context.bin)
+MIT。FineWeb-2 (HuggingFaceFW/fineweb-2、jpn_Jpan) の文から数えたものです。文そのものは入っていません。
+  FineWeb-2: ODC-By 1.0 https://opendatacommons.org/licenses/by/1-0/ (元の Common Crawl の利用規約にも従います)
+文を語に分けるのに SudachiPy と SudachiDict (Works Applications、Apache License 2.0) を使いました。
+
 ■ shuntorge (AI 変換の辞書)
 Wikipedia と JMdict 由来の語を含むため、辞書ファイル (kkc_lex.bin) 全体は CC BY-SA 4.0 です。
 独自の部分は MIT。以下を含みます。
