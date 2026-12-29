@@ -22,6 +22,14 @@ namespace {
 constexpr wchar_t CLASS_NAME[] = L"ShuntiImeCandidates";
 constexpr wchar_t TREE_CLASS_NAME[] = L"ShuntiImeCandidateTree";
 constexpr UINT_PTR TIMER_NOTICE = 2;
+constexpr UINT_PTR TIMER_PROBE = 3;   // 出した候補の窓が本当に画面に出ているかを確かめる (issue #91)
+
+// 候補の窓をふつうの窓 (WM_PAINT で描く) で出すか、UpdateLayeredWindow で出すか。プロセスごとに 1 つ。
+// ふつうの窓は影と角の丸みが付くのでこちらが既定。ゲームの中には、ふつうの窓の中身が画面に出ず、枠と影だけになるものがある
+// (AION2。issue #91。UpdateLayeredWindow で出す候補の木は出ていた)。最初に出したときに画面の色を読んで、出ていなければ切り替える
+bool g_layered = [] { wchar_t v[4] = {}; return GetEnvironmentVariableW(L"SHUNTI_CAND_LAYERED", v, 4) > 0 && v[0] == L'1'; }();
+bool g_probed = false;
+int g_probe_tries = 0;
 constexpr UINT NOTICE_MS = 10000;
 
 const wchar_t* W(const u16& s) { return reinterpret_cast<const wchar_t*>(s.c_str()); }
@@ -80,10 +88,14 @@ LRESULT CALLBACK CandWindow::proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                     GetWindowRect(h, &rc);
                     SetWindowPos(h, HWND_TOPMOST, rc.left, rc.top, self->phys_w(), self->phys_h(), SWP_NOACTIVATE | SWP_NOZORDER);
                     apply_theme_window(h, resolved_theme_style(self->theme, self->custom_theme, apps_dark(), self->dpi_ ? int(self->dpi_) : 96), true);
-                    InvalidateRect(h, nullptr, FALSE);
-                    UpdateWindow(h);
+                    self->redraw();
                 }
                 if (self->on_notice_timeout) self->on_notice_timeout();
+                return 0;
+            }
+            if (w == TIMER_PROBE && self) {
+                KillTimer(h, TIMER_PROBE);
+                self->probe();
                 return 0;
             }
             break;
@@ -229,10 +241,95 @@ void CandWindow::show(const std::vector<u16>& cands, int sel, const RECT& anchor
         if (now < notice_until_) SetTimer(hwnd_, TIMER_NOTICE, UINT(notice_until_ - now), nullptr);
     }
     SetWindowPos(hwnd_, HWND_TOPMOST, x, y, phys_w(), phys_h(), SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    InvalidateRect(hwnd_, nullptr, FALSE);
-    // その場で描く。WM_PAINT を待つと、自分の窓のメッセージしか取り出さないゲーム (AION2 など) では
-    // 描かれないまま枠と影だけが出る (issue #91。UpdateLayeredWindow で出す候補の木は出ていた)
-    UpdateWindow(hwnd_);
+    redraw();
+    if (!g_layered && !g_probed) SetTimer(hwnd_, TIMER_PROBE, 250, nullptr);   // 画面に出るのを待ってから確かめる
+}
+
+bool cand_window_layered() { return g_layered; }
+bool cand_window_probed() { return g_probed; }
+
+// 窓の中身を描き直す。ふつうの窓はその場で WM_PAINT を通して描き、切り替えた後は UpdateLayeredWindow で出す
+void CandWindow::redraw() {
+    if (!hwnd_) return;
+    if (!g_layered) {
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        UpdateWindow(hwnd_);   // WM_PAINT を待たずにその場で描く
+        return;
+    }
+    if (!(GetWindowLongPtrW(hwnd_, GWL_EXSTYLE) & WS_EX_LAYERED))
+        SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, GetWindowLongPtrW(hwnd_, GWL_EXSTYLE) | WS_EX_LAYERED);
+    RECT rc = {};
+    GetWindowRect(hwnd_, &rc);
+    const int w = phys_w(), h = phys_h();
+    if (w <= 0 || h <= 0) return;
+    HDC sdc = GetDC(nullptr);
+    HDC mdc = CreateCompatibleDC(sdc);
+    HBITMAP bmp = CreateCompatibleBitmap(sdc, w, h);
+    HGDIOBJ old = SelectObject(mdc, bmp);
+    paint(mdc);
+    POINT dst = {rc.left, rc.top}, src = {0, 0};
+    SIZE sz = {w, h};
+    UpdateLayeredWindow(hwnd_, sdc, &dst, &sz, mdc, &src, 0, nullptr, ULW_OPAQUE);
+    SelectObject(mdc, old);
+    DeleteObject(bmp);
+    DeleteDC(mdc);
+    ReleaseDC(nullptr, sdc);
+}
+
+// 出した窓の中身が画面に出ているかを確かめる。描いたはずの絵の字の点 (背景と違う色の点) が、画面でも同じ色かを数える。
+// 背景の点だけで比べると、窓の後ろがたまたま同じ色のときに出ていると見誤る。ほとんど合わなければ UpdateLayeredWindow に切り替える。
+// どちらとも言えなければ次に出したときにもう一度 (3 回まで)。画面を読むのは 1 回の BitBlt だけ
+void CandWindow::probe() {
+    if (g_layered || g_probed || !hwnd_ || !IsWindowVisible(hwnd_)) return;
+    RECT rc = {};
+    GetWindowRect(hwnd_, &rc);
+    const int w = phys_w(), h = phys_h();
+    if (w < 8 || h < 8 || rc.right - rc.left != w || rc.bottom - rc.top != h) return;
+    HDC sdc = GetDC(nullptr);
+    HDC want = CreateCompatibleDC(sdc), got = CreateCompatibleDC(sdc);
+    HBITMAP wb = CreateCompatibleBitmap(sdc, w, h), gb = CreateCompatibleBitmap(sdc, w, h);
+    HGDIOBJ wo = SelectObject(want, wb), go = SelectObject(got, gb);
+    paint(want);
+    const bool read = BitBlt(got, 0, 0, w, h, sdc, rc.left, rc.top, SRCCOPY) != 0;
+    SelectObject(want, wo);
+    SelectObject(got, go);
+    std::vector<uint32_t> pw(size_t(w) * size_t(h)), pg(size_t(w) * size_t(h));
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    const bool ok = read && GetDIBits(sdc, wb, 0, UINT(h), pw.data(), &bi, DIB_RGB_COLORS) == h && GetDIBits(sdc, gb, 0, UINT(h), pg.data(), &bi, DIB_RGB_COLORS) == h;
+    DeleteObject(wb);
+    DeleteObject(gb);
+    DeleteDC(want);
+    DeleteDC(got);
+    ReleaseDC(nullptr, sdc);
+    if (!ok) return;   // 読めなかった: 次に出したときにもう一度
+    auto diff = [](uint32_t a, uint32_t b) {
+        auto d = [](int x, int y) { return x > y ? x - y : y - x; };
+        return d(int(a & 255), int(b & 255)) + d(int((a >> 8) & 255), int((b >> 8) & 255)) + d(int((a >> 16) & 255), int((b >> 16) & 255));
+    };
+    const uint32_t bg = pw[size_t(h / 2) * size_t(w) + size_t(w - 3)];   // 右の端の近く (字の無い所) の色を背景とする
+    int text = 0, same = 0;
+    for (int y = 2; y < h - 2; y++)
+        for (int x = 2; x < w - 2; x++) {
+            const size_t i = size_t(y) * size_t(w) + size_t(x);
+            if (diff(pw[i], bg) <= 90) continue;   // 背景
+            text++;
+            if (diff(pw[i], pg[i]) <= 60) same++;
+        }
+    if (text < 30) return;   // 字がほとんど無い: 次に出したときにもう一度
+    if (same * 10 >= text * 6) { g_probed = true; return; }   // 出ている
+    if (same * 10 <= text * 2) {   // 字がほとんど出ていない
+        g_probed = true;
+        g_layered = true;
+        redraw();
+        return;
+    }
+    if (++g_probe_tries >= 3) g_probed = true;   // どちらとも言えない (ほかの窓が重なっていたなど) まま 3 回: 今の出し方のまま
 }
 
 void CandWindow::layout() {
