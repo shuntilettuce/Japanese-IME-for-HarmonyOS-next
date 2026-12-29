@@ -4104,6 +4104,14 @@ int main(int argc, char** argv) {
         }
     }
 
+    {   // 用言を受ける の・ん は前の文節に付ける (走る|のが・思う|んだ)
+        for (const auto& t : {std::pair<const char16_t*, const char16_t*>{u"はしるのがすき", u"走るのが|好き|"}, {u"もうねるんだけど", u"もう|寝るんだけど|"}}) {
+            u16 got;
+            for (auto& p : group_phrases(conv.convert(u"", t.first, 3).words)) got += p.surface + u"|";
+            expect("nominalizer joins the verb", got, t.second);
+        }
+    }
+
     {   // 辞書の長い複合語は、空白の変換で辞書の語ごとの文節に分ける (表記は変えない。ユーザー 2026-12-25)
         Composer c(&conv, &learning, &dict);
         c.options.live_commit = false;
