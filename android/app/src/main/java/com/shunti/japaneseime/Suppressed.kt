@@ -28,6 +28,8 @@ object Suppressed {
         runCatching { map.putAll(parse(p.getString(KEY, "{}") ?: "{}")) }
     }
 
+    internal fun addForTest(reading: String, surface: String) { map.getOrPut(reading) { ArrayList() }.add(surface) }
+
     /** 保存した形 → 読みごとの表記。読み "" (読みを空けて足した表記) の行も残す */
     internal fun parse(json: String): Map<String, MutableList<String>> {
         val out = LinkedHashMap<String, MutableList<String>>()
@@ -72,6 +74,9 @@ object Suppressed {
         val kept = cands.filter { c -> (list == null || c !in list) && (any == null || any.none { it.isNotEmpty() && c.contains(it) }) }
         return if (kept.isNotEmpty()) kept else listOf(reading)
     }
+
+    /** reading の候補として surface を出さないことになっているか */
+    fun hidden(reading: String, surface: String): Boolean = filter(reading, listOf(surface)).firstOrNull() != surface
 
     /** 予測など読みの決まっていない並び: 読みを空けて足した表記を含むものだけ外す */
     fun filterAny(xs: List<String>): List<String> {

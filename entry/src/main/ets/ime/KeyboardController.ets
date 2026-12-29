@@ -5432,6 +5432,13 @@ export class InputHandler {
     const composing = AppStorage.get<string>('composingText') ?? '';
     if (composing.length === 0) { return; }
     this.splitBunsetsu(composing);
+    // 文節の最初の表記は変換の 1 位のままなので、削除した候補なら残った候補の先頭に替える (替えないと、そのまま確定される)
+    for (let i = 0; i < this.bSegs.length; i++) {
+      const seg = this.bSegs[i];
+      if (SuppressedCandidates.filter(seg, [this.bChosen[i]])[0] !== this.bChosen[i]) {
+        this.bChosen[i] = SuppressedCandidates.filter(seg, this.bunsetsuCandidates(i))[0];
+      }
+    }
     this.bCur = 0;
     InputLog.recordBunsetsu(composing, this.bSegs);
     this.updateBunsetsuStorage();

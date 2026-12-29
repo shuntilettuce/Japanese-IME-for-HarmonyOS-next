@@ -88,6 +88,19 @@ const tests = {
     c.h.commitCandidate(0);                         // 押して選べば決まり文句で確定
     assert.equal(c.text(), 'お疲れ様でした');
   },
+  '削除した候補が、次に文節に分けたときに戻らない': () => {
+    const words = {
+      はしをわたる: { cands: ['橋を渡る'], ends: [3, 6], lens: [2, 2] },
+      はしを: { cands: ['橋を', '端を', '箸を'] }, わたる: { cands: ['渡る', '亘る'] },
+    };
+    const a = begin(words);
+    SuppressedCandidates.suppress('はしを', '橋を');
+    a.type('はしをわたる');
+    a.h.handleSpaceKey();
+    assert.equal(a.shown(), '端を渡る');
+    a.h.handleEnterKey();
+    assert.equal(a.text(), '端を渡る');
+  },
 };
 
 let bad = 0;

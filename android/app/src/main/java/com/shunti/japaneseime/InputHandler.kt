@@ -1145,6 +1145,10 @@ class InputHandler(
         val ai = host.ai ?: return
         if (composingText.isEmpty()) return
         splitBunsetsu(ai, composingText)
+        // 文節の最初の表記は変換の 1 位のままなので、削除した候補なら残った候補の先頭に替える (替えないと、そのまま確定される)
+        for (i in bSegs.indices) {
+            if (Suppressed.hidden(bSegs[i], bChosen[i])) bChosen[i] = Suppressed.filter(bSegs[i], bunsetsuCandidates(i)).first()
+        }
         conversionEnd = 0
         suggestions = emptyList()
         typoTop = ""
