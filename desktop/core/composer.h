@@ -305,6 +305,9 @@ private:
     bool writable(const u16& reading, const u16& surface) const;
     void commit_shown();
     void commit_at_punct();
+    char16_t punct_char(char16_t c) const;
+    char16_t punct_after_digit(char16_t c, const u16& before) const;
+    bool line_head_ = true;   // 入力を行の先頭で始めた (番号の 1. を半角のままにする)
     bool unknown_eligible(const u16& reading, const u16& surface) const;
     void unknown_observe_segment(const u16& reading, const u16& surface);
     void unknown_observe_frozen();

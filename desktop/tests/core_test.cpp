@@ -2692,6 +2692,65 @@ int main(int argc, char** argv) {
         keys(s, "{esc}{esc}");
     }
 
+    // ---- 数字の後の . , は句読点の設定どおり。数字が続いたときだけ半角 (3.14・1,000)
+    {
+        Composer s(&conv, &learning, &dict);
+        s.options.live_commit = false;
+        s.options.private_mode = true;
+        s.options.live_display = false;   // 読みのまま確定して、打った字だけを見る
+        u16 left = u"価格は";   // 左の文 (文の途中)
+        s.set_context_provider([&] { return left; });
+        auto typed = [&](const char* name, const char* seq, const char16_t* want) {
+            keys(s, std::string(seq) + "{enter}");
+            expect(name, s.take_commit(), want);
+        };
+        typed("digit period end", "100.", u"100。");
+        typed("digit comma end", "100,", u"100、");
+        typed("digit decimal", "3.14", u"3.14");
+        typed("digit decimal then period", "3.14.", u"3.14。");
+        typed("digit thousands", "1,000,000.", u"1,000,000。");
+        typed("digit period kana", "100.a", u"100。あ");
+        typed("digit decimal backspace", "3.1{bs}a", u"3。あ");
+        typed("digit decimal retype", "3.1{bs}4", u"3.4");
+        typed("digit other symbols", "12:30", u"12:30");
+        typed("kana period digit", "a.1", u"あ。1");
+        s.options.punct = 1;
+        typed("digit period fullwidth", "100.", u"100．");
+        typed("digit decimal fullwidth punct", "3.14", u"3.14");
+        s.options.punct = 0;
+        s.options.half_symbols = u".";
+        typed("digit period half symbol", "100.", u"100.");
+        s.options.half_symbols.clear();
+        KeyEvent np;   // テンキーの数字でも小数になる
+        np.key = Key::Char;
+        np.raw = true;
+        np.ch = u'3';
+        s.press(np);
+        keys(s, ".");
+        np.ch = u'5';
+        s.press(np);
+        typed("numpad digits, main period", "", u"3.5");
+        // 行の先頭の番号 (2 桁まで) の . は半角のまま
+        typed("mid line short number", "50.", u"50。");
+        typed("mid line number kana", "1.a", u"1。あ");
+        for (const char16_t* l : {u"", u"りんご\r", u"りんご\n", u"りんご\r\n  ", u"\u3000"}) {
+            left = l;
+            typed("list number", "1.a", u"1.あ");
+            typed("list number only", "1.", u"1.");
+            typed("list number two digits", "10.a", u"10.あ");
+            typed("line head three digits", "100.", u"100。");
+            typed("line head decimal then period", "3.14.", u"3.14。");
+            typed("line head comma", "1,a", u"1、あ");
+            typed("list number backspace", "1.5{bs}a", u"1.あ");
+        }
+        typed("list then sentence number", "1.a50.", u"1.あ50。");
+        keys(s, "a{sp}0.{enter}");   // 変換中に続けて打った数字 (0 は候補の番号にならない) は行の先頭ではない
+        {
+            const u16 got = s.take_commit();
+            expect("number after convert", got.size() >= 2 ? got.substr(got.size() - 2) : got, u"0。");
+        }
+    }
+
     // ---- ユーザー辞書の英字の語: 読みを空にして登録すると、綴りどおりに打ったとき候補の 2 番目に出る
     {
         std::string err = dict.add(u"", u"ShuntiLettuce", "noun", "");
