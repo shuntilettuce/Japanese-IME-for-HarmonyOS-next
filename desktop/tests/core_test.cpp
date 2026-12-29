@@ -1342,6 +1342,15 @@ int main(int argc, char** argv) {
         printf("\n");
     }
 
+    {   // 1 位の区切りは辞書の語で: 同じ文になる経路のうち、1 字のかなに切れたもの (立て|る・こ|れ) を選ばない
+        for (const auto& t : {std::pair<const char16_t*, const char16_t*>{u"りょこうのけいかくをたてる", u"旅行の|計画を|立てる|"}, {u"えぐいうまいこれ", u"えぐい|うまい|これ|"},
+                              {u"たいちょうがわるいのでやすむ", u"体調が|悪いので|休む|"}}) {
+            u16 got;
+            for (auto& p : group_phrases(conv.convert(u"", t.first, 3).words)) got += p.surface + u"|";
+            expect("phrases end at whole words", got, t.second);
+        }
+    }
+
     // ---- 予測: 言い切れる語 (サ変接続などの名詞・接尾で終わる語・連体詞) は出す。言いかけの形 (よろしけれ) と地名は出さないまま
     {
         auto check = [&](const u16& prefix, const u16& word, bool want) {
@@ -4105,7 +4114,7 @@ int main(int argc, char** argv) {
         for (const bool mouse : {false, true}) {
             Composer pc(&rc, nullptr, nullptr);
             pc.options.cand_tree = true;
-            keys(pc, "kokodehakimonowonugu{sp}{right}");
+            keys(pc, "kokodehakimonowonugu{sp}");
             const u16 fork = u"履物を";
             for (int i = 0; i < 8 && pc.view().text.find(fork) == u16::npos; i++) keys(pc, "{sp}");
             if (pc.view().text.find(fork) == u16::npos) { printf("FAIL fork ref: no fork [%s]\n", u8(segs_of(pc.view())).c_str()); failures++; }

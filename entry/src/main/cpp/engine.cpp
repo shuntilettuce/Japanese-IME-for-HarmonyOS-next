@@ -3273,13 +3273,29 @@ int nbest(const Lex& L, const std::vector<Edge>& E, int n, const float* u, doubl
     std::vector<int> path;
     res.clear();
     if (top2) { top2[0] = 0; top2[1] = 1e18; }
-    for (auto& f : fin) {
-        path.clear();
+    auto trace = [&](const Cand& f, std::vector<int>& p, ustr& surf) {
+        p.clear();
+        surf.clear();
         int j = f.j, r = f.r;
-        while (j >= 0) { path.push_back(j); const Cand& c = best[j][r]; j = c.j; r = c.r; }
+        while (j >= 0) { p.push_back(j); const Cand& c = best[j][r]; j = c.j; r = c.r; }
+        for (auto it = p.rbegin(); it != p.rend(); ++it) surf += E[*it].surf;
+    };
+    // かなのまま置いた 1 字の数。辞書の語の途中で切れた経路 (立て|る・こ|れ) を見分ける
+    auto loose = [&](const std::vector<int>& p) { return std::count_if(p.begin(), p.end(), [&](int i) { return E[i].kind == K_KANA; }); };
+    for (auto& f : fin) {
         ustr surf;
-        for (auto it = path.rbegin(); it != path.rend(); ++it) surf += E[*it].surf;
+        trace(f, path, surf);
         if (!seen.insert(surf).second) continue;
+        // 同じ文になる経路のうち、1 字のかなに切れていないものを 1 位の区切りにする (点数は区切りの正しさまでは見ていない)
+        if (res.empty() && segs && loose(path) > 0) {
+            std::vector<int> p2;
+            ustr s2;
+            auto left = loose(path);
+            for (auto& g : fin) {
+                trace(g, p2, s2);
+                if (s2 == surf && loose(p2) < left) { left = loose(p2); path = p2; }
+            }
+        }
         if (segs) {
             if (res.empty()) tl_paths.clear();
             PathInfo pi{f.c, {}};
