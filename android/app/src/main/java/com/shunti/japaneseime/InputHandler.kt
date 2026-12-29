@@ -1502,7 +1502,7 @@ class InputHandler(
                 UnknownWordLearner.abandonRun()
                 // その確定で覚えたことも戻す (PC と同じ)。節が閉じて数えた文の流れは戻らない
                 op.learn?.let { learning.restore(it); saveLearningSoon() }
-                repeat(op.text.length) { SentenceFlow.backspace() }
+                SentenceFlow.backspace(op.text.length)
             }
         } else {
             ic.setSelection(op.at, op.at)
@@ -1578,11 +1578,11 @@ class InputHandler(
     }
 
     private fun deleteBeforeCursorRaw() {
-        SentenceFlow.backspace()
         val ic = host.ic ?: return
         val sel = ic.getSelectedText(0)
         if (!sel.isNullOrEmpty()) {
             retype = null
+            SentenceFlow.backspace(sel.length)
             val at = cursor()
             ic.commitText("", 1)
             at?.let { pushHostOp(false, sel.toString(), it) }
@@ -1592,6 +1592,7 @@ class InputHandler(
         val before = ic.getTextBeforeCursor(16, 0)?.toString() ?: ""
         if (before.isEmpty()) {
             // 読めない入力欄 (や先頭): キーを送って入力欄に任せる
+            SentenceFlow.backspace()
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
             return
@@ -1600,6 +1601,7 @@ class InputHandler(
         bi.setText(before)
         val start = bi.preceding(before.length).coerceAtLeast(0)
         val ch = before.substring(start)
+        SentenceFlow.backspace(ch.length)
         val at = cursor()
         // 確定した字を後ろから消している (確定した分より多く消したら打ち直しではない)
         retype?.let { r -> if (r.erased) retype = null else { r.chars -= ch.length; if (r.chars <= 0) r.erased = true } }
