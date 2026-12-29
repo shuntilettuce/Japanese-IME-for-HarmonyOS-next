@@ -2500,6 +2500,40 @@ int main(int argc, char** argv) {
     printf("     tab sel %d: %s\n", c.view().cand_sel, c.view().cand_sel >= 0 && c.view().cand_sel < int(c.view().cands.size()) ? u8(c.view().cands[size_t(c.view().cand_sel)]).c_str() : "-");
     keys(c, "{esc}{esc}");
 
+    // ---- 短縮よみで登録した語も Tab で選べる (予測があると飛ばしていた)
+    {
+        std::error_code ec;
+        fs::remove(work / "learned_abbrev.json", ec);
+        fs::remove(work / "userdict_abbrev.json", ec);
+        Learning al(work / "learned_abbrev.json");
+        UserDict ad(work / "userdict_abbrev.json");
+        ad.add(u"かいし", u"株式会社テスト", "abbrev", "");
+        ad.add(u"＠ほ", u"@home", "abbrev", "");
+        ad.add(u"ぬぬぬ", u"縫い物", "abbrev", "");
+        Composer p(&conv, &al, &ad);
+        auto check = [&](const char* name, bool ok) {
+            printf("%s %s\n", ok ? "ok  " : "FAIL", name);
+            if (!ok) failures++;
+        };
+        keys(p, "kaisi");
+        check("abbrev tab: not the live top", p.view().text != u"株式会社テスト");
+        keys(p, "{tab}");
+        expect("abbrev tab: first", p.view().text, u"株式会社テスト");
+        keys(p, "{tab}");
+        check("abbrev tab: then a prediction", p.view().text != u"株式会社テスト" && p.view().cand_sel > 0);
+        keys(p, "{S-tab}{enter}");
+        expect("abbrev tab: commit", p.take_commit(), u"株式会社テスト");
+        keys(p, "@ho{tab}");
+        expect("abbrev tab: symbol", p.view().text, u"@home");
+        keys(p, "{esc}{esc}{esc}");
+        // 予測が無ければ、これまでどおり Tab で普通の候補へ進む
+        keys(p, "nununu{tab}");
+        expect("abbrev tab: no predictions", p.view().text, u"縫い物");
+        keys(p, "{tab}");
+        check("abbrev tab: moves on without predictions", p.view().cand_sel == 1);
+        keys(p, "{esc}{esc}{esc}");
+    }
+
     // ---- スペースで変換した後も、文節が 1 つなら予測を候補に足す (1 位は変えない・打った読みでは覚えない)
     {
         std::error_code ec;

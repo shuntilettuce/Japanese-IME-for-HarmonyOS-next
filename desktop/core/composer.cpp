@@ -680,6 +680,17 @@ void Composer::commit_at_punct() {
     commit_shown();
 }
 
+// 短縮よみで登録した語のうち、読みが合うもの (追加の辞書 userdict.d も。全角と半角の英数字・記号は同じとみなす。UserDict::lookup と同じ)
+std::vector<u16> Composer::abbrev_words(const u16& reading) const {
+    std::vector<u16> out;
+    if (!dict_) return out;
+    const u16 key = to_halfwidth_ascii(reading);
+    for (auto* es : {&dict_->entries(), &dict_->extra_entries()})
+        for (auto& e : *es)
+            if (e.pos == "abbrev" && to_halfwidth_ascii(e.reading) == key) out.push_back(e.word);
+    return out;
+}
+
 bool Composer::press_input(const KeyEvent& ev) {
     // 提案の列: Shift+↓ / Shift+Tab で入り、←→ / Tab / Shift+Tab で選び、Enter・空白で確定、Esc・↑ で戻る。ほかのキーは列を出てふつうに
     if (sugg_focus_ >= 0) {
@@ -739,9 +750,12 @@ bool Composer::press_input(const KeyEvent& ev) {
             if (!live_cands_.empty()) {
                 int sel = 0;
                 pred_tab_.clear();
-                if (ev.key == Key::Tab)
+                if (ev.key == Key::Tab) {
+                    // 短縮よみで登録した語も予測と一緒に回る (候補の先頭に出るが打っている間の 1 位にはしないので、予測から始めると飛ばしてしまう)
+                    const std::vector<u16> abbrevs = live_pred_.empty() ? std::vector<u16>() : abbrev_words(kana_);
                     for (size_t i = 0; i < live_cands_.size(); i++)
-                        if (contains(live_pred_, live_cands_[i])) pred_tab_.push_back(int(i));
+                        if (contains(live_pred_, live_cands_[i]) || contains(abbrevs, live_cands_[i])) pred_tab_.push_back(int(i));
+                }
                 if (!pred_tab_.empty()) sel = pred_tab_[0];
                 enter_single(live_cands_[sel], live_cands_, sel);
                 first_cands_ = live_cands_;

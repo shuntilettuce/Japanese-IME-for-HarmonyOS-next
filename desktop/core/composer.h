@@ -293,6 +293,7 @@ private:
     bool cancel_reconvert();
     void after_pick(int old);
     bool quiet() const { return options.private_mode || options.secure_field; }   // 打った文を何も残さない
+    std::vector<u16> abbrev_words(const u16& reading) const;
     bool is_completion(const u16& reading, const u16& surface) const;
     void commit_all();
     void commit_front(size_t n);   // 部分確定: 先頭の n 個の文節だけ確定し、残りは変換中のまま続ける
