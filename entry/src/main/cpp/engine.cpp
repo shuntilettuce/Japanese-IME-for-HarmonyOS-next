@@ -4220,6 +4220,14 @@ KKC_API int kkc_path_variants(kkc_engine* e, const uint16_t* reading, int nr, co
     return w;
 }
 
+static bool has_tofu(const ustr& s, int cf) {
+    for (char32_t ch : s)
+        if (((cf & 1) && ch >= 0x1B000 && ch <= 0x1B16F) || ((cf & 2) && ch >= 0x13000 && ch <= 0x1345F) ||
+            ((cf & 4) && ch >= 0x1F000 && ch <= 0x1F0FF && ch != 0x1F004 && ch != 0x1F0CF))
+            return true;
+    return false;
+}
+
 // 確定した文を読みのラティスの上でたどり、その文になる経路のうちコスト (語 + つながり) のいちばん低いものの語ごとに
 // 読みの終わり・表記の長さ (UTF-16)・品詞の左右 ID を返す (学習を品詞ごとに分ける。2026-11-06)。返り値は語の数 (経路が無ければ 0)
 KKC_API int kkc_path_pos(kkc_engine* e, const uint16_t* reading, int nr, const uint16_t* text, int nt,
@@ -4878,14 +4886,7 @@ KKC_API int kkc_convert(kkc_engine* e, const uint16_t* ctx, int nctx, const uint
     // 端末のフォントに無く豆腐 (□) になる字を含む候補は出さない (2026-10-09 HarmonyOS で 𛀂 が豆腐に):
     // 変体仮名・かなの拡張 (U+1B000-1B16F)、ヒエログリフ (U+13000-1345F)、麻雀牌・ドミノ・トランプ (U+1F000-1F0FF、絵文字の 🀄 🃏 は残す)
     {
-        const int cf = e->char_filter;
-        auto tofu = [cf](const ustr& c) {
-            for (char32_t ch : c)
-                if (((cf & 1) && ch >= 0x1B000 && ch <= 0x1B16F) || ((cf & 2) && ch >= 0x13000 && ch <= 0x1345F) ||
-                    ((cf & 4) && ch >= 0x1F000 && ch <= 0x1F0FF && ch != 0x1F004 && ch != 0x1F0CF))
-                    return true;
-            return false;
-        };
+        auto tofu = [cf = e->char_filter](const ustr& c) { return has_tofu(c, cf); };
         res.erase(std::remove_if(res.begin(), res.end(), tofu), res.end());
         e->suggest.erase(std::remove_if(e->suggest.begin(), e->suggest.end(), [&](const std::pair<int, ustr>& x) { return tofu(x.second); }),
                          e->suggest.end());
@@ -5252,6 +5253,33 @@ KKC_API int kkc_has_word(kkc_engine* e, const uint16_t* r, int nr, const uint16_
         if (from16(e->lex.s_blob + en.soff, en.slen) == want) return 1;
     }
     return 0;
+}
+
+KKC_API int kkc_words_of(kkc_engine* e, const uint16_t* r, int nr, int maxout, uint16_t* out, int cap) {
+    if (!e || nr <= 0) return 0;
+    uint32_t a, b;
+    if (!e->lex.find(r, nr, a, b)) return 0;
+    std::vector<std::pair<int32_t, ustr>> found;
+    for (uint32_t j = a; j < b; j++) {
+        const Ent en = e->lex.ent(j);
+        if (en.cost >= ENG_COST || pict_word(e->lex, en)) continue;
+        ustr s = from16(e->lex.s_blob + en.soff, en.slen);
+        if (!has_tofu(s, e->char_filter)) found.push_back({en.cost, std::move(s)});
+    }
+    std::stable_sort(found.begin(), found.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+    std::unordered_set<ustr> seen;
+    std::vector<uint16_t> buf;
+    int n = 0;
+    for (auto& f : found) {
+        if (n >= maxout) break;
+        if (!seen.insert(f.second).second) continue;
+        to16(f.second, buf);
+        buf.push_back(0);
+        n++;
+    }
+    if (int(buf.size()) > cap) return -1;
+    std::copy(buf.begin(), buf.end(), out);
+    return n;
 }
 
 KKC_API int kkc_latin_word(kkc_engine* e, const uint16_t* key, int nk, uint16_t* out, int cap) {

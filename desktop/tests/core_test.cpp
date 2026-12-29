@@ -1425,6 +1425,17 @@ int main(int argc, char** argv) {
     keys(c, "{enter}");
     expect("commit", c.take_commit(), u"今日はいい天気ですね");
 
+    {   // 付属語の付いた文節でも、候補を最後まで送ると、その読みの辞書の語が全部出る
+        Composer lc(&conv, nullptr, nullptr);
+        lc.options.private_mode = true;
+        keys(lc, "akiraha{sp}");
+        for (int i = 0; i < 40; i++) keys(lc, "{pgdn}");
+        const auto& cs = lc.view().cands;
+        for (const char16_t* x : {u"亮は", u"享は"})
+            if (std::find(cs.begin(), cs.end(), x) == cs.end()) { printf("FAIL more cands: no %s in %zu\n", u8(x).c_str(), cs.size()); failures++; }
+            else printf("ok   more cands: %s\n", u8(x).c_str());
+    }
+
     keys(c, "watashihagakuseidesu{sp}");
     printf("     phrases: %s\n", u8(segs_of(c.view())).c_str());
     keys(c, "{right}{sp}");
