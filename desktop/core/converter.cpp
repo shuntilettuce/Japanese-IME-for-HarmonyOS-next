@@ -814,6 +814,11 @@ int Converter::set_user_words(const std::vector<UserDict::Form>& forms, int bonu
     return n;
 }
 
+// 用言を受ける の・ん (走る|のが・思う|んだ)。品詞は名詞だが、それだけでは文節にならず、選べる候補も無い
+static bool nominalizer(const Word& w) {
+    return w.lid >= 0 && w.lid < POS_CLASS_COUNT && POS_GROUPS[w.lid] == 'n' && (w.reading == u"の" || w.reading == u"ん");
+}
+
 std::vector<Phrase> group_phrases(const std::vector<Word>& words) {
     std::vector<Phrase> out;
     bool in_tail = false;   // いまの文節の付属語の部分に入った
@@ -822,7 +827,8 @@ std::vector<Phrase> group_phrases(const std::vector<Word>& words) {
         bool attach = false, head = false;
         if (i > 0) {
             const Word& p = words[i - 1];
-            attach = pos_class(w.lid) == '1' || is_punct(w.surface) || (pos_class(w.lid) == '4' && pos_class(p.rid) == '3');
+            attach = pos_class(w.lid) == '1' || is_punct(w.surface) || (pos_class(w.lid) == '4' && pos_class(p.rid) == '3') ||
+                     nominalizer(w);
             head = !attach && (pos_class(p.rid) == '2' || (p.pass && w.pass)) && !in_tail;
             // 英字の語は、打った字のままの所 (s・17) と読みから戻した所 (window・py) が別の語になる。表記の英数字が続く間は分けない
             if (!attach && !p.surface.empty() && !w.surface.empty() && ascii_alnum(p.surface.back()) && ascii_alnum(w.surface[0])) head = true;

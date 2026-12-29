@@ -40,7 +40,8 @@ inline int kkc_phrase_ends(kkc_engine* e, const uint16_t* kana, int nk, const ui
         for (int k = 0; pass && k < rl; k++) pass = r[k] == s[k];
         bool attach = false, head = false;
         if (i > 0) {
-            attach = cls(lids[i]) == '1' || punct(s, tl) || (cls(lids[i]) == '4' && cls(prev_rid) == '3');
+            attach = cls(lids[i]) == '1' || punct(s, tl) || (cls(lids[i]) == '4' && cls(prev_rid) == '3') ||
+                     (lids[i] >= 0 && lids[i] < shunti::POS_CLASS_COUNT && shunti::POS_GROUPS[lids[i]] == 'n' && rl == 1 && (r[0] == u'の' || r[0] == u'ん'));
             head = !attach && (cls(prev_rid) == '2' || (prev_pass && pass)) && !in_tail;
             if (!attach && alnum(s[-1]) && alnum(s[0])) head = true;   // 続く英数字・小数点と桁区切りは group_phrases と同じ
             if (tl == 1 && (s[0] == '.' || s[0] == ',') && !in_tail && i + 1 < m && digit(s[-1]) && ts + tl < nt && digit(s[1])) {
