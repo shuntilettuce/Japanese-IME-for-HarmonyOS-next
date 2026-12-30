@@ -1548,7 +1548,10 @@ class InputHandler(
         val es = emailStrip()
         lastEmailStrip = es
         if (es.isNotEmpty()) return es
-        return (SentenceFlow.predict() + base).distinct().take(16)
+        if (!settings.nextPhrases || privateField) return (SentenceFlow.predict() + base).distinct().take(16)
+        // 句読点など > 自分が打った文の続き > 表の続き (表と助詞は、絵文字などの前に多くて 6 つ)
+        val next = Suppressed.filterAny(NextPhrases.after(SentenceFlow.current())).take(6)
+        return (SentenceFlow.predict() + SentenceFlow.continuations() + next + base).distinct().take(20)
     }
 
     private var lastEmailStrip: List<String> = emptyList()

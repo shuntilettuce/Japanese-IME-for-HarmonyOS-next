@@ -169,6 +169,8 @@ class MainActivity : Activity() {
             settings.model = if (it == 1) "light" else "standard"
         })
         col.addView(text("変換が遅いと感じる端末では軽量にしてください。次にキーボードを開いたときから変わります。", 12f, secondary = true))
+        col.addView(switch("確定した後に続きを出す", settings.nextPhrases) { settings.nextPhrases = it }, lp(top = 8))
+        col.addView(text("「今」の後に「から帰る」のように、文の続きを候補の帯に出します。2 回以上打った文の続きは、覚えて先に出します (この端末の中だけ)。", 12f, secondary = true))
 
         section("振動")
         val strength = radios(listOf("弱", "中", "強"), settings.hapticStrength) {

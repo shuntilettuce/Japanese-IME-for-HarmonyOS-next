@@ -13,6 +13,7 @@ object SentenceFlow {
     private const val MAX_CLAUSE = 40
     private const val MAX_KEYS = 10000   // 以前は 1500 (2026-10-24)
     private const val MIN_COUNT = 2
+    private const val MAX_CONT = 24   // 続きとして覚える節の長さ
 
     private val table = HashMap<String, HashMap<String, Int>>()   // "P" + 節 -> 句読点、"N" + 節 -> 次の節
     private var buf = StringBuilder()
@@ -88,6 +89,7 @@ object SentenceFlow {
             return
         }
         if (punct.isNotEmpty()) bump("P$c", punct)
+        if (keepClauses && c.length in 2..MAX_CONT) bump("C$c", "")   // 節そのもの (途中まで打ったときの続きに。continuations)
         if (prev.isNotEmpty()) bump("N$prev", c)
         prev = c
         dirty = true
@@ -103,6 +105,22 @@ object SentenceFlow {
 
     private fun top(key: String, n: Int): List<String> =
         table[key]?.entries?.filter { it.value >= MIN_COUNT }?.sortedByDescending { it.value }?.take(n)?.map { it.key } ?: emptyList()
+
+    /** 節そのものも覚えるか (設定「確定した後に続きを出す」がオフなら覚えない) */
+    var keepClauses = true
+
+    /** いまの節の、カーソルの前まで */
+    @Synchronized
+    fun current(): String = buf.toString().trimStart()
+
+    /** 前に 2 回以上打った節のうち、いまの節で始まるものの残り: 「今」→「から帰る」 */
+    fun continuations(n: Int = 3): List<String> {
+        val cur = "C" + current()
+        if (cur.length < 2) return emptyList()
+        return table.entries.filter { it.key.length > cur.length && it.key.startsWith(cur) }
+            .map { it.key.substring(cur.length) to it.value.values.sum() }
+            .filter { it.second >= MIN_COUNT }.sortedByDescending { it.second }.take(n).map { it.first }
+    }
 
     /** 確定の後の帯に出す続き (先頭ほど確か) */
     fun predict(): List<String> {

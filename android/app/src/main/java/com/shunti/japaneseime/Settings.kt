@@ -196,6 +196,11 @@ class Settings(context: Context) {
 
     val prefs get() = p
 
+    /** 確定した後に、文の続きを候補の帯に出す (NextPhrases) */
+    var nextPhrases: Boolean
+        get() = p.getBoolean("nextPhrases", true)
+        set(v) = p.edit().putBoolean("nextPhrases", v).apply()
+
     companion object {
         const val HEIGHT_MIN = 80
         const val HEIGHT_MAX = 130

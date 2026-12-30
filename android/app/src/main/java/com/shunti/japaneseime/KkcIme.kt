@@ -96,6 +96,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         tables = Tables.load(assets)
         learning = Learning.get(this)
         SentenceFlow.init(this)
+        NextPhrases.load(assets)
         settings = Settings(this)
         UnknownWordsStore.get(this)
         UnknownWordLearner.learn = settings.learnUnknownWords
@@ -479,6 +480,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         qwerty?.glide = settings.glideEnabled   // グライド入力 (設定で変えた)
         if (settings.glideEnabled) ai?.glidePrepare(0)
         Suppressed.load(this)   // 設定の画面で戻した候補を読み直す
+        SentenceFlow.keepClauses = settings.nextPhrases
         UnknownWordLearner.learn = settings.learnUnknownWords
         UnknownWordLearner.infer = settings.inferReadings
         if (settings.learnUnknownWords) UnknownWordLearner.registerLearnedWords()
