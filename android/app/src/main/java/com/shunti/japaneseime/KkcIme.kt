@@ -37,6 +37,8 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         const val AI_LEARN_FILE = "ai_learn.bin"   // AI学習で育てた中身 (filesDir の中。学習のリセットで消す)
         private const val EXTRA_SENSITIVE = "android.content.extra.IS_SENSITIVE"   // ClipDescription.EXTRA_IS_SENSITIVE (API 33)
         private const val MIC_MARK = "\u0001mic\u0001"   // 声の入力のマイクのチップ (絵文字は使わず、ic_mic を描く)
+        // 設定の画面がもう開いていても、頼んだページへ移る (NEW_TASK だけだと、前に出るだけで伝わらない)
+        private const val OPEN_FLAGS = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         private const val CLIP_PREFIX = "\u0001clip\u0001"   // 候補の帯の中で、貼り付けのチップを見分ける印 (表示はしない)
     }
 
@@ -687,7 +689,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
     override fun openApp(section: String?) {
         closeMenu()
         startActivity(Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(OPEN_FLAGS)
             if (section != null) putExtra("section", section)
         })
     }
@@ -713,7 +715,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
     /** マイクを押した: 権限が無ければ設定の画面で求める。あれば録音の開始・停止 */
     private fun onMic() {
         if (!hasMic()) {
-            startActivity(Intent(this, MainActivity::class.java).putExtra("section", "mic").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            startActivity(Intent(this, MainActivity::class.java).putExtra("section", "mic").addFlags(OPEN_FLAGS))
             return
         }
         if (voice?.state == VoiceEngine.State.RECORDING) { voice?.toggle(); return }
