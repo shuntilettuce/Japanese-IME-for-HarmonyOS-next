@@ -164,10 +164,17 @@ def main():
     ic.SetSurroundingText('会議の資料', dbus.UInt32(5), dbus.UInt32(0))
     pump(0.2)
     press(['henkan'])
-    expect('reconvert deletes selection', deleted, [(-5, 5)])
+    expect('reconvert leaves replacing the selection to the app', deleted, [])   # 消すと、選んでいない手前の文字まで消えるアプリがある
     expect('reconvert shows original', ui.get('preedit', ''), '会議の資料')
     press(['esc'])
     expect('reconvert esc restores', ''.join(commits), '会議の資料')
+    commits.clear()
+    ic.SetSurroundingText('明日の会議の資料', dbus.UInt32(5), dbus.UInt32(3))   # 文の途中だけを選ぶ
+    pump(0.2)
+    press(['henkan'])
+    expect('reconvert part', (deleted, ui.get('preedit', '')), ([], '会議'))
+    press(['\n', 'henkan'])   # アプリが新しい文を教える前にもう一度押す
+    expect('reconvert does not reuse an old selection', (''.join(commits), ui.get('preedit', '')), ('会議', ''))
     commits.clear()
     ic.SetSurroundingText('abc', dbus.UInt32(3), dbus.UInt32(0))
     pump(0.2)
