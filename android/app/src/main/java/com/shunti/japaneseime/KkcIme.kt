@@ -773,18 +773,12 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         render()
     }
 
-    /** 貼り付けのチップの字: 小さい「貼り付け」を色の字で、その後ろにコピーした文 (キーボードの 2 色の見た目に合わせ、絵文字の印は使わない) */
-    private fun clipLabel(preview: String): CharSequence {
-        if (preview.isEmpty()) {   // 中身の見えない「貼り付け」だけのチップ: 色の字で普通の大きさ
-            return android.text.SpannableString("貼り付け").apply {
-                setSpan(android.text.style.ForegroundColorSpan(theme.getValue("accent")), 0, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
-        }
-        val head = "貼り付け  "
-        return android.text.SpannableStringBuilder(head + preview).apply {
-            setSpan(android.text.style.ForegroundColorSpan(theme.getValue("accent")), 0, head.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            setSpan(android.text.style.RelativeSizeSpan(0.7f), 0, head.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
+    /** 貼り付けのチップ: 「貼り付け」の字の代わりに印を出し、その後ろにコピーした文 (場所を取らないように) */
+    private fun pasteIcon(v: TextView, preview: String) {
+        v.setCompoundDrawablesRelativeWithIntrinsicBounds(
+            getDrawable(R.drawable.ic_paste)?.mutate()?.apply { setTint(theme.getValue("accent")) }, null, null, null)
+        if (preview.isNotEmpty()) v.compoundDrawablePadding = (6 * resources.displayMetrics.density).toInt()
+        v.contentDescription = "貼り付け $preview".trim()   // 読み上げ用
     }
 
     // ---------------------------------------------------------------- InputHandler.Host
@@ -1116,7 +1110,8 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
             val candIndex = candAt[i]
             val surface = if (candIndex != null) input.candidates.getOrNull(candIndex) else null
             val tv = TextView(this).apply {
-                text = if (c.first == MIC_MARK) "" else if (c.first.startsWith(CLIP_PREFIX)) clipLabel(c.first.removePrefix(CLIP_PREFIX)) else c.first
+                text = if (c.first == MIC_MARK) "" else c.first.removePrefix(CLIP_PREFIX)
+                if (c.first.startsWith(CLIP_PREFIX)) pasteIcon(this, c.first.removePrefix(CLIP_PREFIX))
                 if (c.first == MIC_MARK) setCompoundDrawablesRelativeWithIntrinsicBounds(
                     getDrawable(R.drawable.ic_mic)?.mutate()?.apply { setTint(theme.getValue("accent")) }, null, null, null)
                 typeface = JpFont.get(context)
