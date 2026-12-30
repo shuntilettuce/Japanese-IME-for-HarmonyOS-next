@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- settingsActivity: 端末のキーボードの設定から、このアプリの設定画面を開けるようにする -->
+<!-- supportsInlineSuggestions: 端末の自動入力の候補を候補の帯に出す (InlineFill)。 settingsActivity: 端末のキーボードの設定から、このアプリの設定画面を開けるようにする -->
 <input-method xmlns:android="http://schemas.android.com/apk/res/android"
+    android:supportsInlineSuggestions="true"
     android:settingsActivity="com.shunti.japaneseime.MainActivity">
     <subtype
         android:imeSubtypeLocale="ja_JP"

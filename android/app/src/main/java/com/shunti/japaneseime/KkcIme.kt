@@ -55,6 +55,8 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
     private var viewSig = ""   // 画面の作りに効く設定。変わったら作り直す
 
     private var bar: LinearLayout? = null
+    private val fill by lazy { if (android.os.Build.VERSION.SDK_INT >= 30) InlineFill(this) { render() } else null }   // 端末の自動入力の候補
+    private var fillStrip: View? = null
     private var micSlot: TextView? = null   // 右端のマイク (設定「マイクを候補バーの右端に置く」。⚙ の左に固定。issue #93)
     // 提案の行 (候補の帯の上。提案があるときだけ出す)
     private var suggBox: FrameLayout? = null
@@ -248,9 +250,17 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
             setOnClickListener { tick(); onMic() }
         }
         micSlot = mic
+        // 端末の自動入力の候補 (認証コード・パスワードなど)。出ている間は、候補の帯と入れ替える
+        fillStrip = fill?.strip(TextView(this).apply {
+            pasteIcon(this, "")
+            gravity = Gravity.CENTER
+            setPadding((12 * dp).toInt(), 0, (12 * dp).toInt(), 0)
+            setOnClickListener { tick(); pasteFromClipboard() }
+        })
         val strip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(sc, LinearLayout.LayoutParams(0, (44 * rows * dp).toInt(), 1f))
+            fillStrip?.let { addView(it, LinearLayout.LayoutParams(0, (44 * rows * dp).toInt(), 1f)) }
             addView(mic, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (44 * dp).toInt()))
             addView(gear, LinearLayout.LayoutParams((44 * dp).toInt(), (44 * dp).toInt()))
         }
@@ -537,8 +547,18 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         input.onHostSelection(newSelStart, newSelEnd)
     }
 
+    /** 端末の自動入力が、候補を出す大きさと見た目を聞いてきた。null なら、端末が自分の小窓で出す */
+    override fun onCreateInlineSuggestionsRequest(uiExtras: android.os.Bundle): android.view.inputmethod.InlineSuggestionsRequest? =
+        if (settings.inlineFill) fill?.request(if (settings.isDark(this)) tables.DARK_THEME else tables.LIGHT_THEME, resources.displayMetrics.widthPixels) else null
+
+    override fun onInlineSuggestionsResponse(response: android.view.inputmethod.InlineSuggestionsResponse): Boolean {
+        fill?.onResponse(response) ?: return false
+        return true
+    }
+
     override fun onFinishInput() {
         super.onFinishInput()
+        fill?.clear()
         input.onInputStop()
         recent.save()
     }
@@ -998,6 +1018,11 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
             v?.visibility = if (v === shownV) View.VISIBLE else if (v === flick) View.INVISIBLE else View.GONE
             if (v === shownV) v?.invalidate()
         }
+
+        // 自動入力の候補は、何も打っていないときだけ出す (打ち始めたら変換の候補)
+        val filling = fill?.any == true && input.inputState == InputHandler.InputState.IDLE && !input.pendingEditActive && !voiceShowing
+        fillStrip?.visibility = if (filling) View.VISIBLE else View.GONE
+        scroll?.visibility = if (filling) View.GONE else View.VISIBLE
 
         val pending = input.pendingInferred
         if (pending != null && !input.pendingEditActive && input.inputState == InputHandler.InputState.IDLE) {
