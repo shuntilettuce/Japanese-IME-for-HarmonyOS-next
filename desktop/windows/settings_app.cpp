@@ -256,6 +256,50 @@ LRESULT CALLBACK dark_lv_sub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DW
     return DefSubclassProc(h, m, w, l);
 }
 
+// ダークのチェックボックス。標準の描き方は、字が黒いまま (Windows の見た目を外すと、白い立体の四角になって浮く) なので、
+// 四角は Windows のダークの絵で、字は自分の色で描く。描いたら true
+bool draw_dark_check(const NMCUSTOMDRAW& cd) {
+    const HWND c = cd.hdr.hwndFrom;
+    HTHEME th = OpenThemeData(c, L"Button");
+    if (!th) return false;
+    const LRESULT st = SendMessageW(c, BM_GETSTATE, 0, 0);
+    const bool on = (st & 3) == BST_CHECKED, off = !IsWindowEnabled(c);
+    const int look = (on ? 5 : 1) + (off ? 3 : (st & BST_PUSHED) ? 2 : (st & BST_HOT) ? 1 : 0);   // CBS_UNCHECKEDNORMAL = 1・CBS_CHECKEDNORMAL = 5
+    RECT r = {};
+    GetClientRect(c, &r);
+    const HWND parent = GetParent(c);
+    FillRect(cd.hdc, &r, reinterpret_cast<HBRUSH>(SendMessageW(parent, WM_CTLCOLORSTATIC, WPARAM(cd.hdc), LPARAM(c))));
+    SIZE sz = {S(13), S(13)};
+    GetThemePartSize(th, cd.hdc, 3, look, nullptr, TS_DRAW, &sz);   // BP_CHECKBOX = 3
+    const int top = (r.bottom - sz.cy) / 2;
+    RECT box = {0, top, sz.cx, top + sz.cy};
+    DrawThemeBackground(th, cd.hdc, 3, look, &box, nullptr);
+    CloseThemeData(th);
+    wchar_t text[256] = {};
+    GetWindowTextW(c, text, 256);
+    HGDIOBJ of = SelectObject(cd.hdc, reinterpret_cast<HFONT>(SendMessageW(c, WM_GETFONT, 0, 0)));
+    SetBkMode(cd.hdc, TRANSPARENT);
+    SetTextColor(cd.hdc, off ? DARK_DISABLED : DARK_TEXT);
+    RECT t = {sz.cx + S(4), 0, r.right, r.bottom};
+    DrawTextW(cd.hdc, text, -1, &t, DT_SINGLELINE | DT_VCENTER);
+    if (GetFocus() == c && !(SendMessageW(c, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS)) {
+        RECT f = t;
+        DrawTextW(cd.hdc, text, -1, &f, DT_SINGLELINE | DT_CALCRECT);
+        const int h = f.bottom - f.top;
+        f = {t.left - 2, (r.bottom - h) / 2 - 1, std::min<LONG>(f.right + 2, r.right), (r.bottom + h) / 2 + 1};
+        DrawFocusRect(cd.hdc, &f);
+    }
+    SelectObject(cd.hdc, of);
+    return true;
+}
+
+bool is_check(HWND c) {
+    wchar_t cls[16] = {};
+    GetClassNameW(c, cls, 16);
+    const LONG_PTR t = GetWindowLongPtrW(c, GWL_STYLE) & BS_TYPEMASK;
+    return !lstrcmpiW(cls, L"Button") && (t == BS_AUTOCHECKBOX || t == BS_CHECKBOX);
+}
+
 void apply_control_theme(HWND c) {
     if (!c || !IsWindow(c)) return;
     wchar_t cls[64] = {};
@@ -277,8 +321,7 @@ void apply_control_theme(HWND c) {
     if (!lstrcmpiW(cls, L"Button")) {
         const DWORD t = DWORD(GetWindowLongPtrW(c, GWL_STYLE)) & BS_TYPEMASK;
         if (t != BS_OWNERDRAW) {
-            if (t == BS_GROUPBOX || t == BS_CHECKBOX || t == BS_AUTOCHECKBOX || t == BS_RADIOBUTTON ||
-                t == BS_AUTORADIOBUTTON || t == BS_3STATE || t == BS_AUTO3STATE)
+            if (t == BS_GROUPBOX || t == BS_RADIOBUTTON || t == BS_AUTORADIOBUTTON || t == BS_3STATE || t == BS_AUTO3STATE)
                 SetWindowTheme(c, L"", L"");
             else
                 SetWindowTheme(c, dm_theme(L"DarkMode_Explorer"), nullptr);
@@ -366,6 +409,14 @@ LRESULT handle_ctl_color(HWND h, UINT m, WPARAM w, LPARAM l) {
 }
 
 bool dark_proc_message(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT& out) {
+    if (m == WM_NOTIFY && g_dark) {
+        const auto* nm = reinterpret_cast<const NMHDR*>(l);
+        if (nm && nm->code == NM_CUSTOMDRAW && is_check(nm->hwndFrom)) {
+            const auto& cd = *reinterpret_cast<const NMCUSTOMDRAW*>(l);
+            out = cd.dwDrawStage == CDDS_PREPAINT && draw_dark_check(cd) ? CDRF_SKIPDEFAULT : CDRF_DODEFAULT;
+            return true;
+        }
+    }
     if (m == WM_SETTINGCHANGE) {
         if (l && lstrcmpiW(reinterpret_cast<LPCWSTR>(l), L"ImmersiveColorSet") == 0) {
             refresh_window_colors();
