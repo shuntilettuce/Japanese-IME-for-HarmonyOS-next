@@ -34,6 +34,7 @@
 #include <thread>
 #include <vector>
 
+#include "rounded_tip.h"
 #include "strings.h"
 #include "../core/json.h"
 #include "voice_core.h"
@@ -112,6 +113,7 @@ bool g_inline = false;
 bool g_inline_waiting = false;  // 結果を IME に渡し、確定か取り消しの知らせ待ち
 HWND g_tip = nullptr;
 std::wstring g_tip_text;
+void draw_tip();
 uint32_t g_next_req = 1;
 struct InlinePending {
     uint32_t req = 0;
@@ -521,7 +523,7 @@ void on_data(WAVEHDR* h) {
         g_level = float(std::clamp((db + 60) / 60, 0.0, 1.0));
         g_spectrum.update(g_pcm);
         InvalidateRect(g_wnd, nullptr, FALSE);
-        if (g_inline && g_tip) InvalidateRect(g_tip, nullptr, FALSE);
+        if (g_inline && g_tip && IsWindowVisible(g_tip)) draw_tip();
         // 無音で自動確定: 声 (-40 dB 超) が出た後、最大から 25 dB 以上下がった静かな状態が 1 秒続いたら止める
         if (g_auto && g_capturing && g_state == State::Recording) {
             // 12/09 直し: 決め打ちの dB をやめ、静かな時の大きさ (底) からの差で見る。底 + 15 dB を声、底 + 8 dB 未満を静か
@@ -847,75 +849,61 @@ void tip_metrics(int dpi, const std::wstring& text, int& w, int& h) {
     h = MulDiv(34, dpi, 96);
     w = std::max(MulDiv(80, dpi, 96), pad * 2 + int(sz.cx) + gap + barw);
 }
-LRESULT CALLBACK tip_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    if (m == WM_PAINT) {
-        PAINTSTRUCT ps;
-        HDC dc = BeginPaint(h, &ps);
-        if (dc) {
-            RECT rc;
-            GetClientRect(h, &rc);
-            int dpi = int(GetDpiForWindow(h));
-            if (dpi <= 0) dpi = 96;
-            const TipStyle st = tip_style();
-            const int arc = std::clamp(st.radius, 0, 32) == 8 ? 10 : MulDiv(int(std::lround(st.radius * 10.0 / 8.0)), dpi, 96);
-            HBRUSH br = CreateSolidBrush(st.bg);
-            HPEN pen = CreatePen(PS_SOLID, 1, st.border);
-            HGDIOBJ ob = SelectObject(dc, br), op = SelectObject(dc, pen);
-            RoundRect(dc, rc.left, rc.top, rc.right, rc.bottom, arc, arc);
-            SelectObject(dc, ob);
-            SelectObject(dc, op);
-            DeleteObject(br);
-            DeleteObject(pen);
-            const int pad = MulDiv(10, dpi, 96), gap = MulDiv(8, dpi, 96), barw = MulDiv(52, dpi, 96), barh = MulDiv(6, dpi, 96);
-            RECT tr = rc;
-            tr.left += pad;
-            tr.right -= pad + barw + gap;
-            HFONT f = tip_font(st, dpi);
-            HGDIOBJ of = SelectObject(dc, f);
-            SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, st.text);
-            DrawTextW(dc, g_tip_text.c_str(), -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-            const int bx0 = rc.right - pad - barw, by0 = (rc.top + rc.bottom - barh) / 2;
-            RECT track{bx0, by0, bx0 + barw, by0 + barh};
-            HBRUSH tb = CreateSolidBrush(st.border);
-            HPEN bp = CreatePen(PS_SOLID, 1, st.border);
-            HGDIOBJ ot = SelectObject(dc, tb), opn = SelectObject(dc, bp);
-            RoundRect(dc, track.left, track.top, track.right, track.bottom, barh, barh);
-            SelectObject(dc, ot);
-            SelectObject(dc, opn);
-            DeleteObject(tb);
-            DeleteObject(bp);
-            const float lv = g_state == State::Recording ? std::clamp(g_level, 0.0f, 1.0f) : 0.0f;
-            if (lv > 0.02f) {
-                const int fw = std::max(barh, int(barw * lv));
-                HBRUSH fb = CreateSolidBrush(st.accent);
-                HPEN fp = CreatePen(PS_SOLID, 1, st.accent);
-                HGDIOBJ o2 = SelectObject(dc, fb), o3 = SelectObject(dc, fp);
-                RoundRect(dc, bx0, by0, bx0 + fw, by0 + barh, barh, barh);
-                SelectObject(dc, o2);
-                SelectObject(dc, o3);
-                DeleteObject(fb);
-                DeleteObject(fp);
-            }
-            SelectObject(dc, of);
-            DeleteObject(f);
+void draw_tip() {
+    if (!g_tip) return;
+    RECT wr;
+    GetWindowRect(g_tip, &wr);
+    int dpi = int(GetDpiForWindow(g_tip));
+    if (dpi <= 0) dpi = 96;
+    const TipStyle st = tip_style();
+    const int arc = std::clamp(st.radius, 0, 32) == 8 ? 10 : MulDiv(int(std::lround(st.radius * 10.0 / 8.0)), dpi, 96);
+    shunti::win::present_rounded(g_tip, {wr.left, wr.top}, {wr.right - wr.left, wr.bottom - wr.top}, arc, st.bg, st.border, 255,
+                                 [&](HDC dc, const RECT& rc) {
+        const int pad = MulDiv(10, dpi, 96), gap = MulDiv(8, dpi, 96), barw = MulDiv(52, dpi, 96), barh = MulDiv(6, dpi, 96);
+        RECT tr = rc;
+        tr.left += pad;
+        tr.right -= pad + barw + gap;
+        HFONT f = tip_font(st, dpi);
+        HGDIOBJ of = SelectObject(dc, f);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, st.text);
+        DrawTextW(dc, g_tip_text.c_str(), -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+        const int bx0 = rc.right - pad - barw, by0 = (rc.top + rc.bottom - barh) / 2;
+        RECT track{bx0, by0, bx0 + barw, by0 + barh};
+        HBRUSH tb = CreateSolidBrush(st.border);
+        HPEN bp = CreatePen(PS_SOLID, 1, st.border);
+        HGDIOBJ ot = SelectObject(dc, tb), opn = SelectObject(dc, bp);
+        RoundRect(dc, track.left, track.top, track.right, track.bottom, barh, barh);
+        SelectObject(dc, ot);
+        SelectObject(dc, opn);
+        DeleteObject(tb);
+        DeleteObject(bp);
+        const float lv = g_state == State::Recording ? std::clamp(g_level, 0.0f, 1.0f) : 0.0f;
+        if (lv > 0.02f) {
+            const int fw = std::max(barh, int(barw * lv));
+            HBRUSH fb = CreateSolidBrush(st.accent);
+            HPEN fp = CreatePen(PS_SOLID, 1, st.accent);
+            HGDIOBJ o2 = SelectObject(dc, fb), o3 = SelectObject(dc, fp);
+            RoundRect(dc, bx0, by0, bx0 + fw, by0 + barh, barh, barh);
+            SelectObject(dc, o2);
+            SelectObject(dc, o3);
+            DeleteObject(fb);
+            DeleteObject(fp);
         }
-        EndPaint(h, &ps);
-        return 0;
-    }
-    if (m == WM_ERASEBKGND) return 1;
-    return DefWindowProcW(h, m, w, l);
+        SelectObject(dc, of);
+        DeleteObject(f);
+    });
 }
 void show_tip(const std::wstring& text) {
     if (!g_inline) return;
     if (!g_tip) {
         WNDCLASSW wc{};
-        wc.lpfnWndProc = tip_proc;
+        wc.lpfnWndProc = DefWindowProcW;
         wc.hInstance = GetModuleHandleW(nullptr);
         wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
         wc.lpszClassName = L"shunti_voice_tip";
         RegisterClassW(&wc);
-        g_tip = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, wc.lpszClassName, L"", WS_POPUP,
+        g_tip = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED, wc.lpszClassName, L"", WS_POPUP,
                                 0, 0, 1, 1, nullptr, nullptr, wc.hInstance, nullptr);
         if (!g_tip) return;
     }
@@ -937,8 +925,9 @@ void show_tip(const std::wstring& text) {
         if (p.x < mi.rcWork.left) p.x = mi.rcWork.left;
         if (p.y < mi.rcWork.top) p.y = mi.rcWork.top;
     }
-    SetWindowPos(g_tip, HWND_TOPMOST, p.x, p.y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    InvalidateRect(g_tip, nullptr, TRUE);
+    SetWindowPos(g_tip, HWND_TOPMOST, p.x, p.y, w, h, SWP_NOACTIVATE);
+    draw_tip();
+    ShowWindow(g_tip, SW_SHOWNOACTIVATE);
 }
 void hide_tip() {
     if (g_tip) ShowWindow(g_tip, SW_HIDE);
