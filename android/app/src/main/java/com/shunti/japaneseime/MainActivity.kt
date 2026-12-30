@@ -32,8 +32,8 @@ class MainActivity : Activity() {
     private lateinit var col: LinearLayout
     private lateinit var step1: TextView
     private lateinit var step2: TextView
-    private lateinit var scroll: ScrollView
-    private lateinit var dictSection: View
+    private lateinit var pages: SettingsPages
+    private lateinit var dictAdd: View
     private lateinit var dictReading: EditText
     private lateinit var dictList: LinearLayout
     /** 辞書の一覧で見ているパック: null = すべて、"" = 未収録、それ以外 = そのパック (PC 版の設定と同じ見方。2026-12-26) */
@@ -51,24 +51,53 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         settings = Settings(this)
         haptics = Haptics(this)
-        col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(px(20), px(16), px(20), px(32))
-        }
-        scroll = ScrollView(this).apply {
-            addView(col)
-            // 画面の端まで描く端末 (Android 15 以降) で、状態バーとナビゲーションバーに重ならないように
-            setOnApplyWindowInsetsListener { v, insets ->
-                if (android.os.Build.VERSION.SDK_INT >= 30) {
-                    val b = insets.getInsets(android.view.WindowInsets.Type.systemBars())
-                    v.setPadding(b.left, b.top, b.right, b.bottom)
-                }
-                insets
-            }
-        }
-        setContentView(scroll)
+        pages = SettingsPages(this, { t, sp, bold, second -> text(t, sp, bold, second) }, ::themeColor, ::onColor, ::selectableBg, isDark(), ::summary)
+        col = pages.box(Part.SETUP)
+        setContentView(pages.root)
         build()
-        jumpTo(intent)
+        pages.start(savedInstanceState?.getString("page")?.let { n -> Page.values().find { it.name == n } }, if (ready()) Page.KEYS else Page.SETUP)
+        if (savedInstanceState == null) jumpTo(intent) else pages.scrollY = savedInstanceState.getInt("scroll")
+    }
+
+    /** 折りたたみスマホの開け閉めなどで画面を作り直しても、同じページを出す */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("page", pages.chosen?.name)
+        outState.putInt("scroll", pages.scrollY)
+    }
+
+    override fun onDestroy() {
+        pages.stop()
+        super.onDestroy()
+    }
+
+    @Deprecated("Android 12 まで。13 からは SettingsPages が受け取る")
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (!pages.back()) super.onBackPressed()
+    }
+
+    override fun onOptionsItemSelected(item: android.view.MenuItem): Boolean =
+        (item.itemId == android.R.id.home && pages.back()) || super.onOptionsItemSelected(item)
+
+    /** これから作る部品の行き先 */
+    private fun into(p: Part) { col = pages.box(p) }
+
+    /** 一覧に出す、いまの設定 */
+    private fun summary(p: Page): String = when (p) {
+        Page.SETUP -> if (ready()) "使えます" else "まだ使えません"
+        Page.KEYS -> {
+            val kana = when (settings.kanaLayout) { "FLICK" -> "フリック"; "GODAN" -> "GODAN"; else -> "QWERTY" }
+            val alpha = if (settings.alphaLayout == "FLICK") "フリック" else "QWERTY"
+            if (kana == alpha) "かなも英字も$kana" else "かなは$kana、英字は$alpha"
+        }
+        Page.CONVERT -> (if (settings.model == "light") "軽量" else "標準") + "モデル、ライブ変換は" +
+            (if (!settings.liveDisplay) "オフ" else if (settings.liveWait) "遅延" else "常時")
+        Page.LOOK -> listOf("端末に合わせる", "ライト", "ダーク").getOrElse(settings.theme) { "" } + "、高さ ${settings.heightPercent}%"
+        Page.VOICE -> if (settings.voiceEnabled) "オン" else "オフ"
+        Page.DICT -> "${UserDict.get(this).list(null).size} 語"
+        Page.LEARN -> "AI学習は" + (if (settings.aiLearn) "オン" else "オフ")
+        Page.ABOUT -> "バージョン " + packageManager.getPackageInfo(packageName, 0).versionName
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -80,33 +109,33 @@ class MainActivity : Activity() {
     private fun jumpTo(intent: Intent?) {
         // キーボードのマイクから来た (録音の権限が無い): 権限を求める
         if (intent?.getStringExtra("section") == "mic") {
+            pages.open(Page.VOICE, animate = false)
             if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED)
                 requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_MIC)
             return
         }
         if (intent?.getStringExtra("section") != "dict") return
-        scroll.post {
-            scroll.smoothScrollTo(0, dictSection.top)
-            dictReading.requestFocus()
-        }
+        pages.open(Page.DICT, animate = false)
+        pages.reveal(dictAdd)
+        dictReading.requestFocus()
     }
 
     override fun onResume() {
         super.onResume()
         updateSteps()
         refreshSuppressed()   // キーボードで消した候補を読み直す
+        pages.refresh()       // キーボードの ⚙ で変えた設定
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) updateSteps()   // キーボードの選択の画面から戻ったとき
+        if (hasFocus) { updateSteps(); pages.refresh() }   // キーボードの選択の画面から戻ったとき
     }
 
     private fun px(v: Int) = (v * dp).toInt()
 
     // ---------------------------------------------------------------- 画面の組み立て
     private fun build() {
-        col.addView(text("shunti IME", 26f, bold = true))
         col.addView(text("文脈を読む AI 変換（shuntelligence）で打つ、日本語のフリックキーボード。変換は端末の中だけで行い、通信はしません。", 14f, secondary = true))
 
         section("キーボードを使えるようにする")
@@ -116,13 +145,9 @@ class MainActivity : Activity() {
         step2 = text("", 15f)
         col.addView(step2)
         col.addView(button("キーボードを切り替える") { (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker() })
-        col.addView(EditText(this).apply {
-            hint = "試し打ち"
-            minLines = 3
-            gravity = Gravity.TOP
-        }, lp(top = 8))
+        // 試し打ちの欄は、どのページでも画面の下にある (SettingsPages)
 
-        section("入力")
+        into(Part.LAYOUT)
         col.addView(text("かなの配列", 14f, secondary = true))
         val kanaLayouts = listOf("FLICK", "QWERTY", "GODAN")
         col.addView(radios(listOf("フリック", "QWERTY (ローマ字)", "GODAN (ローマ字)"), kanaLayouts.indexOf(settings.kanaLayout).coerceAtLeast(0)) {
@@ -133,6 +158,7 @@ class MainActivity : Activity() {
         col.addView(radios(listOf("QWERTY", "フリック"), if (settings.alphaLayout == "FLICK") 1 else 0) {
             settings.alphaLayout = if (it == 1) "FLICK" else "QWERTY"
         })
+        into(Part.COMPOSE)
         // ライブ変換 (入力中の文字も変換して表示): PC 版と同じ オフ・遅延 (打つ手が止まってから)・常時 (2026-12-06)
         col.addView(text("ライブ変換 (入力中の文字も変換して表示)", 14f, secondary = true), lp(top = 8))
         col.addView(radios(listOf("オフ", "遅延", "常時"), if (!settings.liveDisplay) 0 else if (settings.liveWait) 1 else 2) {
@@ -142,8 +168,10 @@ class MainActivity : Activity() {
         col.addView(text("遅延は、打つ手が止まってから変換します。", 12f, secondary = true))
         col.addView(switch("句読点を入力中の文字にする", settings.punctComposing) { settings.punctComposing = it }, lp(top = 8))
         col.addView(text("オンにすると、何も打っていない時の句読点 (、。！？…) もすぐには確定せず、続けて打った字と一緒に確定します。", 12f, secondary = true))
+        into(Part.GLIDE)
         col.addView(switch("グライド入力", settings.glideEnabled) { settings.glideEnabled = it }, lp(top = 8))
         col.addView(text("QWERTY のキーをなぞって入力する (ローマ字・英語)", 12f, secondary = true))
+        into(Part.VOICE)
         col.addView(switch("声の入力", settings.voiceEnabled) {
             settings.voiceEnabled = it
             if (it && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED)
@@ -160,16 +188,18 @@ class MainActivity : Activity() {
                 .setNegativeButton("やめる", null)
                 .show()
         }, lp(top = 4))
+        into(Part.GLIDE)
         col.addView(switch("あA キーで数字パッドにも切り替える", settings.numericPad) { settings.numericPad = it }, lp(top = 8))
         col.addView(text("オンにすると、あA キーで 日本語 → 英字 → 数字 → 日本語 と回ります。", 12f, secondary = true))
 
-        section("変換")
-        col.addView(text("変換モデル", 14f, secondary = true))
+
+        into(Part.MODEL)
         col.addView(radios(listOf("標準 (S8)", "軽量 (XS5)"), if (settings.model == "light") 1 else 0) {
             settings.model = if (it == 1) "light" else "standard"
         })
         col.addView(text("変換が遅いと感じる端末では軽量にしてください。次にキーボードを開いたときから変わります。", 12f, secondary = true))
 
+        into(Part.HAPTIC)
         section("振動")
         val strength = radios(listOf("弱", "中", "強"), settings.hapticStrength) {
             settings.hapticStrength = it
@@ -185,9 +215,10 @@ class MainActivity : Activity() {
         for (i in 0 until strength.childCount) strength.getChildAt(i).isEnabled = settings.haptic
         col.addView(text("端末の「タッチ時の振動」の設定に関係なく鳴ります。", 12f, secondary = true))
 
-        section("見た目")
+        into(Part.THEME)
         col.addView(text("テーマ", 14f, secondary = true))
         col.addView(radios(listOf("端末に合わせる", "ライト", "ダーク"), settings.theme) { settings.theme = it })
+        into(Part.SIZE)
         val hLabel = text("", 14f, secondary = true)
         fun showH(v: Int) { hLabel.text = "キーボードの高さ  $v%" }
         showH(settings.heightPercent)
@@ -199,7 +230,7 @@ class MainActivity : Activity() {
                 override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {
                     val v = Settings.HEIGHT_MIN + p * 5
                     showH(v)
-                    if (fromUser) settings.heightPercent = v
+                    if (fromUser) { settings.heightPercent = v; pages.changed() }
                 }
                 override fun onStartTrackingTouch(s: SeekBar) {}
                 override fun onStopTrackingTouch(s: SeekBar) {}
@@ -212,6 +243,7 @@ class MainActivity : Activity() {
         col.addView(slider("キーボードの位置 (0 = 左、50 = 真ん中、100 = 右)", "", 0, 100, 10, settings.offsetPercent) {
             settings.offsetPercent = it
         }, lp(top = 8))
+        into(Part.PLACE)
         col.addView(text("片手モード", 14f, secondary = true), lp(top = 12))
         col.addView(radios(listOf("オフ", "左手", "右手"), listOf("off", "left", "right").indexOf(settings.oneHanded).coerceAtLeast(0)) {
             settings.oneHanded = listOf("off", "left", "right")[it]
@@ -219,16 +251,21 @@ class MainActivity : Activity() {
         })
         col.addView(switch("フローティング (画面の上の好きな所に小さく出す)", settings.floating) { settings.floating = it }, lp(top = 8))
         col.addView(text("フローティングは上端のつまみで動かせます。片手・フローティングは、キーボードの ⚙ からも切り替えられます。", 12f, secondary = true))
+        into(Part.THEME)
         col.addView(switch("フリックの上下左右の字を出す", settings.flickHints) { settings.flickHints = it }, lp(top = 8))
+        into(Part.TYPING)
         col.addView(switch("トグル入力 (同じキーを続けて押すと あ→い→う)", settings.toggleInput) { settings.toggleInput = it }, lp(top = 8))
+        into(Part.CANDS)
         col.addView(text("候補の行の数", 14f, secondary = true), lp(top = 8))
         col.addView(radios(listOf("1 行", "2 行", "3 行"), (settings.candRows - 1).coerceIn(0, 2)) { settings.candRows = it + 1 })
+        into(Part.COMPOSE)
         col.addView(switch("英数モードで打った字も変換する (全角の英数字など)", settings.alphaConvert) { settings.alphaConvert = it }, lp(top = 8))
+        into(Part.TYPING)
         col.addView(text("フリックと一緒に使えます。別の字を続けたい時は、少し待つか別のキーを押します。", 12f, secondary = true))
-        col.addView(text("見た目の変更は、キーボードを次に開いたときに反映されます。", 12f, secondary = true))
+        into(Part.PLACE)
+        col.addView(text("下の「試し打ち」にはすぐに、ほかのアプリではキーボードを次に開いたときに反映されます。", 12f, secondary = true))
 
-        section("ユーザー辞書")
-        dictSection = col.getChildAt(col.childCount - 1)
+        into(Part.DICT)
         col.addView(text(
             "登録した単語は、AI 変換が文の中でもほかの語と比べて選びます (しゅんてぃはすごい → shuntiはすごい)。" +
                 "動詞・形容詞は活用した形 (ググれば・ググった) でも変換されます。",
@@ -250,6 +287,7 @@ class MainActivity : Activity() {
 
         // 2. 登録
         val addCard = card("単語を登録")
+        dictAdd = addCard
         dictTarget = text("", 12f, secondary = true)
         addCard.addView(dictTarget)
         dictReading = EditText(this).apply { hint = "読み (ひらがな)"; setSingleLine() }
@@ -305,6 +343,7 @@ class MainActivity : Activity() {
         refreshDict()
 
         // 削除した候補 (2026-12-09、HarmonyOS 版と同じ): キーボードで候補を長押しして消したものを戻す
+        into(Part.HIDDEN)
         section("削除した候補")
         col.addView(text("キーボードで候補を長押しして「候補から削除」したものです。戻すとまた出ます。ここで足すこともできます。読みを空けると、読みに関係なくその表記を含む候補を出しません。", 14f, secondary = true))
         val supRead = EditText(this).apply { hint = "読み (空けるとすべての読み)"; setSingleLine() }
@@ -322,7 +361,7 @@ class MainActivity : Activity() {
         col.addView(suppList)
         refreshSuppressed()
 
-        section("学習")
+        into(Part.LEARN)
         col.addView(text("選んだ候補を覚えて、次から前に出します。覚えた中身はこの端末の中だけに保存します。", 14f, secondary = true))
         col.addView(switch("AI学習 (確定した文から、この端末の中で変換を育てます)", settings.aiLearn) { settings.aiLearn = it }, lp(top = 4))
         col.addView(text("最初はオフです。次にキーボードを開いたときから変わります。", 12f, secondary = true))
@@ -354,6 +393,7 @@ class MainActivity : Activity() {
                 .setNegativeButton("やめる", null)
                 .show()
         })
+        into(Part.HISTORY)
         col.addView(button("クリップボードの履歴を消す") {
             AlertDialog.Builder(this)
                 .setTitle("クリップボードの履歴を消す")
@@ -363,12 +403,13 @@ class MainActivity : Activity() {
                 .show()
         })
 
+        into(Part.SUPPORT)
         section("応援する")
         col.addView(text("shunti IME は無料です。気に入ったら、開発の応援をしてもらえるとうれしいです。", 14f, secondary = true))
         col.addView(button("Buy Me a Coffee") { open("https://buymeacoffee.com/shunti") })
         col.addView(button("GitHub Sponsors") { open("https://github.com/sponsors/shuntilettuce") })
 
-        section("このアプリについて")
+        into(Part.ABOUT)
         val ver = packageManager.getPackageInfo(packageName, 0).versionName
         col.addView(text("バージョン $ver", 14f, secondary = true))
         // 更新の確認: アプリは通信しない (権限も無い) ので、Android 版の Release の一覧をブラウザで開いて、版を見比べてもらう (ユーザー 2026-11-05)
@@ -569,6 +610,7 @@ class MainActivity : Activity() {
             row.addView(text(sub, 12f, secondary = true).apply { setPadding(0, px(2), 0, 0) })
             dictList.addView(row)
         }
+        pages.refresh()
         if (shown.isEmpty()) dictList.addView(text(if (dictPack == null) "まだ登録していません" else "このパックには語がありません", 13f, secondary = true))
     }
 
@@ -600,6 +642,10 @@ class MainActivity : Activity() {
             }.setNegativeButton("キャンセル", null).show()
     }
 
+    /** キーボードを有効にして、選んでいるか */
+    private fun ready() =
+        (android.provider.Settings.Secure.getString(contentResolver, android.provider.Settings.Secure.DEFAULT_INPUT_METHOD) ?: "").startsWith("$packageName/")
+
     /** 手順の状態: 有効にしたか・選んでいるか (設定の画面から戻るたびに見直す) */
     private fun updateSteps() {
         if (!::step1.isInitialized) return
@@ -608,7 +654,7 @@ class MainActivity : Activity() {
         val cur = android.provider.Settings.Secure.getString(contentResolver, android.provider.Settings.Secure.DEFAULT_INPUT_METHOD) ?: ""
         val selected = cur.startsWith("$packageName/")
         step1.text = if (enabled) "✓ 1. キーボードの一覧で shunti IME を有効にした" else "1. キーボードの一覧で shunti IME を有効にする"
-        step2.text = if (selected) "✓ 2. shunti IME に切り替えた" else "2. 入力欄をタップして、shunti IME に切り替える"
+        step2.text = if (selected) "✓ 2. shunti IME に切り替えた" else "2. shunti IME に切り替える"
     }
 
     private fun showDoc(title: String, asset: String) {
@@ -762,7 +808,7 @@ class MainActivity : Activity() {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
         isChecked = on
         setPadding(0, px(8), 0, px(8))
-        setOnCheckedChangeListener { _, v -> onChange(v) }
+        setOnCheckedChangeListener { _, v -> onChange(v); pages.changed() }
     }
 
     /** 目盛りつきのつまみ。値は min..max を step 刻み */
@@ -779,7 +825,7 @@ class MainActivity : Activity() {
                 override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {
                     val v = min + p * step
                     show(v)
-                    if (fromUser) onChange(v)
+                    if (fromUser) { onChange(v); pages.changed() }
                 }
                 override fun onStartTrackingTouch(s: SeekBar) {}
                 override fun onStopTrackingTouch(s: SeekBar) {}
@@ -799,12 +845,12 @@ class MainActivity : Activity() {
                 text = l
                 isChecked = i == selected
                 setPadding(0, 0, px(12), 0)
-                setOnClickListener { onPick(i) }
+                setOnClickListener { onPick(i); pages.changed() }
             }
         }
         val free = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         val need = buttons.sumOf { it.measure(free, free); it.measuredWidth }
-        val room = resources.displayMetrics.widthPixels - col.paddingLeft - col.paddingRight - px(40)   // カードの中でも収まるように
+        val room = pages.contentWidth - px(40)   // カードの中でも収まるように
         orientation = if (need <= room) RadioGroup.HORIZONTAL else RadioGroup.VERTICAL
         for (b in buttons) addView(b)
     }
