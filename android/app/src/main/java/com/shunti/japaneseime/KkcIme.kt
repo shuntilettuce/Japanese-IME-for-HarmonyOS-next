@@ -203,6 +203,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         val pal = PaletteView(this, input, tables, recent, ::tick).also { it.theme = theme; it.totalH = kbH }
         val mv = MenuView(this, this, ::tick).also { it.theme = theme; it.totalH = kbH }
         val vp = VoicePanel(this, ::tick).also { it.host = this; it.theme = theme; it.totalH = kbH; it.visibility = View.GONE; it.learn = voiceLearn }
+        qw.symbols = with(KeySymbols) { settings.keySymbols }
         val frame = FrameLayout(this).apply {
             addView(kb)
             addView(qw)
@@ -478,6 +479,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         engine?.setSuggest(settings.separateSuggest)
         engine?.allowSlurs = settings.allowSlurs
         ai?.setAiLearn(aiLearnPath())   // 設定で変えた・学習のリセットで消された
+        qwerty?.symbols = with(KeySymbols) { settings.keySymbols }
         qwerty?.glide = settings.glideEnabled   // グライド入力 (設定で変えた)
         if (settings.glideEnabled) ai?.glidePrepare(0)
         Suppressed.load(this)   // 設定の画面で戻した候補を読み直す

@@ -129,6 +129,8 @@ class MainActivity : Activity() {
             settings.kanaLayout = kanaLayouts[it]
         })
         col.addView(switch("GODAN を左右反転", settings.godanMirror) { settings.godanMirror = it }, lp(top = 4))
+        with(KeySymbols) { col.addView(switch("キーの長押しで記号を打つ", settings.keySymbols) { settings.keySymbols = it }, lp(top = 8)) }
+        col.addView(text("QWERTY のキーの右上に小さく出ている記号を、長押しで打ちます。", 12f, secondary = true))
         col.addView(text("英字の配列", 14f, secondary = true), lp(top = 8))
         col.addView(radios(listOf("QWERTY", "フリック"), if (settings.alphaLayout == "FLICK") 1 else 0) {
             settings.alphaLayout = if (it == 1) "FLICK" else "QWERTY"

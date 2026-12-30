@@ -162,6 +162,22 @@ class QwertyKeyboardView(
 
     private val modeKey = ModeKey(context)
 
+    /** 字のキーの長押しで記号を打つ (KeySymbols)。右上に小さく出す */
+    var symbols = false
+    private fun symbolOf(k: Key?) = if (symbols && k != null) KeySymbols.of(k.action, kana) else null
+
+    private fun typeSymbol(s: String) {
+        resetGlide()   // 記号を打った後に指をずらしても、なぞりにしない
+        press(Key(s, (if (s in "！？") "punct:" else "digit:") + s))
+        invalidate()
+    }
+
+    private fun drawSymbol(canvas: Canvas, s: String, fit: Float) {
+        text.color = theme.getValue("textSecondary")
+        text.textSize = 12 * dp * fit
+        canvas.drawText(s, rect.right - 8 * dp * fit, rect.top + 13 * dp * fit, text)
+    }
+
     private fun rows(): List<List<Key>> {
         val r = tables.QWERTY_ROWS
         val row1 = if (kana) r[1] else tables.QWERTY_ROW1_ALPHANUMERIC
@@ -223,6 +239,7 @@ class QwertyKeyboardView(
                 text.textSize = (if (label.length > 1) 13 else if (ri == 0) 16 else 19) * dp * fit
                 if (k.action == "mode") modeKey.draw(canvas, rect, dp * fit, theme, h)
                 else canvas.drawText(label, rect.centerX(), rect.centerY() - (text.descent() + text.ascent()) / 2, text)
+                symbolOf(k)?.let { drawSymbol(canvas, it, fit) }
                 x += k.w * unit
             }
         }
@@ -262,6 +279,7 @@ class QwertyKeyboardView(
                     "symbol" -> armLong("onehand-left")    // 長押しで片手 (左)。もう一度で元に戻る
                     "space" -> armLong("onehand-right")    // 長押しで片手 (右)
                 }
+                symbolOf(pressed)?.let { armLong(SYM + it) }
                 invalidate()
             }
             MotionEvent.ACTION_MOVE -> {
@@ -362,7 +380,7 @@ class QwertyKeyboardView(
         val r = Runnable {
             longFired = true
             haptic()
-            special(action)
+            if (action.startsWith(SYM)) typeSymbol(action.substring(SYM.length)) else special(action)
         }
         longPress = r
         timers.postDelayed(r, KeyboardView.LONG_MS)
@@ -391,6 +409,7 @@ class QwertyKeyboardView(
     }
 
     companion object {
+        private const val SYM = "sym:"
         private const val GLIDE_KEYS = "qwertyuiopasdfghjkl-zxcvbnm"
         // 押した所からキーの横の間隔のこの倍だけ動いたらなぞりとみなす (打鍵のずれでは届かない)
         private const val GLIDE_START = 0.8
