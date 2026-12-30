@@ -1397,7 +1397,7 @@ void import_words(HWND owner) {
     MessageBoxW(owner, msg.c_str(), T(13), MB_ICONINFORMATION);
 }
 
-// ---------------- 記号・キー配列・ローマ字の表・キー割り当て・ソフトごと (前は「詳細設定」の別の窓) ----------------
+// ---------------- 詳細設定 (別の窓) ----------------
 // 記号ごとの全角/半角・テンキー・候補の数・無変換キー・再変換・プライベート・ローマ字の表・辞書の書き出し
 const wchar_t SYMS[] = L"!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
 enum { ADV_SYM0 = 500, ADV_NUMPAD = 600, ADV_PAGE, ADV_APPOPEN, ADV_PRIVATE, ADV_ROMAJI, ADV_EXPORT, ADV_TYPOLV, ADV_CTXL, ADV_CTXR,
