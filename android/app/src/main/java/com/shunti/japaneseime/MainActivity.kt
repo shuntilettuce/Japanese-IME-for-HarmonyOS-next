@@ -791,6 +791,7 @@ class MainActivity : Activity() {
         val attr = obtainStyledAttributes(intArrayOf(if (secondary) android.R.attr.textColorSecondary else android.R.attr.textColorPrimary))
         attr.getColorStateList(0)?.let { setTextColor(it) }
         attr.recycle()
+        setLineSpacing(0f, 1.5f)   // BIZ UDP ゴシックは行の高さが字とほぼ同じで、そのままだと 2 行以上の文が詰まって読みにくい
         setPadding(0, px(4), 0, px(4))
     }
 
