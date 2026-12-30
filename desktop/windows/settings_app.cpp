@@ -3494,8 +3494,16 @@ void draw_nav(const DRAWITEMSTRUCT& d) {
 
 // 試し打ちの欄が空のときの案内 (標準の案内 EM_SETCUEBANNER は、ダークで読めないほど薄い)
 LRESULT CALLBACK try_sub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+    static bool shown = false;       // 案内を描いてあるか
+    static bool composing = false;   // IME で入力中 (確定する前の字は、欄の字数に数えられない)
+    if (m == WM_IME_STARTCOMPOSITION) composing = true;
+    if (m == WM_IME_ENDCOMPOSITION) composing = false;
     const LRESULT r = DefSubclassProc(h, m, w, l);
-    if (m == WM_PAINT && GetWindowTextLengthW(h) == 0) {
+    if (m == WM_GETTEXTLENGTH || m == WM_NCDESTROY) return r;
+    const bool empty = !composing && GetWindowTextLengthW(h) == 0;
+    if (m != WM_PAINT && empty != shown) InvalidateRect(h, nullptr, TRUE);   // 打ち始めた・消し切った: 案内ごと描き直す
+    if (m == WM_PAINT) shown = empty;
+    if (m == WM_PAINT && empty) {
         RECT rc = {};
         SendMessageW(h, EM_GETRECT, 0, LPARAM(&rc));
         HDC dc = GetDC(h);
@@ -3506,7 +3514,6 @@ LRESULT CALLBACK try_sub(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR
         SelectObject(dc, of);
         ReleaseDC(h, dc);
     }
-    if (m == WM_KEYDOWN || m == WM_CHAR || m == WM_SETFOCUS || m == WM_KILLFOCUS) if (GetWindowTextLengthW(h) <= 1) InvalidateRect(h, nullptr, TRUE);
     return r;
 }
 
