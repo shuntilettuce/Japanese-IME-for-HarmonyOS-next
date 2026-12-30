@@ -31,6 +31,9 @@ class MenuView(context: Context, private val host: Host, private val haptic: () 
         val clipHistory: List<ClipStore.Clip>
         fun toggleOneHanded(side: String)
         fun toggleFloating()
+        val canSplit: Boolean        // 左右に分けられる広さの画面か
+        val split: Boolean
+        fun toggleSplit()
         fun cycleTheme()
         fun openApp(section: String?)
         fun showImePicker()
@@ -96,8 +99,8 @@ class MenuView(context: Context, private val host: Host, private val haptic: () 
             Triple("アプリの設定", false) { host.openApp(null) },
             Triple("キーボード切替", false) { host.showImePicker() },
             Triple("閉じる", false) { host.closeMenu() },
-        )
-        val cols = 4
+        ) + (if (host.canSplit) listOf(Triple("左右に分ける", host.split) { host.toggleSplit() }) else emptyList())
+        val cols = if (tiles.size > 8) 5 else 4
         val tw = (width - 8 * dp) / cols
         val th = 46 * dp
         for ((i, t) in tiles.withIndex()) {

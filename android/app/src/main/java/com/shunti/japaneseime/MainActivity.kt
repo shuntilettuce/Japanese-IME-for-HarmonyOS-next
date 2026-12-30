@@ -219,6 +219,11 @@ class MainActivity : Activity() {
             settings.oneHanded = listOf("off", "left", "right")[it]
             if (it != 0) settings.floating = false
         })
+        col.addView(text("左右に分けて表示 (タブレット・折りたたみスマホ)", 14f, secondary = true), lp(top = 12))
+        with(SplitKeys) {
+            col.addView(radios(listOf("自動", "いつも", "しない"), settings.splitMode.coerceIn(0, 2)) { settings.splitMode = it })
+        }
+        col.addView(text("自動は、タブレットと開いた折りたたみスマホで分けます。「いつも」でも、画面の幅が狭いときは分けません。フリックは左右に同じキーを出します。キーボードの ⚙ からも切り替えられます。", 12f, secondary = true))
         col.addView(switch("フローティング (画面の上の好きな所に小さく出す)", settings.floating) { settings.floating = it }, lp(top = 8))
         col.addView(text("フローティングは上端のつまみで動かせます。片手・フローティングは、キーボードの ⚙ からも切り替えられます。", 12f, secondary = true))
         col.addView(switch("フリックの上下左右の字を出す", settings.flickHints) { settings.flickHints = it }, lp(top = 8))
