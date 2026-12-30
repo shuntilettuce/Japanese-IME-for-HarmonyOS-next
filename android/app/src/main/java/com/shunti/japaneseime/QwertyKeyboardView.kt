@@ -160,6 +160,8 @@ class QwertyKeyboardView(
         canvas.drawText(glidePrev, rect.centerX(), rect.centerY() - (text.descent() + text.ascent()) / 2, text)
     }
 
+    private val modeKey = ModeKey(context)
+
     private fun rows(): List<List<Key>> {
         val r = tables.QWERTY_ROWS
         val row1 = if (kana) r[1] else tables.QWERTY_ROW1_ALPHANUMERIC
@@ -219,7 +221,8 @@ class QwertyKeyboardView(
                 text.color = theme.getValue(if (onAccent) "onAccent" else "textPrimary")
                 val label = if (k.action.startsWith("char:") && shift > 0) k.label.uppercase() else k.label
                 text.textSize = (if (label.length > 1) 13 else if (ri == 0) 16 else 19) * dp * fit
-                canvas.drawText(label, rect.centerX(), rect.centerY() - (text.descent() + text.ascent()) / 2, text)
+                if (k.action == "mode") modeKey.draw(canvas, rect, dp * fit, theme, h)
+                else canvas.drawText(label, rect.centerX(), rect.centerY() - (text.descent() + text.ascent()) / 2, text)
                 x += k.w * unit
             }
         }

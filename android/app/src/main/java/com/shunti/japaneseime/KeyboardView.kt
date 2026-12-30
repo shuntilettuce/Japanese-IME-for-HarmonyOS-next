@@ -80,6 +80,7 @@ class KeyboardView(
         setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), (rowH * 4 + 8 * dp).toInt())
     }
 
+    private val modeKey = ModeKey(context)
     private fun colW() = width / 5f
 
     // ---------------------------------------------------------------- 表示
@@ -135,6 +136,7 @@ class KeyboardView(
             canvas.drawRoundRect(rect, 8 * dp, 8 * dp, keyPaint)
             val cx = rect.centerX()
             val cy = rect.centerY()
+            if (key == null && c == 0 && r == 3) { modeKey.draw(canvas, rect, dp * k, theme, h); continue }
             if (key == null) {
                 val s = sideLabel(r, c)
                 val p = if (s.length > 1 && s != "◀" && s != "▶") small else big
