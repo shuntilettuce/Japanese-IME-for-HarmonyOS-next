@@ -205,6 +205,7 @@ class MainActivity : Activity() {
                 override fun onStopTrackingTouch(s: SeekBar) {}
             })
         })
+        col.addView(slider("キーの字の大きさ (キーに収まる所まで)", "%", KeyText.MIN, KeyText.MAX, 5, settings.keyTextPercent) { settings.keyTextPercent = it }, lp(top = 8))
         col.addView(slider("キーボードの下の余白 (画面下のボタンと重なるとき)", "dp", 0, 48, 4, settings.bottomExtraDp) {
             settings.bottomExtraDp = it
         }, lp(top = 8))

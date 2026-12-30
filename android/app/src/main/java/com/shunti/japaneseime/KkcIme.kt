@@ -175,9 +175,11 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         settings.oneHanded, settings.floating, resources.configuration.orientation,
         // アプリの画面で変えたら、次にキーボードを出したときに作り直す (配列・マイクの位置が前のままだった。2026-12-30)
         settings.kanaLayout, settings.alphaLayout, settings.voiceEnabled, settings.micRight,
+        settings.keyTextPercent,
     ).joinToString("/")
 
     override fun onCreateInputView(): View {
+        KeyText.percent = settings.keyTextPercent
         val dp = resources.displayMetrics.density
         val screenW = resources.displayMetrics.widthPixels
         viewSig = sig()
