@@ -1076,6 +1076,12 @@ int main(int argc, char** argv) {
         const u16 sent_top = top(u"いちになる");
         if (!has_ascii_digit(sent_top)) printf("ok   small number いちになる top: %s\n", u8(sent_top).c_str());
         else { printf("FAIL small number いちになる top: %s\n", u8(sent_top).c_str()); failures++; }
+        // 数だと分かる所は、数字の代わりに漢数字にする (週位置 にしない)。数として独立していない所は変えない
+        for (auto& [r, want] : std::vector<std::pair<u16, u16>>{{u"まんいちのためにしゅういちでつづけている", u"万一のために週一で続けている"}, {u"きょうはいちにちじゅうぱそこんのまえにすわっていた", u"今日は一日中パソコンの前に座っていた"}, {u"このいちにおく", u"この位置に置く"}}) {
+            const u16 got = top(r.c_str());
+            if (got == want) printf("ok   small number in sentence: %s\n", u8(got).c_str());
+            else { printf("FAIL small number in sentence: got [%s]\n", u8(got).c_str()); failures++; }
+        }
         for (const char16_t* r : {u"いち", u"に", u"さん", u"よん", u"し", u"ご", u"ろく", u"なな", u"しち", u"はち", u"きゅう", u"く", u"ぜろ", u"れい", u"じゅう"}) {
             auto v = cands(r);
             const int at = first_digit_in(v);

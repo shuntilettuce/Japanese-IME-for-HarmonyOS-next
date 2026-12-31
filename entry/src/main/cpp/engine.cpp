@@ -596,11 +596,12 @@ bool digit_surface(const ustr& s) {
 }
 
 // 読みが小さい数 (0〜10。いち・に・ご・じゅう など) か
-bool small_number_reading(const ustr& r) {
+bool small_number_reading(const ustr& r, int64_t* out = nullptr) {
     int64_t v;
-    if (parse_num(r, v)) return v >= 0 && v <= 10;
     bool sk;
-    return parse(r, v, sk) && v >= 0 && v <= 10;
+    if (!parse_num(r, v) && !parse(r, v, sk)) return false;
+    if (out) *out = v;
+    return v >= 0 && v <= 10;
 }
 
 // 0〜50 の数の読み (まるいち・まるにじゅう・いち) に当たる白丸の数字 (①) を at 番目に。読み全体が数のときだけ。無ければ空
@@ -618,6 +619,26 @@ ustr circled_number(const ustr& r, size_t& at) {
 // 小さい数の読みの数字だけのエッジの上乗せ。辞書の最大コスト (32,300) より大きくして、
 // 同じ区間の普通の語に必ず負けるようにする (いち -> 1 が 位置 を押しのけるのを止める。2026-12-24)
 constexpr int32_t SMALL_NUMBER_DIGIT_PENALTY = 100000;
+
+// 小さい数の数字だけの表記 (1) は選ばせないので、数だと分かっている所が関係の無い語になる (週いちで -> 週位置で)。
+// 数字と同じつながり方をする漢数字 (一) を足す。数として独立している所だけ: 後ろが助詞か文の終わりで、助数詞 (いちがつ) でなく、
+// 英単語の一部でもない (sandwich の san・heroku の roku)。じゅう は名詞の後では「中」(一日中) なので 9 まで
+void small_number_edges(const ustr& r, std::vector<Edge>& E) {
+    static const ustr COUNTER_LIKE[] = {U"がつ", U"にち", U"にん", U"かい", U"かげつ", U"とう"};   // 助詞と同じ字で始まる助数詞
+    for (size_t i = 0, n = E.size(); i < n; i++) {
+        Edge d = E[i];
+        const size_t s = size_t(d.s), e = size_t(d.e);
+        int64_t v = 0;
+        if (d.kind != K_NUM || d.cost < SMALL_NUMBER_DIGIT_PENALTY || !s || !is_kana(r[s - 1]) || e - s < 2) continue;
+        if (e < r.size() && ustr(U"でのはにもがをとか、。！？").find(r[e]) == ustr::npos) continue;
+        if (!small_number_reading(r.substr(s, e - s), &v) || v < 1 || v > 9) continue;
+        if (std::any_of(std::begin(COUNTER_LIKE), std::end(COUNTER_LIKE), [&](const ustr& c) { return r.compare(e, c.size(), c) == 0; })) continue;
+        if (std::any_of(E.begin(), E.end(), [&](const Edge& x) { return x.kind == K_LATIN && x.s <= d.s && x.e >= d.e; })) continue;
+        d.surf = kanji(v);
+        d.cost -= SMALL_NUMBER_DIGIT_PENALTY;
+        E.push_back(std::move(d));
+    }
+}
 
 void number_edges(const Lex& L, const ustr& r, std::vector<Edge>& out) {
     const int base = 4000, per_char = -150;
@@ -4419,6 +4440,7 @@ KKC_API int kkc_convert(kkc_engine* e, const uint16_t* ctx, int nctx, const uint
     }
     if (M.n_user > 0 || M.n_style > 0) personalize(e, E);   // M5: 表記ゆれの候補と、エッジごとのマーク
     e->times[0] = ms_since(t0);
+    small_number_edges(r, E);
     std::vector<ustr> res;
     e->suggest.clear();
     e->typo_spans.clear();
