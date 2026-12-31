@@ -256,6 +256,7 @@ class QwertyKeyboardView(
                 canvas.drawRoundRect(rect, 7 * dp, 7 * dp, keyPaint)
                 val onAccent = (k.action == "enter" && h.inputState != InputHandler.InputState.IDLE) || (k.action == "shift" && shift > 0)
                 text.color = theme.getValue(if (onAccent) "onAccent" else "textPrimary")
+                if (k.action == "shift") { ShiftMark.draw(canvas, rect, dp * fit, text.color, shift); x += k.w * unit; continue }
                 val label = if (k.action.startsWith("char:") && shift > 0) k.label.uppercase() else k.label
                 text.textSize = (if (label.length > 1) 13 else if (ri == 0) 16 else 19) * dp * fit
                 if (k.action == "mode") modeKey.draw(canvas, rect, dp * fit, theme, h)

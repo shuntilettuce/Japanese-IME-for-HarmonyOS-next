@@ -382,7 +382,7 @@ class KeyboardView(
 /**
  * キーの字の縮め方。字の大きさは幅 360dp の画面の標準の高さで合わせてある。フローティング (幅 72%・高さ 85%) や
  * 幅の狭い画面・低くした設定でキーが小さくなると、字の大きさが同じままなので上下左右のヒントが真ん中の字に埋もれた
- * (ユーザー 2026-11-26)。キーが基準より小さいときだけ、小さい方の比で字とヒントの位置を縮める (大きくはしない)
+ * (ユーザー 2026-11-26)。キーが基準より小さいときだけ、小さい方の比で字とヒントの位置を縮める。大きくするのは設定の倍率だけ (KeyText)
  */
 internal fun fitScale(keyW: Float, keyH: Float, refW: Float, refH: Float): Float =
-    minOf(1f, keyW / refW, keyH / refH).coerceAtLeast(0.55f)
+    KeyText.scale(minOf(1f, keyW / refW, keyH / refH).coerceAtLeast(0.55f), keyW, keyH, refW, refH)
