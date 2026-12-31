@@ -57,6 +57,8 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
     private var viewSig = ""   // 画面の作りに効く設定。変わったら作り直す
 
     private var bar: LinearLayout? = null
+    private val fill by lazy { if (android.os.Build.VERSION.SDK_INT >= 30) InlineFill(this) { render() } else null }   // 端末の自動入力の候補
+    private var fillStrip: View? = null
     private var micSlot: TextView? = null   // 右端のマイク (設定「マイクを候補バーの右端に置く」。⚙ の左に固定。issue #93)
     // 提案の行 (候補の帯の上。提案があるときだけ出す)
     private var suggBox: FrameLayout? = null
@@ -263,9 +265,17 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
             setOnClickListener { tick(); onMic() }
         }
         micSlot = mic
+        // 端末の自動入力の候補 (認証コード・パスワードなど)。出ている間は、候補の帯と入れ替える
+        fillStrip = fill?.strip(TextView(this).apply {
+            pasteIcon(this, "")
+            gravity = Gravity.CENTER
+            setPadding((12 * dp).toInt(), 0, (12 * dp).toInt(), 0)
+            setOnClickListener { tick(); pasteFromClipboard() }
+        })
         val strip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(sc, LinearLayout.LayoutParams(0, (44 * rows * dp).toInt(), 1f))
+            fillStrip?.let { addView(it, LinearLayout.LayoutParams(0, (44 * rows * dp).toInt(), 1f)) }
             addView(mic, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (44 * dp).toInt()))
             addView(gear, LinearLayout.LayoutParams((44 * dp).toInt(), (44 * dp).toInt()))
             addView(arrow, LinearLayout.LayoutParams((44 * dp).toInt(), (44 * dp).toInt()))
@@ -562,8 +572,18 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         input.onHostSelection(newSelStart, newSelEnd)
     }
 
+    /** 端末の自動入力が、候補を出す大きさと見た目を聞いてきた。null なら、端末が自分の小窓で出す */
+    override fun onCreateInlineSuggestionsRequest(uiExtras: android.os.Bundle): android.view.inputmethod.InlineSuggestionsRequest? =
+        if (settings.inlineFill) fill?.request(if (settings.isDark(this)) tables.DARK_THEME else tables.LIGHT_THEME, resources.displayMetrics.widthPixels) else null
+
+    override fun onInlineSuggestionsResponse(response: android.view.inputmethod.InlineSuggestionsResponse): Boolean {
+        fill?.onResponse(response) ?: return false
+        return true
+    }
+
     override fun onFinishInput() {
         super.onFinishInput()
+        fill?.clear()
         input.onInputStop()
         recent.save()
     }
@@ -807,18 +827,12 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         render()
     }
 
-    /** 貼り付けのチップの字: 小さい「貼り付け」を色の字で、その後ろにコピーした文 (キーボードの 2 色の見た目に合わせ、絵文字の印は使わない) */
-    private fun clipLabel(preview: String): CharSequence {
-        if (preview.isEmpty()) {   // 中身の見えない「貼り付け」だけのチップ: 色の字で普通の大きさ
-            return android.text.SpannableString("貼り付け").apply {
-                setSpan(android.text.style.ForegroundColorSpan(theme.getValue("accent")), 0, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
-        }
-        val head = "貼り付け  "
-        return android.text.SpannableStringBuilder(head + preview).apply {
-            setSpan(android.text.style.ForegroundColorSpan(theme.getValue("accent")), 0, head.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            setSpan(android.text.style.RelativeSizeSpan(0.7f), 0, head.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
+    /** 貼り付けのチップ: 「貼り付け」の字の代わりに印を出し、その後ろにコピーした文 (場所を取らないように) */
+    private fun pasteIcon(v: TextView, preview: String) {
+        v.setCompoundDrawablesRelativeWithIntrinsicBounds(
+            getDrawable(R.drawable.ic_paste)?.mutate()?.apply { setTint(theme.getValue("accent")) }, null, null, null)
+        if (preview.isNotEmpty()) v.compoundDrawablePadding = (6 * resources.displayMetrics.density).toInt()
+        v.contentDescription = "貼り付け $preview".trim()   // 読み上げ用
     }
 
     // ---------------------------------------------------------------- InputHandler.Host
@@ -1073,6 +1087,11 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
             if (v === shownV) v?.invalidate()
         }
 
+        // 自動入力の候補は、何も打っていないときだけ出す (打ち始めたら変換の候補)
+        val filling = fill?.any == true && input.inputState == InputHandler.InputState.IDLE && !input.pendingEditActive && !voiceShowing
+        fillStrip?.visibility = if (filling) View.VISIBLE else View.GONE
+        scroll?.visibility = if (filling) View.GONE else View.VISIBLE
+
         val pending = input.pendingInferred
         if (pending != null && !input.pendingEditActive && input.inputState == InputHandler.InputState.IDLE) {
             renderPendingConfirm(b, pending)
@@ -1185,7 +1204,8 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
             val candIndex = candAt[i]
             val surface = if (candIndex != null) input.candidates.getOrNull(candIndex) else null
             val tv = TextView(this).apply {
-                text = if (c.first == MIC_MARK) "" else if (c.first.startsWith(CLIP_PREFIX)) clipLabel(c.first.removePrefix(CLIP_PREFIX)) else c.first
+                text = if (c.first == MIC_MARK) "" else c.first.removePrefix(CLIP_PREFIX)
+                if (c.first.startsWith(CLIP_PREFIX)) pasteIcon(this, c.first.removePrefix(CLIP_PREFIX))
                 if (c.first == MIC_MARK) setCompoundDrawablesRelativeWithIntrinsicBounds(
                     getDrawable(R.drawable.ic_mic)?.mutate()?.apply { setTint(theme.getValue("accent")) }, null, null, null)
                 typeface = JpFont.get(context)
