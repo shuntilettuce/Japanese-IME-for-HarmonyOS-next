@@ -80,7 +80,12 @@ class KeyboardView(
         setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), (rowH * 4 + 8 * dp).toInt())
     }
 
-    private fun colW() = width / 5f
+    /** 左右に分けるときの片側の幅 (0 = 分けない)。両側に同じキーを出す (SplitKeys) */
+    var split = 0f
+    private var activeSide = 0
+    private val modeKey = ModeKey(context)
+    private fun colW() = (if (split > 0) split else width.toFloat()) / 5f
+    private fun left(side: Int) = if (side == 1) width - split else 0f
 
     // ---------------------------------------------------------------- 表示
     private fun sideLabel(row: Int, col: Int): String = if (col == 0) when (row) {
@@ -111,6 +116,15 @@ class KeyboardView(
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bg)
+        for (side in 0..(if (split > 0) 1 else 0)) {
+            canvas.save()
+            canvas.translate(left(side), 0f)
+            drawPad(canvas, side == activeSide)
+            canvas.restore()
+        }
+    }
+
+    private fun drawPad(canvas: Canvas, touched: Boolean) {
         val g = grid()
         val w = colW()
         val k = fitScale(w - 6 * dp, rowH - 6 * dp, 66 * dp, 61 * dp)   // 基準は幅 360dp・高さ 100% のキー
@@ -119,7 +133,7 @@ class KeyboardView(
         hint.textSize = 10 * dp * k
         for (r in 0 until 4) for (c in 0 until 5) {
             rect.set(c * w + 3 * dp, 4 * dp + r * rowH + 3 * dp, (c + 1) * w - 3 * dp, 4 * dp + (r + 1) * rowH - 3 * dp)
-            val active = r == activeRow && c == activeCol
+            val active = touched && r == activeRow && c == activeCol
             val side = c == 0 || c == 4
             val key = if (side) null else g.getOrNull(r)?.getOrNull(c - 1)
             val special = side || key?.special == "dakuten" || key?.special == "case"
@@ -135,6 +149,7 @@ class KeyboardView(
             canvas.drawRoundRect(rect, 8 * dp, 8 * dp, keyPaint)
             val cx = rect.centerX()
             val cy = rect.centerY()
+            if (key == null && c == 0 && r == 3) { modeKey.draw(canvas, rect, dp * k, theme, h); continue }
             if (key == null) {
                 val s = sideLabel(r, c)
                 val p = if (s.length > 1 && s != "◀" && s != "▶") small else big
@@ -176,7 +191,9 @@ class KeyboardView(
                 val i = e.actionIndex
                 activeId = e.getPointerId(i)
                 activeRow = ((e.getY(i) - 4 * dp) / rowH).toInt().coerceIn(0, 3)
-                activeCol = (e.getX(i) / colW()).toInt().coerceIn(0, 4)
+                activeSide = if (split > 0) SplitKeys.side(e.getX(i), width, split) else 0
+                if (activeSide < 0) { activeRow = -1; activeCol = -1; activeId = -1; invalidate(); return true }   // 左右の間には何も無い
+                activeCol = ((e.getX(i) - left(activeSide)) / colW()).toInt().coerceIn(0, 4)
                 startX = e.getX(i)
                 startY = e.getY(i)
                 flickDir = 0

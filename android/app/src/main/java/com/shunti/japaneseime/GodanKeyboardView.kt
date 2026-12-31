@@ -84,9 +84,15 @@ class GodanKeyboardView(
         setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), totalH.toInt())
     }
 
-    private fun colW() = width / 5f
+    /** 左右に分けるときの片側の幅 (0 = 分けない)。母音の側と子音の側に分ける (SplitKeys) */
+    var split = 0f
+    private val cut get() = if (mirror) 3 else 2   // 左に置く列の数
+    private fun colW() = if (split > 0) split / 3f else width / 5f
+    private fun colX(c: Int) = if (split > 0 && c >= cut) width - (5 - c) * colW() else c * colW()
+    private fun colAt(x: Float): Int = (0..4).firstOrNull { x >= colX(it) && x < colX(it) + colW() } ?: if (split > 0) -1 else if (x < 0) 0 else 4
     private fun rowH() = (height - 4 * dp) / 5f
 
+    private val modeKey = ModeKey(context)
     private var downX = 0f
     private var downY = 0f
     private var activeKey: Key? = null
@@ -106,7 +112,7 @@ class GodanKeyboardView(
         for ((c, col) in cols.withIndex()) {
             var r = 0
             for (key in col) {
-                rect.set(c * w + 3 * dp, 2 * dp + r * rh + 3 * dp, (c + 1) * w - 3 * dp, 2 * dp + (r + key.span) * rh - 3 * dp)
+                rect.set(colX(c) + 3 * dp, 2 * dp + r * rh + 3 * dp, colX(c) + w - 3 * dp, 2 * dp + (r + key.span) * rh - 3 * dp)
                 val active = activeKey === key
                 keyPaint.color = theme.getValue(when {
                     active -> if (key.side) "funcBg" else "accentSoft"
@@ -119,7 +125,8 @@ class GodanKeyboardView(
                 val lines = text.split("\n")
                 big.textSize = (if (lines[0].length > 2) 13 else 21) * dp * fit
                 val q = dp * fit
-                if (lines.size == 1) canvas.drawText(text, rect.centerX(), rect.centerY() - (big.descent() + big.ascent()) / 2, big)
+                if (key.acts[0] == "mode") modeKey.draw(canvas, rect, q, theme, h)
+                else if (lines.size == 1) canvas.drawText(text, rect.centerX(), rect.centerY() - (big.descent() + big.ascent()) / 2, big)
                 else {
                     canvas.drawText(lines[0], rect.centerX(), rect.centerY() - 2 * q, big)
                     canvas.drawText(lines[1], rect.centerX(), rect.centerY() + 12 * q, hint)
@@ -150,7 +157,8 @@ class GodanKeyboardView(
                 if (e.actionMasked == MotionEvent.ACTION_POINTER_DOWN) release(e)
                 val i = e.actionIndex
                 activeId = e.getPointerId(i)
-                val c = (e.getX(i) / colW()).toInt().coerceIn(0, 4)
+                val c = colAt(e.getX(i))
+                if (c < 0) { activeKey = null; activeId = -1; invalidate(); return true }   // 左右の間には何も無い
                 val r = ((e.getY(i) - 2 * dp) / rowH()).toInt().coerceIn(0, 4)
                 activeKey = keyAt(layout()[c], r)?.first
                 downX = e.getX(i)

@@ -37,6 +37,8 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         const val AI_LEARN_FILE = "ai_learn.bin"   // AI学習で育てた中身 (filesDir の中。学習のリセットで消す)
         private const val EXTRA_SENSITIVE = "android.content.extra.IS_SENSITIVE"   // ClipDescription.EXTRA_IS_SENSITIVE (API 33)
         private const val MIC_MARK = "\u0001mic\u0001"   // 声の入力のマイクのチップ (絵文字は使わず、ic_mic を描く)
+        // 設定の画面がもう開いていても、頼んだページへ移る (NEW_TASK だけだと、前に出るだけで伝わらない)
+        private const val OPEN_FLAGS = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         private const val CLIP_PREFIX = "\u0001clip\u0001"   // 候補の帯の中で、貼り付けのチップを見分ける印 (表示はしない)
     }
 
@@ -173,6 +175,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
     private fun sig() = listOf(
         settings.isDark(this), settings.heightPercent, settings.flickHints, settings.toggleInput, settings.candRows, settings.widthPercent, settings.offsetPercent, settings.bottomExtraDp,
         settings.oneHanded, settings.floating, resources.configuration.orientation,
+        SplitKeys.on(this, settings), resources.configuration.screenWidthDp,   // 折りたたみスマホの開け閉め
         // アプリの画面で変えたら、次にキーボードを出したときに作り直す (配列・マイクの位置が前のままだった。2026-12-30)
         settings.kanaLayout, settings.alphaLayout, settings.voiceEnabled, settings.micRight,
     ).joinToString("/")
@@ -201,6 +204,11 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         val pal = PaletteView(this, input, tables, recent, ::tick).also { it.theme = theme; it.totalH = kbH }
         val mv = MenuView(this, this, ::tick).also { it.theme = theme; it.totalH = kbH }
         val vp = VoicePanel(this, ::tick).also { it.host = this; it.theme = theme; it.totalH = kbH; it.visibility = View.GONE; it.learn = voiceLearn }
+        val part = SplitKeys.part(this, settings, screenW * settings.widthPercent / 100)   // 左右に分けるときの片側の幅
+        kb.split = part
+        qw.split = part
+        qw.symbols = with(KeySymbols) { settings.keySymbols }
+        gd.split = part
         val frame = FrameLayout(this).apply {
             addView(kb)
             addView(qw)
@@ -476,6 +484,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         engine?.setSuggest(settings.separateSuggest)
         engine?.allowSlurs = settings.allowSlurs
         ai?.setAiLearn(aiLearnPath())   // 設定で変えた・学習のリセットで消された
+        qwerty?.symbols = with(KeySymbols) { settings.keySymbols }
         qwerty?.glide = settings.glideEnabled   // グライド入力 (設定で変えた)
         if (settings.glideEnabled) ai?.glidePrepare(0)
         Suppressed.load(this)   // 設定の画面で戻した候補を読み直す
@@ -679,6 +688,15 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         rebuild()
     }
 
+    override val canSplit get() = resources.configuration.screenWidthDp >= SplitKeys.MIN_DP
+    override val split get() = SplitKeys.on(this, settings)
+    override fun toggleSplit() = with(SplitKeys) {
+        settings.splitMode = if (split) 2 else 1
+        settings.oneHanded = "off"
+        settings.floating = false
+        rebuild()
+    }
+
     override fun cycleTheme() {
         settings.theme = (settings.theme + 1) % 3
         setInputView(onCreateInputView())   // メニューを開いたまま色だけ変える
@@ -687,7 +705,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
     override fun openApp(section: String?) {
         closeMenu()
         startActivity(Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(OPEN_FLAGS)
             if (section != null) putExtra("section", section)
         })
     }
@@ -713,7 +731,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
     /** マイクを押した: 権限が無ければ設定の画面で求める。あれば録音の開始・停止 */
     private fun onMic() {
         if (!hasMic()) {
-            startActivity(Intent(this, MainActivity::class.java).putExtra("section", "mic").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            startActivity(Intent(this, MainActivity::class.java).putExtra("section", "mic").addFlags(OPEN_FLAGS))
             return
         }
         if (voice?.state == VoiceEngine.State.RECORDING) { voice?.toggle(); return }

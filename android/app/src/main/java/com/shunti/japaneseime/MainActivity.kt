@@ -129,6 +129,8 @@ class MainActivity : Activity() {
             settings.kanaLayout = kanaLayouts[it]
         })
         col.addView(switch("GODAN を左右反転", settings.godanMirror) { settings.godanMirror = it }, lp(top = 4))
+        with(KeySymbols) { col.addView(switch("キーの長押しで記号を打つ", settings.keySymbols) { settings.keySymbols = it }, lp(top = 8)) }
+        col.addView(text("QWERTY のキーの右上に小さく出ている記号を、長押しで打ちます。", 12f, secondary = true))
         col.addView(text("英字の配列", 14f, secondary = true), lp(top = 8))
         col.addView(radios(listOf("QWERTY", "フリック"), if (settings.alphaLayout == "FLICK") 1 else 0) {
             settings.alphaLayout = if (it == 1) "FLICK" else "QWERTY"
@@ -217,6 +219,11 @@ class MainActivity : Activity() {
             settings.oneHanded = listOf("off", "left", "right")[it]
             if (it != 0) settings.floating = false
         })
+        col.addView(text("左右に分けて表示 (タブレット・折りたたみスマホ)", 14f, secondary = true), lp(top = 12))
+        with(SplitKeys) {
+            col.addView(radios(listOf("自動", "いつも", "しない"), settings.splitMode.coerceIn(0, 2)) { settings.splitMode = it })
+        }
+        col.addView(text("自動は、タブレットと開いた折りたたみスマホで分けます。「いつも」でも、画面の幅が狭いときは分けません。フリックは左右に同じキーを出します。キーボードの ⚙ からも切り替えられます。", 12f, secondary = true))
         col.addView(switch("フローティング (画面の上の好きな所に小さく出す)", settings.floating) { settings.floating = it }, lp(top = 8))
         col.addView(text("フローティングは上端のつまみで動かせます。片手・フローティングは、キーボードの ⚙ からも切り替えられます。", 12f, secondary = true))
         col.addView(switch("フリックの上下左右の字を出す", settings.flickHints) { settings.flickHints = it }, lp(top = 8))
