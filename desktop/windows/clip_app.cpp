@@ -5,6 +5,7 @@
 // (クリップボードに入れ直してから Ctrl+V を送る)。右クリックで見本のポップアップ (貼り付け・固定・消去。Android 版と同じ言葉)。
 // 記録しないもの: コピーした側が「履歴に入れない」印を付けたもの (パスワード管理ソフトなど。Windows の履歴 Win+V と同じ印)
 #include <windows.h>
+#include <appmodel.h>
 #include <windowsx.h>
 #include <objidl.h>
 #include <shellapi.h>
@@ -137,7 +138,16 @@ bool rewrite_on() {
     r.load(g_dir.parent_path() / L"clip_rules.json");
     return r.enabled;
 }
-bool resident() { return recording_on() || rewrite_on(); }
+// ストア形式のアプリ (WhatsApp など) から --show で起動されると、そのアプリの身元を受け継ぐ。
+// 常駐すると通知がそのアプリの名前で出て、書き込みもアプリ専用の写しに行くので、その時は使い終わったら閉じる
+bool packaged() {
+    static const bool p = [] {
+        UINT32 n = 0;
+        return GetCurrentPackageFullName(&n, nullptr) != APPMODEL_ERROR_NO_PACKAGE;
+    }();
+    return p;
+}
+bool resident() { return !packaged() && (recording_on() || rewrite_on()); }
 
 // ---------------------------------------------------------------- 保存 (clips.json)
 void save_index() {
@@ -396,14 +406,32 @@ std::wstring rewrite_text(const std::wstring& text) {
     r.load(g_dir.parent_path() / L"clip_rules.json");
     if (!r.enabled) return text;
     std::vector<std::string> applied;
-    const std::string out = r.apply(to_utf8(text), &applied);
+    // 1 回の書き換えで次の決まりが当たるようになることがある (印を剥がした後に vxtwitter に替える)。
+    // 変わらなくなるまで繰り返して、知らせは 1 回にまとめる
+    std::string out = to_utf8(text);
+    for (int pass = 0; pass < 4; pass++) {
+        std::vector<std::string> a;
+        const std::string next = r.apply(out, &a);
+        if (next.empty() || next == out) break;
+        out = next;
+        for (auto& s : a)
+            if (std::find(applied.begin(), applied.end(), s) == applied.end()) applied.push_back(s);
+    }
     if (out.empty() || out == to_utf8(text)) return text;
     const std::wstring w = from_utf8(out);
     Clip c;
     c.kind = TEXT;
     c.text = w;
     if (!to_clipboard(c)) return text;
-    if (r.notify) notify_rewrite(applied, w);
+    // ブラウザなどはコピー 1 回でクリップボードを少し間を空けて 2 回書くことがある。
+    // 同じ書き換えを続けて知らせない
+    static std::wstring last_out;
+    static ULONGLONG last_tick = 0;
+    const ULONGLONG now = GetTickCount64();
+    const bool repeat = w == last_out && now - last_tick < 5000;
+    last_out = w;
+    last_tick = now;
+    if (r.notify && !repeat) notify_rewrite(applied, w);
     return w;
 }
 
@@ -607,9 +635,10 @@ void notify_rewrite(const std::vector<std::string>& applied, const std::wstring&
     for (size_t i = 0; i < applied.size() && i < 3; i++) body += L"・" + from_utf8(applied[i]) + L"\n";
     body += result.size() > 120 ? result.substr(0, 120) + L"…" : result;
     wcsncpy_s(n.szInfo, body.c_str(), _TRUNCATE);
-    n.dwInfoFlags = NIIF_NONE;
-    Shell_NotifyIconW(NIM_DELETE, &n);
-    Shell_NotifyIconW(NIM_ADD, &n);
+    n.dwInfoFlags = NIIF_NONE | NIIF_RESPECT_QUIET_TIME;
+    // アイコンを消して足し直すと、前の知らせが別のアプリの名前で出直すことがあった (12/31)。
+    // アイコンは残したまま中身だけ替える
+    if (!Shell_NotifyIconW(NIM_MODIFY, &n)) Shell_NotifyIconW(NIM_ADD, &n);
     SetTimer(g_wnd, 9, 20000, nullptr);   // 少し後にアイコンを消す (WM_TIMER の 9)
 }
 
@@ -989,7 +1018,7 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (wp == TIMER_READ) {
                 KillTimer(h, TIMER_READ);
-                record();
+                if (!packaged()) record();
                 return 0;
             }
             if (wp == TIMER_PASTE) {
