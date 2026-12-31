@@ -233,3 +233,6 @@ desktop/windows の画面に出る日本語の文言。番号は strings.json �
 | 347 | テーマのファイルが正しくありません。 | settings_app.cpp (te_import) |
 | 348 | テーマを読み込みました。「保存」で使います。 | settings_app.cpp (te_import) |
 | 349〜353 | 今日は・京は・きょうは・俊値・しゅんち | theme_ui.cpp (見た目の編集の見本の候補・読みの帯・新語追加の本文) |
+| 418 | 配列のファイルを追加… | settings_app.cpp (open_advanced) |
+| 419 | 配列のファイルとして読めませんでした。 | settings_app.cpp (layout_add) |
+| 420 | 配列の定義ファイル (*.tsv;*.yab;*.bnz;*.txt) | settings_app.cpp (layout_add) |

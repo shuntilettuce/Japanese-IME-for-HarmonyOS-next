@@ -27,6 +27,7 @@
 #include "../core/clip_rules.h"
 #include "../core/flow.h"
 #include "../core/layout.h"
+#include "../core/layout_import.h"
 #include "../core/settings.h"
 #include "../core/store.h"
 #include "../core/text.h"
@@ -1593,10 +1594,11 @@ void adv_save(bool private_clicked = false) {
         MessageBoxW(g_adv, T(12), L"shunti IME", MB_ICONWARNING);
 }
 
-// 自分で作った・配られたキー配列の表 (.tsv) を足す: 表として読めるか確かめてから、設定のフォルダに layout_<名前>.tsv で写す
+// 配列のファイルを足す: shunti IME の表 (.tsv) のほか、やまぶき・紅皿 (.yab・.bnz)・DvorakJ・Google 日本語入力のローマ字テーブルを
+// 表に直し (core/layout_import)、読めるか確かめてから設定のフォルダに layout_my_<名前>.tsv で書く
 void layout_add() {
     wchar_t path[MAX_PATH] = L"";
-    const std::wstring filter = std::wstring(T(420)) + L'\0' + L"*.tsv" + L'\0' + L'\0';
+    const std::wstring filter = std::wstring(T(420)) + L'\0' + L"*.tsv;*.yab;*.bnz;*.txt" + L'\0' + L'\0';
     OPENFILENAMEW of = {};
     of.lStructSize = sizeof(of);
     of.hwndOwner = g_adv;
@@ -1605,22 +1607,50 @@ void layout_add() {
     of.nMaxFile = MAX_PATH;
     of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     if (!GetOpenFileNameW(&of)) return;
-    std::string t;
-    Layout check;
-    if (!read_file(path, t) || !check.load(t) || !check.loaded()) {
-        MessageBoxW(g_adv, T(419), L"shunti IME", MB_ICONWARNING);
+    std::string raw;
+    if (!read_file(path, raw)) {
+        MessageBoxW(g_adv, T(14), T(13), MB_ICONWARNING);
         return;
+    }
+    // やまぶき・紅皿は UTF-8、DvorakJ やほかの古い配布物は Shift_JIS のことがある: UTF-8 として読めなければ Shift_JIS
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, raw.data(), int(raw.size()), nullptr, 0) <= 0 && !raw.empty()) {
+        const int n = MultiByteToWideChar(932, 0, raw.data(), int(raw.size()), nullptr, 0);
+        std::wstring w(size_t(std::max(n, 0)), L'\0');
+        if (n > 0) MultiByteToWideChar(932, 0, raw.data(), int(raw.size()), w.data(), n);
+        raw = to_utf8(U(w));
     }
     std::wstring stem = fs::path(path).stem().wstring();
     if (stem.compare(0, 7, L"layout_") == 0) stem = stem.substr(7);
-    std::error_code ec;
-    fs::copy_file(path, g_dir / (L"layout_" + stem + L".tsv"), fs::copy_options::overwrite_existing, ec);
-    if (ec) {
+    LayoutImport imp;
+    std::string err;
+    Layout check;
+    if (!import_layout(raw, to_utf8(U(stem)), imp, err) || !check.load(imp.tsv, &err) || !check.loaded()) {
+        MessageBoxW(g_adv, (std::wstring(T(419)) + L"\n" + W8(err)).c_str(), L"shunti IME", MB_ICONWARNING);
+        return;
+    }
+    // 表の名前 (id) は英数字だけで作る (日本語のファイル名は、同じ名前のものを上書きできるように名前から短い印を作る)。
+    // 入っている配列 (nicola など) を隠さないよう my_ を付ける
+    std::string id;
+    for (wchar_t c : stem) {
+        if ((c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9') || c == L'_' || c == L'-') id += char(c);
+        else if (c >= L'A' && c <= L'Z') id += char(c + 32);
+    }
+    if (id.size() < stem.size()) {
+        uint32_t h = 2166136261u;
+        for (wchar_t c : stem) { h ^= uint32_t(c); h *= 16777619u; }
+        char hex[16];
+        snprintf(hex, sizeof(hex), "%06x", h & 0xFFFFFFu);
+        id += (id.empty() ? "" : "_") + std::string(hex);
+    }
+    id = "my_" + id;
+    std::ofstream o(g_dir / (L"layout_" + std::wstring(id.begin(), id.end()) + L".tsv"), std::ios::binary);
+    o << imp.tsv;
+    o.close();
+    if (!o) {
         MessageBoxW(g_adv, T(14), T(13), MB_ICONWARNING);
         return;
     }
     load_layouts();
-    const std::string id(stem.begin(), stem.end());
     HWND cb = GetDlgItem(g_adv, ADV_LAYOUT);
     SendMessageW(cb, CB_RESETCONTENT, 0, 0);
     for (auto& l : g_layouts) SendMessageW(cb, CB_ADDSTRING, 0, LPARAM(l.name.c_str()));
