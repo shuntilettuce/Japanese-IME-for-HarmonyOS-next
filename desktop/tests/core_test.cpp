@@ -2929,6 +2929,17 @@ int main(int argc, char** argv) {
         const auto& c2 = s.view().cands;
         if (c2.size() >= 2 && (c2[0] == u"OpenAI" || c2[1] == u"OpenAI")) printf("ok   dict latin word top 2: %s / %s\n", u8(c2[0]).c_str(), u8(c2[1]).c_str());
         else { printf("FAIL dict latin word not 2nd (%d cands)\n", int(c2.size())); failures++; }
+        const auto first = [&](const char* typed, const u16& want) {   // 変換した 1 位の文
+            s.cancel();
+            keys(s, typed);
+            keys(s, "{sp}");
+            const u16 got = s.view().text;
+            if (got == want) printf("ok   latin first %s\n", typed);
+            else { printf("FAIL latin first %s: got [%s]\n", typed, u8(got).c_str()); failures++; }
+        };
+        first("line", u"LINE");   // もう 1 位の英字の語は 2 番目に下げない (ぃね・ヨウツベ にならない)
+        first("youtube", u"YouTube");
+        s.cancel();
         keys(s, "{esc}");
         keys(s, "openainohougaii");   // 文の途中の英字の語: キーの並びを渡して網に入れる (順位はモデル次第なので表示だけ)
         {

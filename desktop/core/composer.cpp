@@ -1356,6 +1356,7 @@ void Composer::add_latin_hint(const u16& reading, const u16& typed, const u16& s
     if (hit.empty()) return;
     const u16 x = hit + suffix;
     if (keep_first && !cands.empty() && cands[0] == x) return;
+    const bool top = !cands.empty() && cands[0] == x;   // もう 1 位 (LINE・YouTube) なら 2 番目に下げない
     auto it = std::find(cands.begin(), cands.end(), x);
     if (it != cands.end()) cands.erase(it);
     u16 keys;
@@ -1363,7 +1364,7 @@ void Composer::add_latin_hint(const u16& reading, const u16& typed, const u16& s
     u16 bare;
     for (char16_t c : hit) if (c != u' ') bare += c;
     const bool exact = keys == bare && std::any_of(keys.begin(), keys.end(), [](char16_t c) { return c >= u'A' && c <= u'Z'; });
-    const size_t at = keep_first ? 1 : (exact ? 0 : 1);
+    const size_t at = !keep_first && (exact || top) ? 0 : 1;
     cands.insert(cands.begin() + long(std::min(at, cands.size())), x);
     if (exact && !keep_first) live_top_ = hit;
     if (keep_hit) fixed_extras.push_back(x);
