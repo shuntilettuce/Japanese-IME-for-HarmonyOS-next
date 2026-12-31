@@ -69,6 +69,9 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
     private var lastSub: InputHandler.SubMode? = null
     private var menu: MenuView? = null
     private var voicePanel: VoicePanel? = null
+    private var candList: CandList? = null   // 候補の一覧 (右端の印で開く)
+    private var gearSlot: View? = null
+    private var arrowSlot: View? = null   // 候補の一覧を開く印。打っている間は ⚙ の代わりに出す
     private var root: FrameLayout? = null
     private var block: LinearLayout? = null   // 候補の帯 + キーボード (片手・フローティングで動かす塊)
     private var theme: Map<String, Int> = emptyMap()
@@ -211,7 +214,8 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         }
         // 候補の帯 (横に動かせる) と、右端の ⚙
         val rows = settings.candRows.coerceIn(1, 3)
-        val b: LinearLayout = if (rows > 1) WrapRow(this) else LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val line = CandRow.lineColor(theme.getValue("textSecondary"))
+        val b: LinearLayout = if (rows > 1) WrapRow(this, line) else CandRow(this, line)
         val sc: FrameLayout = if (rows > 1) android.widget.ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             addView(b, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -219,6 +223,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
             isHorizontalScrollBarEnabled = false
             addView(b)
         }
+        val arrow = CandList.arrow(this, theme, "候補の一覧を開く") { tick(); candList?.open(); render() }
         val gear = TextView(this).apply {
             text = "⚙"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
@@ -253,6 +258,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
             addView(sc, LinearLayout.LayoutParams(0, (44 * rows * dp).toInt(), 1f))
             addView(mic, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (44 * dp).toInt()))
             addView(gear, LinearLayout.LayoutParams((44 * dp).toInt(), (44 * dp).toInt()))
+            addView(arrow, LinearLayout.LayoutParams((44 * dp).toInt(), (44 * dp).toInt()))
         }
         // 提案の行: 「提案」+ 札を横に (はみ出したら横に動かせる)。打ち間違いの直しは左寄せ、ほかは右寄せ
         val sRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -265,6 +271,13 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
             visibility = suggHidden()
             addView(sScroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
+        val list = CandList(this, theme, listOf(strip, frame), { window }) { tick(); closeCandList() }
+        candList?.close()   // 作り直す前の一覧
+        candList = list
+        gearSlot = gear
+        arrowSlot = arrow
+        // 帯に収まりきらないときだけ印を出す。並べ終わってから決まる
+        b.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> syncArrow(b.width > sc.width || b.height > sc.height) }
         val blk = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(theme.getValue("panelBg"))
@@ -272,6 +285,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
             addView(sBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (34 * dp).toInt()))
             addView(strip)
             addView(frame)
+            addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0))
         }
         val r = FrameLayout(this)
         if (floating) {
@@ -980,8 +994,42 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         scroll?.scrollTo(0, 0)
     }
 
+    /** ⚙ の場所に出す物: 打っている間は一覧を開く印 (全部の候補が見えていれば何も出さない)、ほかは ⚙ */
+    private fun syncArrow(more: Boolean) {
+        val typing = input.inputState != InputHandler.InputState.IDLE
+        gearSlot?.visibility = if (typing) View.GONE else View.VISIBLE
+        arrowSlot?.visibility = if (!typing) View.GONE else if (more) View.VISIBLE else View.INVISIBLE
+    }
+
+    private fun closeCandList() {
+        if (candList?.isOpen != true) return
+        candList?.close()
+        render()
+    }
+
+    // 開いたまま隠れると、「戻る」を受け取る登録が残ってしまう
+    override fun onWindowHidden() {
+        candList?.close()
+        super.onWindowHidden()
+    }
+
+    // 戻る: キーボードではなく一覧だけ閉じる。閉じるのは離したとき (押したときに閉じると、離したときの分でキーボードまで閉じる)
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean =
+        (keyCode == android.view.KeyEvent.KEYCODE_BACK && candList?.isOpen == true) || super.onKeyDown(keyCode, event)
+
+    override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent?): Boolean {
+        if (keyCode != android.view.KeyEvent.KEYCODE_BACK || candList?.isOpen != true) return super.onKeyUp(keyCode, event)
+        closeCandList()
+        return true
+    }
+
     override fun render() {
-        val b = bar ?: return
+        if (input.inputState == InputHandler.InputState.IDLE) {
+            candList?.close()
+            syncArrow(false)
+        }
+        val list = candList?.takeIf { it.isOpen }   // 開いている間は、帯の代わりに一覧に並べる
+        val b = list?.row ?: bar ?: return
         val sub = input.subMode
         // 記号の一覧を開いた時だけ「最近使った記号」の並びを決め直す (HarmonyOS 版 SymbolView.aboutToAppear と同じ)
         if (sub == InputHandler.SubMode.SYMBOL && lastSub != InputHandler.SubMode.SYMBOL) recent.snapshot()
@@ -1106,6 +1154,7 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
             }
         }
         b.removeAllViews()
+        val predTo = chips.size - (if (freshClip == null) 1 else 0)   // 何も打っていないときの予測の終わり (後ろに「貼り付け」が付くことがある)
         // 候補のチップ (提案を除く) が何番目の候補か。長押しの「候補から削除」用 (HarmonyOS 版と同じ)
         val candAt = HashMap<Int, Int>()
         if (input.inputState != InputHandler.InputState.IDLE) {
@@ -1150,9 +1199,13 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
                     compoundDrawablePadding = (4 * dp).toInt()
                 }
                 setPadding((12 * dp).toInt(), 0, (12 * dp).toInt(), 0)
-                gravity = Gravity.CENTER_VERTICAL
+                gravity = if (list != null) Gravity.CENTER else Gravity.CENTER_VERTICAL
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END   // 幅より長い候補 (折り返しの帯と一覧)
+                if (input.inputState != InputHandler.InputState.IDLE || i in predTo - input.predictions.size until predTo) tag = CandRow.WORD
                 setOnClickListener {
                     tick()
+                    candList?.close()
                     c.second()
                 }
                 candIndex?.let { ci ->
@@ -1179,47 +1232,13 @@ class KkcIme : InputMethodService(), InputHandler.Host, MenuView.Host, VoicePane
         // 選んでいる候補が見えるように
         if (sel >= 0) b.post {
             b.getChildAt(sel)?.let {
-                when (val sv = scroll) {
+                when (val sv = list?.scroll ?: scroll) {
                     is android.widget.ScrollView -> sv.smoothScrollTo(0, it.top)
                     is HorizontalScrollView -> sv.smoothScrollTo(maxOf(0, it.left - (40 * dp).toInt()), 0)
                     else -> {}
                 }
             }
         }
-        else scroll?.scrollTo(0, 0)
-    }
-}
-
-/** 候補を折り返して何行かに並べる (issue #96)。子は横に詰め、幅を超えたら次の行へ */
-private class WrapRow(ctx: android.content.Context) : LinearLayout(ctx) {
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val w = MeasureSpec.getSize(widthMeasureSpec)
-        var x = 0
-        var y = 0
-        var rowH = 0
-        for (i in 0 until childCount) {
-            val c = getChildAt(i)
-            val lp = c.layoutParams
-            val hSpec = if (lp.height > 0) MeasureSpec.makeMeasureSpec(lp.height, MeasureSpec.EXACTLY) else MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
-            c.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.AT_MOST), hSpec)
-            if (x > 0 && x + c.measuredWidth > w) { x = 0; y += rowH; rowH = 0 }
-            x += c.measuredWidth
-            rowH = maxOf(rowH, c.measuredHeight)
-        }
-        setMeasuredDimension(w, y + rowH)
-    }
-
-    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        val w = r - l
-        var x = 0
-        var y = 0
-        var rowH = 0
-        for (i in 0 until childCount) {
-            val c = getChildAt(i)
-            if (x > 0 && x + c.measuredWidth > w) { x = 0; y += rowH; rowH = 0 }
-            c.layout(x, y, x + c.measuredWidth, y + c.measuredHeight)
-            x += c.measuredWidth
-            rowH = maxOf(rowH, c.measuredHeight)
-        }
+        else if (list == null) scroll?.scrollTo(0, 0)
     }
 }
