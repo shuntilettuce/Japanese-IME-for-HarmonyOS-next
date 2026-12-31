@@ -1,6 +1,7 @@
 #include "layout_import.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <map>
 #include <set>
 #include <vector>
@@ -107,7 +108,8 @@ struct Entry { std::string key; u16 value; bool romaji = false; };
 
 class Builder {
 public:
-    std::string name, url, version;
+    std::string name, url, version, author, kind;   // kind: [配列] の 種類= (ローマ字・英字。書いていなければ字から決める)
+    bool base_empty = false;                          // [配列] の 元のローマ字=使わない
     std::vector<Entry> entries;
     std::set<std::string> seen;
 
@@ -133,7 +135,10 @@ public:
         }
     }
 
+    std::string spellings;   // ローマ字の綴りの表 (Google 日本語入力のローマ字テーブルを表の行にしたもの)
+
     bool finish(const std::string& fallback, const std::string& format, LayoutImport& out, std::string& err) {
+        if (kind == "ローマ字" || !spellings.empty()) return finish_romaji(fallback, format, out, err);
         bool kana = false, multi = false, chord = false;
         int romaji = 0;
         for (auto& e : entries) {
@@ -141,7 +146,7 @@ public:
             for (char16_t c : e.value)
                 if ((c >= 0x3041 && c <= 0x30FA) || c == 0x309B || c == 0x309C || c == 0xE000 || c == 0xE001) kana = true;
         }
-        const bool letters = !kana && romaji > 0 && !multi;   // 英字だけを置き換える配列 (Dvorak など): 字をローマ字に流す
+        const bool letters = kind == "英字" || (!kana && romaji > 0 && !multi);   // 英字だけを置き換える配列 (Dvorak など): 字をローマ字に流す
         std::string body;
         int n = 0;
         Romaji rom;
@@ -169,9 +174,34 @@ public:
         if (!version.empty()) nm += " (" + version + ")";
         std::string head = "#! name " + nm + "\n";
         head += std::string("#! kind ") + (letters ? "letters" : chord ? "chord" : "kana") + "\n";
+        if (!author.empty()) head += "#! author " + author + "\n";
         if (!url.empty()) head += "#! url " + url + "\n";
         head += "# " + format + " の配列定義ファイルから読み込んだ\n";
         out.tsv = head + body;
+        out.rows = n;
+        return true;
+    }
+
+    // ローマ字の配列: 綴りの表 + キーの読み替え (面に書いた英字・記号)
+    bool finish_romaji(const std::string& fallback, const std::string& format, LayoutImport& out, std::string& err) {
+        std::string keys;
+        int n = 0;
+        for (auto& e : entries) {
+            if (e.key.find('+') != std::string::npos || e.key.find('>') != std::string::npos) continue;
+            keys += e.key + "\t" + to_utf8(e.value) + "\n";
+            n++;
+        }
+        for (char c : spellings) n += c == '\n';
+        if (n == 0) {
+            err = "綴りもキーの読み替えもありません";
+            return false;
+        }
+        std::string head = "#! name " + (name.empty() ? fallback : name) + (version.empty() ? "" : " (" + version + ")") + "\n#! kind romaji\n";
+        if (!author.empty()) head += "#! author " + author + "\n";
+        if (!url.empty()) head += "#! url " + url + "\n";
+        if (base_empty) head += "#! base empty\n";
+        head += "# " + format + " の配列定義ファイルから読み込んだ\n";
+        out.tsv = head + spellings + (keys.empty() ? "" : "#! keys\n" + keys);
         out.rows = n;
         return true;
     }
@@ -184,15 +214,25 @@ u16 cell_value(std::string raw, bool yab, bool& romaji) {
     romaji = false;
     raw = trim(raw);
     if (raw.empty()) return u16();
-    if (raw[0] == '\'' || raw[0] == '"') {   // そのまま出す字。後ろに 左・入 などの打鍵が続いてよい ('「」'左)
-        const size_t e = raw.find(raw[0], 1);
-        if (e == std::string::npos) return u16();
-        u16 v = from_utf8(raw.substr(1, e - 1));
-        for (char16_t c : from_utf8(raw.substr(e + 1))) {
+    if (raw[0] == '\'' || raw[0] == '"') {   // そのまま出す字。打鍵 (左・入 など) と交互に並べてよい ('「」'左・'」'入入'「'入)
+        u16 v;
+        size_t i = 0;
+        while (i < raw.size()) {
+            const char q = raw[i];
+            if (q == '\'' || q == '"') {
+                const size_t e = raw.find(q, i + 1);
+                if (e == std::string::npos) return u16();
+                v += from_utf8(raw.substr(i + 1, e - i - 1));
+                i = e + 1;
+                continue;
+            }
+            size_t n = 1;   // UTF-8 の 1 字
+            while (i + n < raw.size() && (uint8_t(raw[i + n]) & 0xC0) == 0x80) n++;
             bool r2 = false;
-            const u16 cmd = cell_value(to_utf8(u16(1, c)), true, r2);
+            const u16 cmd = cell_value(raw.substr(i, n), true, r2);
             if (cmd.empty() || cmd[0] != u'{') return u16();
             v += cmd;
+            i += n;
         }
         return v;
     }
@@ -328,6 +368,9 @@ bool parse_yab(const std::vector<std::string>& ls, Builder& b) {
             if (k == "名称") b.name = v;
             else if (k == "URL") b.url = v;
             else if (k == "バージョン") b.version = v;
+            else if (k == "作者") b.author = v;
+            else if (k == "種類") b.kind = v;
+            else if (k == "元のローマ字") b.base_empty = v == "使わない";
             continue;
         }
         if (l[0] == '<' || l[0] == '{') {   // 文字キーの同時打鍵: <k> の後の面は k と一緒に押す。<j><k> は 3 つ、<d k> はどちらか
@@ -426,6 +469,17 @@ bool parse_dvorakj(std::string t, Builder& b, std::string& err) {
 }
 
 // ---- Google 日本語入力のローマ字テーブル
+std::string romaji_lines(const std::vector<std::string>& ls) {
+    std::string body;
+    for (auto& l : ls) {
+        if (l.empty()) continue;
+        auto cols = split_cells(l, '\t');
+        if (cols.size() < 2 || cols[0].empty() || cols[1].empty()) continue;
+        body += cols[0] + "\t" + cols[1] + "\n";   // 残す字 (3 つ目) は使わない: 子音を重ねた「っ」は元の表の決まりで出る
+    }
+    return body;
+}
+
 bool parse_romaji_table(const std::vector<std::string>& ls, LayoutImport& out, const std::string& name) {
     std::string body;
     int n = 0;
@@ -485,6 +539,29 @@ bool import_layout(const std::string& text0, const std::string& name, LayoutImpo
     if (nonempty && tabbed * 5 >= nonempty * 4 && parse_romaji_table(ls, out, name)) return true;
     err = "読める形式ではありません (やまぶき・紅皿の .yab・.bnz、DvorakJ の配列、Google 日本語入力のローマ字テーブル)";
     return false;
+}
+
+bool load_layout_files(const std::function<bool(const std::string& file, std::string& text)>& read, const std::string& name,
+                       std::string& tsv) {
+    for (const std::string base : {"layout_" + name, name}) {
+        std::string bnz, txt, err;
+        if (read(base + ".bnz", bnz)) {
+            read(base + ".txt", txt);
+            LayoutImport r;
+            if (import_layout_pair(bnz, txt, name, r, err)) { tsv = r.tsv; return true; }
+        }
+        if (read(base + ".tsv", tsv)) return true;
+    }
+    return false;
+}
+
+bool import_layout_pair(const std::string& bnz, const std::string& romaji, const std::string& name, LayoutImport& out, std::string& err) {
+    out = LayoutImport();
+    Builder b;
+    parse_yab(lines_of(starts(bnz, "\xEF\xBB\xBF") ? bnz.substr(3) : bnz), b);
+    b.spellings = romaji_lines(lines_of(starts(romaji, "\xEF\xBB\xBF") ? romaji.substr(3) : romaji));
+    out.format = "yab";
+    return b.finish(name, "やまぶき・紅皿", out, err);
 }
 
 }  // namespace shunti

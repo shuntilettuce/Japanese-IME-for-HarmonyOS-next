@@ -1,0 +1,10 @@
+﻿;gACT10 (QWERTY の ACT)
+;作者の Google 日本語入力用の表 gACT10.dat (2010.12) の「入力・出力・次の入力」を、打つキーの列 → かな に開いたもの
+;ふつうのローマ字の表は使わない (#! base empty)。キーは QWERTY のまま
+
+[配列]
+名称=gACT10 (QWERTY の ACT)
+URL=http://www1.vecceed.ne.jp/~bemu/gact/gact10_doc.html
+作者=木村清
+種類=ローマ字
+元のローマ字=使わない

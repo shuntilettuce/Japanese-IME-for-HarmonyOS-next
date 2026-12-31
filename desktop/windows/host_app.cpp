@@ -14,6 +14,7 @@
 
 #include "../core/composer_wire.h"
 #include "../core/layout.h"
+#include "../core/layout_import.h"
 #include "composer_api.h"
 #include "globals.h"
 #include "host_proto.h"
@@ -60,10 +61,10 @@ struct Session {
         layout_name = name;
         layout = Layout();
         if (name.empty()) return;
-        const std::wstring file = L"layout_" + std::wstring(name.begin(), name.end()) + L".tsv";
         for (const auto& dir : {user_dir(), module_dir()}) {   // 自分で足した配列 (設定のフォルダ) が先
-            std::string t;
-            if (read_file(dir / file, t) && layout.load(t)) return;
+            std::string t;   // layout_<名前>.bnz (+ .txt)、無ければ古い形の .tsv
+            auto rd = [&](const std::string& f, std::string& out) { return read_file(dir / std::wstring(f.begin(), f.end()), out); };
+            if (load_layout_files(rd, name, t) && layout.load(t)) return;
         }
     }
 

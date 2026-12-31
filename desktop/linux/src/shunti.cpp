@@ -267,11 +267,12 @@ void ShuntiState::useLayout(const std::string& name) {
     layout_timer_.reset();
     composer_.reset_romaji();
     if (name.empty() || name == "none") return;
-    // 自分で足した配列 (~/.local/share/shunti-ime/layout_<名前>.tsv) が先、次に配った表
+    // 自分で足した配列 (~/.local/share/shunti-ime/layout_<名前>.bnz・.tsv) が先、次に配った表 (<名前>.bnz と、ローマ字系は .txt)
     std::vector<fs::path> dirs = {user_dir(), "/usr/share/shunti-ime/layouts", "/usr/local/share/shunti-ime/layouts"};
     for (auto& d : dirs) {
         std::string t;
-        if ((read_file(d / ("layout_" + name + ".tsv"), t) || read_file(d / (name + ".tsv"), t)) && layout_.load(t)) break;
+        auto rd = [&](const std::string& f, std::string& out) { return read_file(d / f, out); };
+        if (load_layout_files(rd, name, t) && layout_.load(t)) break;
     }
     if (layout_.loaded() && layout_.kind() == Layout::Kind::Romaji) {
         composer_.set_romaji_extended(true);

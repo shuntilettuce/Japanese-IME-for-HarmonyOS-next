@@ -1,0 +1,10 @@
+﻿;TUINAZIK
+;AZIK (木村清) を基にした拡張ローマ字。TuinazooKey (MIT License) の表から作る
+;TuinazooKey の romaji_tables.tsv の #tuinazik から生成 (desktop/tools/layout_gen/gen_tuinazik.py)
+;打てない全角のキー・azooKey の書き方 ({any character}・{composition-separator})・キャラクター名を含む略語のキーは入れない
+
+[配列]
+名称=TUINAZIK
+URL=https://kisaragi-an.com/tuinazik.html
+作者=如月ついな (with 大辺璃 紗季)
+種類=ローマ字

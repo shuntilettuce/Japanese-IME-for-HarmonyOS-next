@@ -13,8 +13,8 @@ $files = 'install.bat', 'uninstall.bat', 'install.ps1', 'README.txt', 'LICENSE.t
          'kkc_model_pure.bin', 'kkc_lex_clean.bin', 'kkc_variants_clean.tsv',
          'shunti_host.exe', 'shunti_voice.exe', 'shunti_host_arm64.exe', 'shunti_voice_arm64.exe', 'voice_e3.bin', 'voice_xs3l0.bin', 'voice_hear_ops.tsv', 'voice_variants.tsv'   # 0.8.4: 常駐のプロセスと声の入力 (ES4 int8 + XS4L BD)
 foreach ($f in $files) { Copy-Item (Join-Path $dist $f) (Join-Path $stage $f) }
-# キー配列の表 (install.ps1 が layout_*.tsv を全部写す)
-Get-ChildItem -LiteralPath $dist -Filter 'layout_*.tsv' -File | Copy-Item -Destination $stage
+# キー配列の表 (install.ps1 が layout_*.bnz・.txt を全部写す)
+Get-ChildItem -LiteralPath $dist -Filter 'layout_*' -File | Where-Object { $_.Extension -in '.bnz', '.txt', '.tsv' } | Copy-Item -Destination $stage
 $zip = Join-Path $Out "$name.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path $stage -DestinationPath $zip -CompressionLevel Optimal

@@ -20,7 +20,7 @@ set(CORE ${ROOT}/desktop/core)
 
 add_library(shunti MODULE
   src/shunti.cpp
-  ${CORE}/text.cpp ${CORE}/romaji.cpp ${CORE}/store.cpp ${CORE}/settings.cpp ${CORE}/converter.cpp ${CORE}/style.cpp ${CORE}/release_info.cpp ${CORE}/composer.cpp ${CORE}/unknown_words.cpp ${CORE}/flow.cpp ${CORE}/layout.cpp ${CORE}/typo_alts.cpp ${CORE}/datetime.cpp ${CORE}/rephrase.cpp
+  ${CORE}/text.cpp ${CORE}/romaji.cpp ${CORE}/store.cpp ${CORE}/settings.cpp ${CORE}/converter.cpp ${CORE}/style.cpp ${CORE}/release_info.cpp ${CORE}/composer.cpp ${CORE}/unknown_words.cpp ${CORE}/flow.cpp ${CORE}/layout.cpp ${CORE}/layout_import.cpp ${CORE}/typo_alts.cpp ${CORE}/datetime.cpp ${CORE}/rephrase.cpp
   ${ROOT}/entry/src/main/cpp/engine.cpp ${ROOT}/entry/src/main/cpp/glide.cpp ${ROOT}/entry/src/main/cpp/glide_nn.cpp)
 target_include_directories(shunti PRIVATE ${ROOT}/entry/src/main/cpp)
 target_link_libraries(shunti PRIVATE Fcitx5::Core Fcitx5::Module::Clipboard Threads::Threads)
@@ -31,8 +31,8 @@ configure_file(shunti-addon.conf.in ${CMAKE_CURRENT_BINARY_DIR}/shunti-addon.con
 install(TARGETS shunti DESTINATION "${FCITX_INSTALL_ADDONDIR}")
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/shunti-addon.conf RENAME shunti.conf DESTINATION "${FCITX_INSTALL_PKGDATADIR}/addon")
 install(FILES shunti.conf DESTINATION "${FCITX_INSTALL_PKGDATADIR}/inputmethod")
-# キー配列の表 (Windows 版と同じ desktop/layouts/*.tsv)
-file(GLOB LAYOUTS ${ROOT}/desktop/layouts/*.tsv)
+# キー配列の表 (Windows 版と同じ desktop/layouts/*.bnz と、ローマ字系は *.txt)
+file(GLOB LAYOUTS ${ROOT}/desktop/layouts/*.bnz ${ROOT}/desktop/layouts/*.txt)
 install(FILES ${LAYOUTS} DESTINATION "${CMAKE_INSTALL_DATADIR}/shunti-ime/layouts")
 # ユーザー辞書の編集 (shunti-ime-dict、Qt。Fcitx5 の設定アプリと同じ Qt 6)
 find_package(Qt6 REQUIRED COMPONENTS Widgets)

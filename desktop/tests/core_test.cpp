@@ -99,6 +99,20 @@ static u16 segs_of(const View& v) {
     return o;
 }
 
+// 同梱の配列 (desktop/layouts の <名前>.bnz と .txt) を表に直して読む。name は古い形の名前 (dvorak.tsv) でもよい
+static std::string layout_text(const fs::path& dir, std::string name) {
+    if (name.size() > 4 && name.compare(name.size() - 4, 4, ".tsv") == 0) name.resize(name.size() - 4);
+    std::string t;
+    auto rd = [&](const std::string& f, std::string& out) {
+        std::ifstream in(dir / f, std::ios::binary);
+        if (!in) return false;
+        out.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        return true;
+    };
+    shunti::load_layout_files(rd, name, t);
+    return t;
+}
+
 int main(int argc, char** argv) {
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
@@ -455,18 +469,16 @@ int main(int argc, char** argv) {
         }
         int n_layouts = 0;
         for (auto& de : fs::directory_iterator(dir)) {   // 同梱の配列が全部読めること
-            if (de.path().extension() != ".tsv") continue;
+            if (de.path().extension() != ".bnz") continue;
             n_layouts++;
-            std::ifstream in(de.path(), std::ios::binary);
-            std::string t((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            const std::string t = layout_text(dir, de.path().stem().string());
             Layout x;
             std::string e;
             if (!x.load(t, &e)) { printf("FAIL layout %s: %s\n", de.path().filename().string().c_str(), e.c_str()); failures++; }
         }
         printf("     layouts: %d 個\n", n_layouts);
         {   // AZIK (kind romaji): キーは読み替えず、ローマ字の表に綴りを足す
-            std::ifstream in(dir / "azik.tsv", std::ios::binary);
-            std::string t((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            const std::string t = layout_text(dir, "azik");
             Layout A;
             A.load(t);
             if (A.kind() != Layout::Kind::Romaji || A.handles("k") || A.romaji_pairs().size() < 400) { printf("FAIL azik layout\n"); failures++; }
@@ -493,8 +505,7 @@ int main(int argc, char** argv) {
         }
         {   // ACT・DvorakJP・SKY・gACT10 (kind romaji + キーの読み替え・元の表なし。例は作者の解説書から)
             auto load = [&](const char* name) {
-                std::ifstream in(dir / name, std::ios::binary);
-                std::string t((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                const std::string t = layout_text(dir, name);
                 Layout x;
                 if (!x.load(t)) { printf("FAIL %s load\n", name); failures++; }
                 return x;
@@ -1563,8 +1574,7 @@ int main(int argc, char** argv) {
         // Dvorak で隣の物理キーを打った (ふつうのローマ字の直しは QWERTY の隣を見るので直せない)
         fs::path ldir = fs::path(argv[1]).parent_path() / ".." / ".." / ".." / ".." / ".." / "desktop" / "layouts";
         auto load_layout = [&](const char* name) {
-            std::ifstream in(ldir / name, std::ios::binary);
-            std::string t((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            const std::string t = layout_text(ldir, name);
             Layout x;
             if (!x.load(t)) { printf("FAIL %s load\n", name); failures++; }
             return x;

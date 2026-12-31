@@ -12,6 +12,7 @@
 
 #include "../core/composer.h"
 #include "../core/layout.h"
+#include "../core/layout_import.h"
 #include "../core/shortcut.h"
 #include <set>
 #include "cand_window.h"

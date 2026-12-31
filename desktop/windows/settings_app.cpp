@@ -1417,7 +1417,7 @@ const std::vector<Keymap>& keymaps() {
     static const std::vector<Keymap> KEYMAPS = {{"msime", L"MS-IME"}, {"atok", L"ATOK"}, {"kotoeri", T(17)}};
     return KEYMAPS;
 }
-// キー配列: 置いてある layout_<id>.tsv を全部 (設定のフォルダ → インストール先)。名前・作者・公式ページは表の #! の行から
+// キー配列: 置いてある layout_<id>.bnz・.tsv を全部 (設定のフォルダ → インストール先)。名前・作者・公式ページは表の #! の行から
 struct LayoutEntry { std::string id; std::wstring name, note; bool thumbs = false; };   // thumbs: 親指シフトの配列 (表に lthumb・rthumb がある)
 HWND g_lgroup = nullptr, g_lthumb_label = nullptr, g_lother = nullptr;
 HWND g_alist = nullptr, g_agroup = nullptr;   // 詳細設定のソフトごとの日本語入力の欄   // 詳細設定のキー配列の欄 (並べ直す部品)
@@ -1433,14 +1433,16 @@ void load_layouts() {
         std::error_code ec;
         for (auto& de : std::filesystem::directory_iterator(dir, ec)) {
             const std::wstring fn = de.path().filename().wstring();
-            if (fn.size() < 12 || fn.compare(0, 7, L"layout_") != 0 || de.path().extension() != L".tsv") continue;
+            const std::wstring ext = de.path().extension().wstring();
+            if (fn.size() < 12 || fn.compare(0, 7, L"layout_") != 0 || (ext != L".tsv" && ext != L".bnz")) continue;
             const std::wstring idw = fn.substr(7, fn.size() - 11);
             const std::string id(idw.begin(), idw.end());
             bool dup = false;
             for (auto& f : found) dup = dup || f.id == id;
             if (dup) continue;   // 設定のフォルダに同じ名前があればそちら
-            std::string t;
-            if (!read_file(de.path(), t)) continue;
+            std::string t;   // .bnz (+ .txt) は表に直してから名前などを読む
+            auto rd = [&](const std::string& f, std::string& out) { return read_file(dir / std::wstring(f.begin(), f.end()), out); };
+            if (!load_layout_files(rd, id, t)) continue;
             LayoutEntry e{id, idw, L""};
             std::wstring author, url;
             size_t i = 0;
@@ -1643,10 +1645,27 @@ void layout_add() {
         id += (id.empty() ? "" : "_") + std::string(hex);
     }
     id = "my_" + id;
-    std::ofstream o(g_dir / (L"layout_" + std::wstring(id.begin(), id.end()) + L".tsv"), std::ios::binary);
-    o << imp.tsv;
-    o.close();
-    if (!o) {
+    // できるだけ広く使われている形のまま置く: やまぶき・紅皿は .bnz、ローマ字テーブルは .txt (名前を書いた .bnz と組)。
+    // DvorakJ は書き直す処理がまだ無いので shunti IME の表 (.tsv)。同じ名前の別の形は消す (.bnz が先に読まれるため)
+    const std::wstring base = (g_dir / (L"layout_" + std::wstring(id.begin(), id.end()))).wstring();
+    std::error_code rm;
+    for (const wchar_t* ext : {L".bnz", L".txt", L".tsv"}) fs::remove(base + ext, rm);
+    auto write = [](const std::wstring& file, const std::string& text) {
+        std::ofstream o(file, std::ios::binary);
+        o << text;
+        o.close();
+        return bool(o);
+    };
+    bool ok;
+    if (imp.format == "yab") {
+        ok = write(base + L".bnz", raw);
+    } else if (imp.format == "romaji") {
+        ok = write(base + L".txt", raw) &&
+             write(base + L".bnz", "[配列]\r\n名称=" + to_utf8(U(stem)) + "\r\n種類=ローマ字\r\n");
+    } else {
+        ok = write(base + L".tsv", imp.tsv);
+    }
+    if (!ok) {
         MessageBoxW(g_adv, T(14), T(13), MB_ICONWARNING);
         return;
     }

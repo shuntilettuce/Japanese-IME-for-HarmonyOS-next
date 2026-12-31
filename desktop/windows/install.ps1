@@ -115,8 +115,8 @@ function Invoke-AdminPart {
     Get-ChildItem -LiteralPath $Dest -Filter '*.old-*' -File -ErrorAction SilentlyContinue | ForEach-Object {
         try { Remove-Item -LiteralPath $_.FullName -Force } catch {}
     }
-    # キー配列の表 (layout_*.tsv) もあれば全部
-    $Layouts = @(Get-ChildItem -LiteralPath $src -Filter 'layout_*.tsv' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+    # キー配列の表 (layout_*.bnz・.txt) もあれば全部
+    $Layouts = @(Get-ChildItem -LiteralPath $src -Filter 'layout_*' -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.bnz', '.txt', '.tsv' } | ForEach-Object { $_.Name })
     $Copy = @($Files + $Layouts + ($Optional | Where-Object { Test-Path -LiteralPath (Join-Path $src $_) }))
     # zip から展開したファイルは「ダウンロード元の確認」が付いていて、写した先で DLL を読み込めないことがある。元と先の両方で Unblock-File する
     Get-ChildItem -LiteralPath $src -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
@@ -141,6 +141,10 @@ function Invoke-AdminPart {
         foreach ($f in @('voice_trie.bin', 'voice_e1.bin', 'voice_e2ph.bin', 'voice_lex_ph.bin', 'voice_xs2l.bin')) {
             $to = Join-Path $Dest $f
             if (($Copy -notcontains $f) -and (Test-Path -LiteralPath $to)) { Remove-OrRetire $to }
+        }
+        # 1.0.4 から配列は .bnz (ローマ字系は .txt も)。前の版の layout_*.tsv で配布物に無いものは消す
+        Get-ChildItem -LiteralPath $Dest -Filter 'layout_*.tsv' -File -ErrorAction SilentlyContinue | ForEach-Object {
+            if ($Copy -notcontains $_.Name) { Remove-OrRetire $_.FullName }
         }
         foreach ($pair in (Get-Pairs)) {
             $p = Invoke-Regsvr $pair

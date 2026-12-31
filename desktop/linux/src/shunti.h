@@ -20,6 +20,7 @@
 #include "../../core/composer.h"
 #include "../../core/converter.h"
 #include "../../core/layout.h"
+#include "../../core/layout_import.h"
 #include "../../core/settings.h"
 #include "../../core/store.h"
 

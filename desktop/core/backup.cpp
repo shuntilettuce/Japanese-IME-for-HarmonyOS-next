@@ -37,7 +37,7 @@ unsigned part_of(const std::string& name) {
     const std::string base = extra ? name.substr(11) : name;
     for (unsigned char c : base) if (c < 0x20 || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') return 0;
     if (extra) return BACKUP_DICT;
-    if (wrapped(name, "layout_", ".tsv")) return BACKUP_SETTINGS;
+    if (wrapped(name, "layout_", ".tsv") || wrapped(name, "layout_", ".bnz") || wrapped(name, "layout_", ".txt")) return BACKUP_SETTINGS;
     if (wrapped(name, "ai_learn_", ".bin")) return BACKUP_AI;
     return 0;
 }

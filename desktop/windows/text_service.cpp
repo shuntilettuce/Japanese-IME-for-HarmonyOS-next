@@ -1495,10 +1495,10 @@ void TextService::layout_load(const std::string& name) {
     layout_ = shunti::Layout();
     layout_down_.clear();
     if (name.empty()) return;
-    const std::wstring file = L"layout_" + std::wstring(name.begin(), name.end()) + L".tsv";
     for (const auto& dir : {user_dir(), module_dir()}) {   // 自分で足した配列 (設定のフォルダ) が先
-        std::string t;
-        if (read_file(dir / file, t) && layout_.load(t)) return;
+        std::string t;   // layout_<名前>.bnz (+ .txt)、無ければ古い形の .tsv
+        auto rd = [&](const std::string& f, std::string& out) { return read_file(dir / std::wstring(f.begin(), f.end()), out); };
+        if (shunti::load_layout_files(rd, name, t) && layout_.load(t)) return;
     }
 }
 
