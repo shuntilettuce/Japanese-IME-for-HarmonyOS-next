@@ -482,7 +482,10 @@ void record() {
     }
     CloseClipboard();
 
-    if (c.kind == TEXT && !c.text.empty()) c.text = rewrite_text(c.text);
+    // 書き換えは shunti IME で打っている窓でだけ。ほかの IME を使っているときは触らない
+    const HWND fg = GetForegroundWindow();
+    const bool ours = fg && GetPropW(GetAncestor(fg, GA_ROOT), L"shunti_ime_on");
+    if (ours && c.kind == TEXT && !c.text.empty()) c.text = rewrite_text(c.text);
     if (!recording_on()) return;
     if (c.kind == TEXT) {
         if (c.text.empty()) return;

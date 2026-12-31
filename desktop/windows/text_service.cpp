@@ -304,11 +304,21 @@ STDMETHODIMP_(ULONG) TextService::Release() {
 
 // ---------------------------------------------------------------- 始まりと終わり
 
+// このスレッドの窓に「shunti IME が働いている」印を付ける・外す。
+// shunti_clip は前面の窓のこの印を見て、ほかの IME で使っているときはクリップボードを書き換えない
+static BOOL CALLBACK mark_window(HWND w, LPARAM on) {
+    if (on) SetPropW(w, L"shunti_ime_on", reinterpret_cast<HANDLE>(1));
+    else RemovePropW(w, L"shunti_ime_on");
+    return TRUE;
+}
+static void mark_thread(bool on) { EnumThreadWindows(GetCurrentThreadId(), mark_window, on ? 1 : 0); }
+
 STDMETHODIMP TextService::Activate(ITfThreadMgr* tm, TfClientId cid) { return ActivateEx(tm, cid, 0); }
 
 STDMETHODIMP TextService::ActivateEx(ITfThreadMgr* tm, TfClientId cid, DWORD) {
     tm_ = tm;
     tm_->AddRef();
+    mark_thread(true);
     cid_ = cid;
 
     // 辞書・モデル・学習の読み込み (Core) と Composer は、最初にキーを打ったときに作る (ensure_composer)。
@@ -357,6 +367,7 @@ STDMETHODIMP TextService::ActivateEx(ITfThreadMgr* tm, TfClientId cid, DWORD) {
     std::string cr;
     const bool rewrite = !read_file(user_dir() / L"clip_rules.json", cr) || cr.find("\"enabled\": false") == std::string::npos;
     clip_wanted_ = st.clip_history || rewrite;
+    if (HWND f = GetFocus()) SetPropW(GetAncestor(f, GA_ROOT), L"shunti_ime_on", reinterpret_cast<HANDLE>(1));   // 後から開いた窓にも印を付ける
     if (clip_wanted_) start_clip_listener();
     return S_OK;
 }
@@ -497,6 +508,7 @@ void TextService::remember_app_open(bool open, bool keep_newer) {
 }
 
 STDMETHODIMP TextService::Deactivate() {
+    mark_thread(false);
     if (tm_) remember_app_open(is_open(), true);   // ソフトの終了・IME の切り替え: このソフトでの状態を覚える (次に起動したとき戻す)
     focus_wait_stop();
     finish_composition(TF_ES_SYNC);   // 後回しにすると下の composer_.reset() の後に動いて確定できない
