@@ -9,6 +9,8 @@ if /I "%~1"=="arm64" goto arm64
 call "%VCVARS%\vcvars64.bat" >nul || exit /b 1
 rem 縦書きの欄での候補の窓の位置
 call "%~dp0build_vertical_test.bat" || (echo FAIL vertical & exit /b 1)
+rem タスクバーのアイコンの右クリックのメニューの位置
+call "%~dp0build_tray_menu_test.bat" || (echo FAIL tray menu & exit /b 1)
 set ROOT=%~dp0..\..
 set OUT=%~dp0..\build\test
 if not exist "%OUT%" mkdir "%OUT%"

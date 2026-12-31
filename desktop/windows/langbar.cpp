@@ -8,6 +8,7 @@
 #include "globals.h"
 #include "strings.h"
 #include "text_service.h"
+#include "tray_menu.h"
 
 namespace shunti {
 namespace win {
@@ -133,13 +134,6 @@ STDMETHODIMP LangBarButton::GetTooltipString(BSTR* tip) {
     *tip = SysAllocString(ts_ && ts_->is_open() ? T(132) : T(133));
     return *tip ? S_OK : E_OUTOFMEMORY;
 }
-// メニューを出すための見えない窓 (この IME を動かしているスレッドのもの。TrackPopupMenu は同じスレッドの窓が要る)
-HWND menu_owner() {
-    static thread_local HWND h = nullptr;
-    if (!h || !IsWindow(h))
-        h = CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, g_inst, nullptr);
-    return h;
-}
 
 STDMETHODIMP LangBarButton::OnClick(TfLBIClick click, POINT pt, const RECT*) {
     if (click == TF_LBI_CLK_LEFT && ts_) {
@@ -154,10 +148,7 @@ STDMETHODIMP LangBarButton::OnClick(TfLBIClick click, POINT pt, const RECT*) {
     AppendMenuW(m, MF_STRING, 3, T(202));
     AppendMenuW(m, MF_STRING, 4, T(203));
     AppendMenuW(m, MF_STRING, 2, T(134));
-    HWND owner = menu_owner();
-    SetForegroundWindow(owner);   // こうしないと、外をクリックしてもメニューが閉じない
-    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, 0, owner, nullptr);
-    PostMessageW(owner, WM_NULL, 0, 0);
+    const int cmd = track_tray_menu(m, pt, g_inst);
     DestroyMenu(m);
     if (cmd == 1 && ts_) ts_->set_open(!ts_->is_open());
     if (cmd == 2) open_settings();
