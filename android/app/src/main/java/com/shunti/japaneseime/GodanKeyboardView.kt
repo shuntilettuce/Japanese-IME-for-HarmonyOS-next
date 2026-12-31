@@ -37,7 +37,6 @@ class GodanKeyboardView(
     private val hint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = JpFont.get(context) }
     private val rect = RectF()
     private val timers = Handler(Looper.getMainLooper())
-    private var repeating: Runnable? = null
     private val threshold get() = 22 * dp
 
     /** キー 1 つ: 表示・[タップ, 左, 上, 右, 下] の動作 (無い向きはタップ)・縦に何段ぶんか */
@@ -167,8 +166,8 @@ class GodanKeyboardView(
                 haptic()
                 when (activeKey?.acts?.get(0)) {   // 押し続けると繰り返す
                     "bs" -> startRepeat { h.handleBackspace() }
-                    "left" -> startRepeat { h.handleCursorLeft() }
-                    "right" -> startRepeat { h.handleCursorRight() }
+                    "left" -> startRepeat(1) { h.handleCursorLeft() }
+                    "right" -> startRepeat(1) { h.handleCursorRight() }
                 }
                 invalidate()
             }
@@ -228,20 +227,7 @@ class GodanKeyboardView(
         return if (abs(dx) >= abs(dy)) (if (dx > 0) 3 else 1) else (if (dy < 0) 2 else 4)
     }
 
-    private fun startRepeat(action: () -> Unit) {
-        action()
-        val r = object : Runnable {
-            override fun run() {
-                action()
-                timers.postDelayed(this, 90)
-            }
-        }
-        repeating = r
-        timers.postDelayed(r, 450)
-    }
-
-    private fun stopRepeat() {
-        repeating?.let { timers.removeCallbacks(it) }
-        repeating = null
-    }
+    private val repeat = KeyRepeat(timers)
+    private fun startRepeat(most: Int = 2, action: () -> Unit) = repeat.start(most, action)
+    private fun stopRepeat() = repeat.stop()
 }

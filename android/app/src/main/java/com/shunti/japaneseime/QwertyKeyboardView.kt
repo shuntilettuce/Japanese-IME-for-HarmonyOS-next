@@ -42,7 +42,6 @@ class QwertyKeyboardView(
     private var activeId = -1   // 押しているキーの指
     private var laidOut: List<Pair<Key, RectF>> = emptyList()
     private val timers = Handler(Looper.getMainLooper())
-    private var repeating: Runnable? = null
 
     private val kana get() = h.inputMode == InputHandler.InputMode.HIRAGANA
 
@@ -296,8 +295,8 @@ class QwertyKeyboardView(
                 longFired = false
                 when (pressed?.action) {
                     "del" -> startRepeat { h.handleBackspace() }
-                    "left" -> startRepeat { h.handleCursorLeft() }
-                    "right" -> startRepeat { h.handleCursorRight() }
+                    "left" -> startRepeat(1) { h.handleCursorLeft() }
+                    "right" -> startRepeat(1) { h.handleCursorRight() }
                     "symbol" -> armLong("onehand-left")    // 長押しで片手 (左)。もう一度で元に戻る
                     "space" -> armLong("onehand-right")    // 長押しで片手 (右)
                 }
@@ -413,22 +412,9 @@ class QwertyKeyboardView(
         longPress = null
     }
 
-    private fun startRepeat(action: () -> Unit) {
-        action()
-        val r = object : Runnable {
-            override fun run() {
-                action()
-                timers.postDelayed(this, 100)
-            }
-        }
-        repeating = r
-        timers.postDelayed(r, 500)
-    }
-
-    private fun stopRepeat() {
-        repeating?.let { timers.removeCallbacks(it) }
-        repeating = null
-    }
+    private val repeat = KeyRepeat(timers)
+    private fun startRepeat(most: Int = 2, action: () -> Unit) = repeat.start(most, action)
+    private fun stopRepeat() = repeat.stop()
 
     companion object {
         private const val SYM = "sym:"
