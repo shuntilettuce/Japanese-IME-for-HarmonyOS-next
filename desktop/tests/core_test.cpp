@@ -1609,6 +1609,15 @@ int main(int argc, char** argv) {
             if (ms) *ms = spent;
             return s.take_commit();
         };
+        {   // かな入力の数字の段・端のキーも隣として直す (JIS かなの ぬ = 1 の隣は ふ = 2・た = q。ろ = ro の隣は め = /)
+            Layout jk = load_layout("jis_kana.tsv");
+            auto has = [](const std::vector<std::string>& v, const char* k) { return std::find(v.begin(), v.end(), k) != v.end(); };
+            const auto a1 = jk.unit_alts("1"), aro = jk.unit_alts("ro");
+            expect("kana typo 1 next 2", has(a1, "2") && has(a1, "q") ? u"ok" : u"ng", u"ok");
+            expect("kana typo ro next /", has(aro, "/") ? u"ok" : u"ng", u"ok");
+            const auto aq = qwerty_layout().unit_alts("q");   // ローマ字では数字に直さない
+            expect("romaji typo q not 1", !has(aq, "1") && has(aq, "w") ? u"ok" : u"ng", u"ok");
+        }
         Layout dv = load_layout("dvorak.tsv");
         for (const char* typed : {"yorosikuonedaisimasu", "yorosdkuonegaisimasu"}) {   // g (QWERTY の u) の隣の h (d)・i (g) の隣の d (h)
             double ms = 0;

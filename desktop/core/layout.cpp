@@ -495,25 +495,34 @@ std::vector<Layout::Out> Layout::resolve(uint64_t now) {
 // ---------------------------------------------------------------- 打ち間違いの直し (2026-11-15)
 
 namespace {
-// 物理キーの段 (US 配列の位置。数字の段は字を打たない配列が多いので見ない)
-const char* const PHYS_ROWS[] = {"qwertyuiop[]", "asdfghjkl;'", "zxcvbnm,./"};
+// 物理キーの段 (表のキーの名前で。JIS の 106 キーの並び: 数字の段の ¥ = yen、下の段の ろ = ro、Enter の左 = \\)。
+// かな入力や月・ゲタ系の配列は数字の段や端のキーにも字を置くので、そこも隣として見る
+const std::vector<std::vector<std::string>>& phys_rows() {
+    static const std::vector<std::vector<std::string>> R = {
+        {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=", "yen"},
+        {"q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "[", "]"},
+        {"a", "s", "d", "f", "g", "h", "j", "k", "l", ";", "'", "\\"},
+        {"z", "x", "c", "v", "b", "n", "m", ",", ".", "/", "ro"},
+    };
+    return R;
+}
 
 // 隣の物理キー: 同じ段の左右と、上の段の同じ位置と右・下の段の左と同じ位置 (エンジンの QWERTY の隣と同じ決まり)
 std::vector<std::string> phys_neighbors(const std::string& k) {
     std::vector<std::string> out;
-    if (k.size() != 1) return out;
-    for (int r = 0; r < 3; r++) {
-        const std::string row = PHYS_ROWS[r];
-        const size_t j = row.find(k[0]);
-        if (j == std::string::npos) continue;
-        auto put = [&](int rr, long c) {
-            const std::string o = PHYS_ROWS[rr];
-            if (c >= 0 && size_t(c) < o.size()) out.push_back(std::string(1, o[size_t(c)]));
+    const auto& rows = phys_rows();
+    for (size_t r = 0; r < rows.size(); r++) {
+        const auto& row = rows[r];
+        const auto it = std::find(row.begin(), row.end(), k);
+        if (it == row.end()) continue;
+        const long j = long(it - row.begin());
+        auto put = [&](size_t rr, long c) {
+            if (c >= 0 && size_t(c) < rows[rr].size()) out.push_back(rows[rr][size_t(c)]);
         };
-        put(r, long(j) - 1);
-        put(r, long(j) + 1);
-        if (r > 0) { put(r - 1, long(j)); put(r - 1, long(j) + 1); }
-        if (r < 2) { put(r + 1, long(j) - 1); put(r + 1, long(j)); }
+        put(r, j - 1);
+        put(r, j + 1);
+        if (r > 0) { put(r - 1, j); put(r - 1, j + 1); }
+        if (r + 1 < rows.size()) { put(r + 1, j - 1); put(r + 1, j); }
     }
     return out;
 }
@@ -543,7 +552,10 @@ std::u16string Layout::unit_text(const std::string& unit) const {
 std::vector<std::string> Layout::unit_alts(const std::string& unit) const {
     std::vector<std::string> out;
     auto add = [&](const std::string& u) {
-        if (u != unit && !unit_text(u).empty() && std::find(out.begin(), out.end(), u) == out.end()) out.push_back(u);
+        if (u == unit || unit_text(u).empty() || std::find(out.begin(), out.end(), u) != out.end()) return;
+        // ローマ字の配列では、表に無いキーは打ったままの字になる。数字の段・端のキーへの直しは読みを壊すだけなので作らない
+        if (kind_ == Kind::Romaji && !single_.count(u) && u.size() == 1 && !(u[0] >= 'a' && u[0] <= 'z') && u[0] != '-') return;
+        out.push_back(u);
     };
     const size_t gt = unit.find('>');
     if (gt != std::string::npos) {   // 前置シフトの面: 前置なし・別の前置・隣のキー

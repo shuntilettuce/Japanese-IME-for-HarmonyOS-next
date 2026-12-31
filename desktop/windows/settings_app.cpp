@@ -26,6 +26,7 @@
 #include "../core/backup.h"
 #include "../core/clip_rules.h"
 #include "../core/flow.h"
+#include "../core/layout.h"
 #include "../core/settings.h"
 #include "../core/store.h"
 #include "../core/text.h"
@@ -1406,7 +1407,7 @@ void import_words(HWND owner) {
 // 記号ごとの全角/半角・テンキー・候補の数・無変換キー・再変換・プライベート・ローマ字の表・辞書の書き出し
 const wchar_t SYMS[] = L"!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
 enum { ADV_SYM0 = 500, ADV_NUMPAD = 600, ADV_PAGE, ADV_APPOPEN, ADV_PRIVATE, ADV_ROMAJI, ADV_EXPORT, ADV_CLOSE, ADV_TYPOLV, ADV_CTXL, ADV_CTXR,
-       ADV_KEYMAP = 710, ADV_LAYOUT = 711, ADV_LAYOUT_NOTE = 712, ADV_LTHUMBS = 713, ADV_LCONT, ADV_LTAP, ADV_LREP, ADV_RLIST = 720, ADV_RKEY, ADV_RKANA, ADV_RADD, ADV_RDEL, ADV_ALIST = 730, ADV_ATOGGLE, ADV_ADEL, ADV_THEME = 740, ADV_ICON, ADV_STRIP, ADV_THEME_EDIT,
+       ADV_KEYMAP = 710, ADV_LAYOUT = 711, ADV_LAYOUT_NOTE = 712, ADV_LTHUMBS = 713, ADV_LCONT, ADV_LTAP, ADV_LREP, ADV_LADD, ADV_RLIST = 720, ADV_RKEY, ADV_RKANA, ADV_RADD, ADV_RDEL, ADV_ALIST = 730, ADV_ATOGGLE, ADV_ADEL, ADV_THEME = 740, ADV_ICON, ADV_STRIP, ADV_THEME_EDIT,
        ADV_SLIST = 800, ADV_SKEY, ADV_SFUNC, ADV_SADD, ADV_SCHG, ADV_SDEL, ADV_SUP, ADV_SDOWN, ADV_SRESET, ADV_SKIND,
        ADV_DATETOP = 750, ADV_DATEPAREN };
 // キー割り当ての型 (Google 日本語入力 = Mozc の keymap と同じ字)
@@ -1521,8 +1522,8 @@ void adv_layout_relayout(bool resize_window) {
     if (thumb) y += 22;
     place(GetDlgItem(g_adv, ADV_LREP), 24, y, 430, 22, any);
     if (any) y += 24;
-    place(g_lother, 24, y + 2, 440, 20, true);
-    y += 26;
+    place(g_lother, 24, y + 2, 180, 25, true);
+    y += 32;
     place(g_lgroup, 10, g_lgroup_y, 460, y - g_lgroup_y, true);
     // ソフトごとの日本語入力: 右の列のローマ字の表の下 (左の列が変換の欄で長くなり、右下が空いた。ユーザー 2026-11-06)。
     // 一覧は左の列の下端まで伸ばす (最低でも 6 行ほど。64 では 2 行しか見えなかった、ユーザー 2026-10-20)
@@ -1591,6 +1592,44 @@ void adv_save(bool private_clicked = false) {
     if (!save_settings(g_dir / L"settings.json", g_s))
         MessageBoxW(g_adv, T(12), L"shunti IME", MB_ICONWARNING);
 }
+
+// 自分で作った・配られたキー配列の表 (.tsv) を足す: 表として読めるか確かめてから、設定のフォルダに layout_<名前>.tsv で写す
+void layout_add() {
+    wchar_t path[MAX_PATH] = L"";
+    const std::wstring filter = std::wstring(T(420)) + L'\0' + L"*.tsv" + L'\0' + L'\0';
+    OPENFILENAMEW of = {};
+    of.lStructSize = sizeof(of);
+    of.hwndOwner = g_adv;
+    of.lpstrFilter = filter.c_str();
+    of.lpstrFile = path;
+    of.nMaxFile = MAX_PATH;
+    of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&of)) return;
+    std::string t;
+    Layout check;
+    if (!read_file(path, t) || !check.load(t) || !check.loaded()) {
+        MessageBoxW(g_adv, T(419), L"shunti IME", MB_ICONWARNING);
+        return;
+    }
+    std::wstring stem = fs::path(path).stem().wstring();
+    if (stem.compare(0, 7, L"layout_") == 0) stem = stem.substr(7);
+    std::error_code ec;
+    fs::copy_file(path, g_dir / (L"layout_" + stem + L".tsv"), fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+        MessageBoxW(g_adv, T(14), T(13), MB_ICONWARNING);
+        return;
+    }
+    load_layouts();
+    const std::string id(stem.begin(), stem.end());
+    HWND cb = GetDlgItem(g_adv, ADV_LAYOUT);
+    SendMessageW(cb, CB_RESETCONTENT, 0, 0);
+    for (auto& l : g_layouts) SendMessageW(cb, CB_ADDSTRING, 0, LPARAM(l.name.c_str()));
+    g_s.layout = id;
+    SendMessageW(cb, CB_SETCURSEL, WPARAM(layout_index(id)), 0);
+    adv_save();
+    adv_layout_relayout(false);
+}
+
 
 void open_romaji_table() {
     fs::path p = g_dir / L"romaji.tsv";
@@ -2362,6 +2401,7 @@ LRESULT CALLBACK adv_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         else if (id == ADV_ROMAJI) open_romaji_table();
         else if ((id == ADV_LAYOUT || id == ADV_LTHUMBS) && code == CBN_SELCHANGE) { adv_save(); adv_layout_relayout(false); }
         else if ((id == ADV_LCONT || id == ADV_LTAP || id == ADV_LREP) && code == BN_CLICKED) adv_save();
+        else if (id == ADV_LADD && code == BN_CLICKED) layout_add();
         else if (id == ADV_RADD) romaji_add();
         else if (id == ADV_RDEL) romaji_del();
         else if (id == ADV_ATOGGLE) app_toggle();
@@ -2582,7 +2622,7 @@ void create_advanced_controls() {
     make(L"BUTTON", T(67), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 102, 430, 22, ADV_LCONT);
     make(L"BUTTON", T(68), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 124, 430, 22, ADV_LTAP);
     make(L"BUTTON", T(69), BS_AUTOCHECKBOX | WS_TABSTOP, 24, y + 146, 430, 22, ADV_LREP);
-    g_lother = make(L"STATIC", T(70), 0, 24, y + 172, 440, 20, 0);
+    g_lother = make(L"BUTTON", T(418), WS_TABSTOP, 24, y + 172, 180, 25, ADV_LADD);
     make(L"BUTTON", T(71), BS_DEFPUSHBUTTON | WS_TABSTOP, 870, y, 80, 25, ADV_CLOSE);
 
     // ---- 右の列: ショートカットキー・ローマ字の表 ----
