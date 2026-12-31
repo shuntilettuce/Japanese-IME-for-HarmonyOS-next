@@ -2508,11 +2508,9 @@ void Composer::load_cands(size_t i) {
         if (word.size() >= 2 && head != word && std::all_of(word.begin(), word.end(), [](char16_t c) { return is_digit(c) || is_upper(c) || is_lower(c); }) &&
             std::any_of(word.begin(), word.end(), [](char16_t c) { return is_upper(c) || is_lower(c); })) {
             const u16 low = lower(word), known = conv_->latin_word(low);
-            std::vector<u16> forms;
+            // 順位は変えない: 変換の候補の後ろに足すだけ (並べ方は 2027-01-01 時点で検討中)
             for (const u16& x : {word, known, capital(low), low, upper(low)})
-                if (!x.empty()) push_unique(forms, x + s.tail_s);
-            for (auto& x : list) push_unique(forms, x);
-            list.swap(forms);
+                if (!x.empty()) push_unique(list, x + s.tail_s);
         }
     }
     add_brackets(s.reading, list);   // 学習の並べ替えより前に (よく選ぶ括弧が上に来るように)
