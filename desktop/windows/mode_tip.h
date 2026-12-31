@@ -3,6 +3,7 @@
 #pragma once
 #include <windows.h>
 #include "globals.h"
+#include "rounded_tip.h"
 #include "theme_ui.h"
 
 namespace shunti::win::mode_tip {
@@ -10,7 +11,6 @@ namespace shunti::win::mode_tip {
 constexpr UINT_PTR TIMER_HIDE = 1;
 constexpr UINT SHOW_MS = 800;
 inline HWND g_wnd = nullptr;
-inline bool g_open = false;
 
 // 既定のテーマ (auto・light・dark) は 084ca84 の見た目 (Windows の明暗に従う旧来の色と Yu Gothic UI)。
 // custom のときだけ設定の見た目を使う
@@ -23,17 +23,6 @@ inline ThemeStyle current_style(int dpi) {
 
 inline LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_TIMER && w == TIMER_HIDE) { KillTimer(h, TIMER_HIDE); ShowWindow(h, SW_HIDE); return 0; }
-    if (m == WM_PAINT) {
-        PAINTSTRUCT ps;
-        HDC dc = BeginPaint(h, &ps);
-        RECT rc;
-        GetClientRect(h, &rc);
-        const int dpi = GetDeviceCaps(dc, LOGPIXELSY) ? GetDeviceCaps(dc, LOGPIXELSY) : 96;
-        const ThemeStyle st = current_style(dpi);
-        paint_mode_tip_content(dc, rc, g_open, st);
-        EndPaint(h, &ps);
-        return 0;
-    }
     return DefWindowProcW(h, m, w, l);
 }
 
@@ -46,12 +35,11 @@ inline void show(bool open, const RECT* at) {
         wc.lpszClassName = L"shunti_mode_tip";
         wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
         RegisterClassW(&wc);
-        g_wnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, wc.lpszClassName, L"",
+        g_wnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED, wc.lpszClassName, L"",
                                 WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, g_inst, nullptr);
         if (!g_wnd) return;
     }
     user_settings().refresh();
-    g_open = open;
     POINT p;
     if (at) p = {at->left, at->bottom + 4};
     else { GetCursorPos(&p); p.x += 12; p.y += 20; }
@@ -64,9 +52,10 @@ inline void show(bool open, const RECT* at) {
         if (p.y + sz > mi.rcWork.bottom && at) p.y = at->top - sz - 4;
         if (p.y < mi.rcWork.top) p.y = mi.rcWork.top;
     }
-    apply_theme_window(g_wnd, current_style(int(dpi)), false);
-    SetWindowPos(g_wnd, HWND_TOPMOST, p.x, p.y, sz, sz, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    InvalidateRect(g_wnd, nullptr, TRUE);
+    const ThemeStyle st = current_style(int(dpi));
+    present_rounded(g_wnd, p, {sz, sz}, mode_tip_arc(st), st.tip_bg, st.tip_border, st.alpha,
+                    [&](HDC dc, const RECT& rc) { paint_mode_tip_text(dc, rc, open, st); });
+    SetWindowPos(g_wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     SetTimer(g_wnd, TIMER_HIDE, SHOW_MS, nullptr);
 }
 

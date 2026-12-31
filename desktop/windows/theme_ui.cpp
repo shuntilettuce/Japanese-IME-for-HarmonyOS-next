@@ -430,16 +430,22 @@ void paint_key_strip(HDC dc, const RECT& rc, const StripPaint& p, const ThemeSty
     paint_strip_text(dc, rc, p, st, font);
 }
 
+int mode_tip_arc(const ThemeStyle& st) { return std::clamp(st.set.radius, 0, 32) == 8 ? 10 : st.button_radius; }
+
 void paint_mode_tip_content(HDC dc, const RECT& rc, bool open, const ThemeStyle& st) {
     HBRUSH br = CreateSolidBrush(st.tip_bg);
     HPEN pen = CreatePen(PS_SOLID, 1, st.tip_border);
     HGDIOBJ ob = SelectObject(dc, br), op = SelectObject(dc, pen);
-    const int arc = std::clamp(st.set.radius, 0, 32) == 8 ? 10 : st.button_radius;
+    const int arc = mode_tip_arc(st);
     RoundRect(dc, rc.left, rc.top, rc.right, rc.bottom, arc, arc);
     SelectObject(dc, ob);
     SelectObject(dc, op);
     DeleteObject(br);
     DeleteObject(pen);
+    paint_mode_tip_text(dc, rc, open, st);
+}
+
+void paint_mode_tip_text(HDC dc, const RECT& rc, bool open, const ThemeStyle& st) {
     HFONT f = make_font(st, st.tip_face, 20, FW_SEMIBOLD);
     HGDIOBJ of = SelectObject(dc, f);
     SetBkMode(dc, TRANSPARENT);

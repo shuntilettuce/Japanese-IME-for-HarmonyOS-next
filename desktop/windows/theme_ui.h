@@ -118,7 +118,9 @@ void paint_strip_text(HDC dc, const RECT& rc, const StripPaint& p, const ThemeSt
 void paint_key_strip(HDC dc, const RECT& rc, const StripPaint& p, const ThemeStyle& st, HFONT font);
 
 // モードの表示 (あ/A)。地と枠も描く
-void paint_mode_tip_content(HDC dc, const RECT& rc, bool open, const ThemeStyle& st);
+int mode_tip_arc(const ThemeStyle& st);   // 角の円の直径
+void paint_mode_tip_text(HDC dc, const RECT& rc, bool open, const ThemeStyle& st);
+void paint_mode_tip_content(HDC dc, const RECT& rc, bool open, const ThemeStyle& st);   // 見本用 (地と縁も描く)
 
 // 設定の「見た目の編集」の見本: 候補 5 つ (1 つ選んだ)・読みの帯・新語追加・モードの表示
 void paint_theme_preview(HDC dc, const RECT& rc, const ThemeSet& set, bool dark, int dpi);
