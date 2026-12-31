@@ -63,9 +63,9 @@ object SentenceFlow {
         prev = ""
     }
 
-    /** 確定した文字を 1 字消した */
-    fun backspace() {
-        if (buf.isNotEmpty()) buf.setLength(buf.length - 1) else reset()
+    /** 確定した文字を消した。n は消した長さ (絵文字は 1 字でも 2 以上) */
+    fun backspace(n: Int = 1) {
+        if (buf.length >= n) buf.setLength(buf.length - n) else reset()
     }
 
     /** 入力欄に文字が出た (どの経路の確定でも) */

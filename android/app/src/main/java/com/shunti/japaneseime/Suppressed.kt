@@ -25,15 +25,22 @@ object Suppressed {
     fun load(ctx: Context) {
         val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         map.clear()
-        runCatching {
-            val o = JSONObject(p.getString(KEY, "{}") ?: "{}")
-            for (k in o.keys()) {
-                val a = o.optJSONArray(k) ?: continue
-                val l = ArrayList<String>()
-                for (i in 0 until a.length()) a.optString(i).takeIf { it.isNotEmpty() }?.let { l.add(it) }
-                if (k.isNotEmpty() && l.isNotEmpty()) map[k] = l
-            }
+        runCatching { map.putAll(parse(p.getString(KEY, "{}") ?: "{}")) }
+    }
+
+    internal fun addForTest(reading: String, surface: String) { map.getOrPut(reading) { ArrayList() }.add(surface) }
+
+    /** 保存した形 → 読みごとの表記。読み "" (読みを空けて足した表記) の行も残す */
+    internal fun parse(json: String): Map<String, MutableList<String>> {
+        val out = LinkedHashMap<String, MutableList<String>>()
+        val o = JSONObject(json)
+        for (k in o.keys()) {
+            val a = o.optJSONArray(k) ?: continue
+            val l = ArrayList<String>()
+            for (i in 0 until a.length()) a.optString(i).takeIf { it.isNotEmpty() }?.let { l.add(it) }
+            if (l.isNotEmpty()) out[k] = l
         }
+        return out
     }
 
     private fun save(ctx: Context) {
@@ -67,6 +74,9 @@ object Suppressed {
         val kept = cands.filter { c -> (list == null || c !in list) && (any == null || any.none { it.isNotEmpty() && c.contains(it) }) }
         return if (kept.isNotEmpty()) kept else listOf(reading)
     }
+
+    /** reading の候補として surface を出さないことになっているか */
+    fun hidden(reading: String, surface: String): Boolean = filter(reading, listOf(surface)).firstOrNull() != surface
 
     /** 予測など読みの決まっていない並び: 読みを空けて足した表記を含むものだけ外す */
     fun filterAny(xs: List<String>): List<String> {

@@ -4,6 +4,13 @@ import java.util.Calendar
 
 object BunsetsuExtras {
     /**
+     * 確定する候補。候補を選んでいる間は選んでいるもの、入力中は 1 位の変換。
+     * 決まり文句の予測 (phrase) は先頭に出すが、打っていない言葉が付くので、押して選んだときだけ確定する (PC 版と同じ)
+     */
+    fun candidateToCommit(cands: List<String>, selecting: Boolean, index: Int, phrase: String): String? =
+        if (selecting) cands.getOrNull(index) else cands.firstOrNull { it != phrase } ?: cands.firstOrNull()
+
+    /**
      * 辞書の長い複合語 (自然言語処理・日本語入力システム) を、辞書の語の組み合わせで文節に分ける (PC 版 Composer::split_compounds と同じ決まり。
      * ユーザー 2026-12-25)。表記はそのまま (つないだ表記が元と同じ分け方だけ)。対象は表記が漢字・カタカナだけで読みが 4 字以上の語。
      * 欠片の表記はどれも 2 字以上、カタカナの続きの途中では切らない。その中で欠片が多いほどよい。分けられなければ null
@@ -49,6 +56,18 @@ object BunsetsuExtras {
 
     fun withSuffix(forms: List<String>, suffix: String): List<String> =
         if (suffix.isEmpty()) forms else forms.map { it + suffix }
+
+    /**
+     * 日付・時刻の形を at 番目から 1 つおきに混ぜる。続けて並べると形の多い日付がほかの表記を後ろへ押し出す (PC 版の日付の提案と同じ)
+     */
+    fun mixDates(list: MutableList<String>, dates: List<String>, at: Int) {
+        var pos = at
+        for (d in dates) {
+            if (d in list) continue
+            list.add(minOf(pos, list.size), d)
+            pos += 2
+        }
+    }
 
     fun isDateOrNumber(head: String, tail: String, text: String, now: Calendar): Boolean {
         if (tail.isEmpty()) {

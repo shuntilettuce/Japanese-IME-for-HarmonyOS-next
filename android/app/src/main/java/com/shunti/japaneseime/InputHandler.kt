@@ -836,7 +836,7 @@ class InputHandler(
             commitBunsetsu()
             return
         }
-        val text = candidates.getOrNull(selectedCandidateIndex)
+        val text = BunsetsuExtras.candidateToCommit(candidates, inputState == InputState.SELECTING, selectedCandidateIndex, livePhrase)
         if (text.isNullOrEmpty()) {
             commitPending()
             return
@@ -1145,6 +1145,10 @@ class InputHandler(
         val ai = host.ai ?: return
         if (composingText.isEmpty()) return
         splitBunsetsu(ai, composingText)
+        // 文節の最初の表記は変換の 1 位のままなので、削除した候補なら残った候補の先頭に替える (替えないと、そのまま確定される)
+        for (i in bSegs.indices) {
+            if (Suppressed.hidden(bSegs[i], bChosen[i])) bChosen[i] = Suppressed.filter(bSegs[i], bunsetsuCandidates(i)).first()
+        }
         conversionEnd = 0
         suggestions = emptyList()
         typoTop = ""
@@ -1220,9 +1224,8 @@ class InputHandler(
         fun addUnique(s: String) {
             if (s !in out) out.add(s)
         }
-        fun addAt(s: String, nonLearn: Boolean = false) {
-            if (s !in out) out.add(minOf(insAt, out.size), s)
-            if (nonLearn) nonLearning.add(s)
+        fun addAt(s: String) {
+            if (s !in out) out.add(minOf(insAt++, out.size), s)
         }
         r?.cands?.forEach { if (renderable(it)) addUnique(it) }
         addUnique(seg)
@@ -1235,14 +1238,18 @@ class InputHandler(
         for ((reading, suffix) in unknownReadings) {
             for (u in UnknownWordLearner.candidates(reading)) addAt(u + suffix)
         }
-        // 日付・時刻と数字の書き換えは 1 位のすぐ後ろに。頭の読みに付属語をつなげて出す (今日の -> 12月25日の)
+        // 数字の書き換えは 1 位のすぐ後ろに、日付・時刻はその後ろに 1 つおきに。頭の読みに付属語をつなげて出す (今日の -> 12月25日の)
         val now = Calendar.getInstance()
-        for (d in BunsetsuExtras.withSuffix(DateTimePredictor.predict(head, now) + NumberFormatter.predict(head), tail)) {
-            addAt(d, true)
-        }
+        val numbers = ArrayList(BunsetsuExtras.withSuffix(NumberFormatter.predict(head), tail))
+        val dates = ArrayList(BunsetsuExtras.withSuffix(DateTimePredictor.predict(head, now), tail))
         if (tail.isNotEmpty()) {
-            for (d in DateTimePredictor.predict(seg, now) + NumberFormatter.predict(seg)) addAt(d, true)
+            numbers.addAll(NumberFormatter.predict(seg))
+            dates.addAll(DateTimePredictor.predict(seg, now))
         }
+        for (n in numbers) addAt(n)
+        BunsetsuExtras.mixDates(out, dates, insAt + 1)
+        nonLearning.addAll(numbers)
+        nonLearning.addAll(dates)
         // 括弧は全種類 (文全体と同じ読みで引く)
         val brackets = Brackets.variants(seg)
         if (brackets.firstOrNull() == seg) {
@@ -1495,7 +1502,7 @@ class InputHandler(
                 UnknownWordLearner.abandonRun()
                 // その確定で覚えたことも戻す (PC と同じ)。節が閉じて数えた文の流れは戻らない
                 op.learn?.let { learning.restore(it); saveLearningSoon() }
-                repeat(op.text.length) { SentenceFlow.backspace() }
+                SentenceFlow.backspace(op.text.length)
             }
         } else {
             ic.setSelection(op.at, op.at)
@@ -1571,11 +1578,11 @@ class InputHandler(
     }
 
     private fun deleteBeforeCursorRaw() {
-        SentenceFlow.backspace()
         val ic = host.ic ?: return
         val sel = ic.getSelectedText(0)
         if (!sel.isNullOrEmpty()) {
             retype = null
+            SentenceFlow.backspace(sel.length)
             val at = cursor()
             ic.commitText("", 1)
             at?.let { pushHostOp(false, sel.toString(), it) }
@@ -1585,6 +1592,7 @@ class InputHandler(
         val before = ic.getTextBeforeCursor(16, 0)?.toString() ?: ""
         if (before.isEmpty()) {
             // 読めない入力欄 (や先頭): キーを送って入力欄に任せる
+            SentenceFlow.backspace()
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
             return
@@ -1593,6 +1601,7 @@ class InputHandler(
         bi.setText(before)
         val start = bi.preceding(before.length).coerceAtLeast(0)
         val ch = before.substring(start)
+        SentenceFlow.backspace(ch.length)
         val at = cursor()
         // 確定した字を後ろから消している (確定した分より多く消したら打ち直しではない)
         retype?.let { r -> if (r.erased) retype = null else { r.chars -= ch.length; if (r.chars <= 0) r.erased = true } }
@@ -1676,7 +1685,7 @@ class InputHandler(
     /** ライブ変換で見せる 1 位 (読み全体を変換した候補があるとき)。無ければ null (かなのまま見せる) */
     private fun liveTop(): String? =
         if (settings.liveDisplay && inputState == InputState.COMPOSING && conversionEnd == 0 && composingText.isNotEmpty())
-            candidates.firstOrNull()?.takeIf { it.isNotEmpty() } else null
+            BunsetsuExtras.candidateToCommit(candidates, false, 0, livePhrase)?.takeIf { it.isNotEmpty() } else null
 
     private fun showComposing() {
         val ic = host.ic ?: return
@@ -1725,6 +1734,9 @@ class InputHandler(
     /** 予測 (読みの続きの語・決まり文句) で出した候補。読みが打った分より長いので、打った読みでは学習しない */
     private var completions: Set<String> = emptySet()
 
+    /** 候補の先頭に足した決まり文句 (無ければ空)。入力中の確定とライブ変換では使わない */
+    private var livePhrase = ""
+
     /** 日付・数字の書き換え・絵文字・予測は、その場の値や記号や読みの違う語なので学習しない */
     private fun isNonLearningCandidate(reading: String, text: String): Boolean =
         text in completions ||
@@ -1745,6 +1757,7 @@ class InputHandler(
             return
         }
         livePending = true
+        livePhrase = ""
         candidates = host.ai?.provisional(conversionTarget()) ?: emptyList()
         quasiCandidates = emptyList()
         val flags = UnknownWordLearner.inferredFlags(conversionTarget(), candidates)
@@ -1854,6 +1867,7 @@ class InputHandler(
         // ユーザー辞書に登録した語は先頭に (HarmonyOS 版 withRegisteredWords と同じ)
         val user = userDict.lookup(target)
         if (user.isNotEmpty()) cands = ArrayList(user + cands.filter { it !in user })
+        livePhrase = phrase?.text?.takeIf { it !in user } ?: ""   // 自分で登録した語なら予測として除かない
         // メールアドレス: @ の後ろにドメインの候補 (HarmonyOS 版 emailCompletions と同じ。ユーザー 2026-10-13)
         var emailAt = minOf(1, cands.size)
         for (m in emailCompletions(target)) if (m !in cands) cands.add(emailAt++, m)
