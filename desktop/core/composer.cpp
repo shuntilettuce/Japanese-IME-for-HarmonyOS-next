@@ -2110,8 +2110,16 @@ void Composer::simulate_raw(u16& sim, std::vector<int32_t>& span) const {
             continue;
         }
         k++;
+        const u16 held = rom.pending() + lk;
         Romaji::Result r = rom.process(lk);
-        emit(r.committed, rom.pending().empty() ? k : k - 1);
+        // かなにならずに英字のまま出た字 (channelwo の l) は、その字のキーで決まったことにする。続くかな (を) と同じキーにすると、
+        // 英字の語の終わりがかなの区切りに合わず、channelwo のように助詞まで英字で残る
+        size_t lit = 0;
+        while (lit + 1 < held.size() && lit < r.committed.size() && r.committed[lit] == held[lit] && is_lower(held[lit])) {
+            emit(u16(1, held[lit]), k - int(held.size()) + int(lit) + 1);
+            lit++;
+        }
+        emit(r.committed.substr(lit), rom.pending().empty() ? k : k - 1);
     }
     emit(rom.flush(), k);
 }

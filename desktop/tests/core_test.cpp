@@ -2939,7 +2939,12 @@ int main(int argc, char** argv) {
         };
         first("line", u"LINE");   // もう 1 位の英字の語は 2 番目に下げない (ぃね・ヨウツベ にならない)
         first("youtube", u"YouTube");
+        conv.set_latin_mid2(true);   // 今のモデルでアプリが使う設定
+        conv.open(lex.data(), lex.size(), model.data(), model.size(), 1);
+        first("reactnohookwokakikaeta", u"reactのhookを書き換えた");   // かなにならなかった k は「を」と別のキー (hookwo を残さない)
         s.cancel();
+        conv.set_latin_mid2(false);
+        conv.open(lex.data(), lex.size(), model.data(), model.size(), 1);
         keys(s, "{esc}");
         keys(s, "openainohougaii");   // 文の途中の英字の語: キーの並びを渡して網に入れる (順位はモデル次第なので表示だけ)
         {
