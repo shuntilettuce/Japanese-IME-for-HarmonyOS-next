@@ -432,7 +432,9 @@ void ShuntiState::applyClip() {
 }
 
 // 再変換: 選んでいる文字を読みに戻して変換し直す (Windows 版の変換キーと同じ。#112)。
-// 選んだ範囲はアプリが教えてくれる周りの文字から取り、消してから変換中の文字に置き換える。読みが分からなければ何もしない
+// 選んだ範囲はアプリが教えてくれる周りの文字から取る。読みが分からなければ何もしない。
+// 選んだ文字は消さない: 変換中の文字を出すとアプリが置き換える。deleteSurroundingText で消すと、Wayland の
+// text-input-v3 は消す長さを選択の外側から数えるので、選んでいない手前の文字まで消える
 bool ShuntiState::reconvert() {
     if (!ic_->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText)) return false;
     const auto& st = ic_->surroundingText();
@@ -445,8 +447,8 @@ bool ShuntiState::reconvert() {
     const u16 selected = from_utf8(t.substr(from, len));
     const u16 reading = composer_.reading_of(selected);
     if (reading.empty()) return false;
-    ic_->deleteSurroundingText(int(a) - int(st.cursor()), b - a);
     if (!composer_.start_reconvert(reading, selected)) return false;
+    ic_->surroundingText().invalidate();   // 使い終わった選択。アプリが新しい文を教えてくる前にもう一度押しても、同じ文を 2 度入れない
     apply();
     return true;
 }
