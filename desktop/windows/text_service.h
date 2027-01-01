@@ -121,6 +121,7 @@ private:
     void apply_settings();
     void begin_input(TfEditCookie ec, ITfContext* ctx);
     bool keyboard_disabled(ITfContext* ctx);
+    bool no_text_field(ITfContext* ctx);
     bool undo_matches(ITfContext* ctx);
     void layout_stop();
     bool is_secure_field(TfEditCookie ec, ITfContext* ctx);   // パスワードの欄か (打った文を残さない)

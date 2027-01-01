@@ -969,6 +969,9 @@ bool TextService::resolve_shortcut(const std::string& func, bool open, bool comp
         out = Action::Compose;
         return true;
     }
+    // 字を受け取らない所 (リモート デスクトップの画面など) では、オン・オフのキーもアプリに渡す。
+    // ここで食べると、つないだ先の IME には 2 回目に押した分からしか届かなかった
+    if ((func == "ime_toggle" || func == "ime_on" || func == "ime_off") && !composing && no_text_field(ctx)) return false;
     if (func == "ime_toggle") { out = Action::Toggle; return true; }
     if (func == "ime_on") { out = Action::Open; return true; }
     if (func == "ime_off") { out = Action::Close; return true; }
@@ -1670,6 +1673,10 @@ void TextService::layout_apply(ITfContext* ctx, const std::vector<shunti::Layout
 
 
 STDMETHODIMP TextService::OnPreservedKey(ITfContext* ctx, REFGUID, BOOL* eaten) {
+    if (!(composer_ && composer_->composing()) && no_text_field(ctx)) {   // 字を受け取らない所: 半角/全角もアプリに渡す
+        *eaten = FALSE;
+        return S_OK;
+    }
     set_open(!is_open());
     remember_app_open(is_open());
     show_mode_tip(ctx);
@@ -2896,6 +2903,11 @@ bool TextService::keyboard_disabled(ITfContext* ctx) {
         if (on) return true;
     }
     return false;
+}
+
+// 打った字をそのままアプリに渡す所 (入力欄が無い・アプリが入力を切っている・読み取り専用)
+bool TextService::no_text_field(ITfContext* ctx) {
+    return !ctx || keyboard_disabled(ctx) || read_only_context(ctx);
 }
 
 bool TextService::is_secure_field(TfEditCookie ec, ITfContext* ctx) {
