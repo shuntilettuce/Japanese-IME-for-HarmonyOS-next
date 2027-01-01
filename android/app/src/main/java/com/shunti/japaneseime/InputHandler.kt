@@ -263,6 +263,7 @@ class InputHandler(
     /** 数字の入力欄 (電話番号・数値) か。数字はそのまま入れる (変換の候補を出さない) */
     private var numericField = false
     private var passwordField = false   // 伏せ字の欄。打った字のとおりに入れる (括弧を組にしない)
+    private var kanaField = false       // 読みの欄。ライブ変換をせず、かなのまま入れる
     private var privateField = false    // パスワードの欄と、アプリが学習しないよう指定した欄。打った文を端末に残さない
     private var fieldKind = 0           // 入力の種類 (class + variation)
 
@@ -271,7 +272,8 @@ class InputHandler(
         val variation = (ei?.inputType ?: 0) and EditorInfo.TYPE_MASK_VARIATION
         passwordField = (cls == EditorInfo.TYPE_CLASS_TEXT && variation in PASSWORD_VARIATIONS) ||
             (cls == EditorInfo.TYPE_CLASS_NUMBER && variation == EditorInfo.TYPE_NUMBER_VARIATION_PASSWORD)
-        privateField = passwordField || ((ei?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
+        kanaField = ei?.privateImeOptions?.split(',')?.contains(KANA_FIELD) == true
+        privateField = passwordField || kanaField || ((ei?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
         val sameKind = (cls or variation) == fieldKind
         fieldKind = cls or variation
         // ブラウザはページの中の欄の移動も restartInput で来る。種類が同じなら同じ欄として続ける (回転など)
@@ -1684,7 +1686,7 @@ class InputHandler(
     /** 入力中の文字列を入力欄に出す: 読み (変換範囲を縮めていればその部分に色) か、選んでいる候補 + 残りのかな */
     /** ライブ変換で見せる 1 位 (読み全体を変換した候補があるとき)。無ければ null (かなのまま見せる) */
     private fun liveTop(): String? =
-        if (settings.liveDisplay && inputState == InputState.COMPOSING && conversionEnd == 0 && composingText.isNotEmpty())
+        if (settings.liveDisplay && !kanaField && inputState == InputState.COMPOSING && conversionEnd == 0 && composingText.isNotEmpty())
             BunsetsuExtras.candidateToCommit(candidates, false, 0, livePhrase)?.takeIf { it.isNotEmpty() } else null
 
     private fun showComposing() {
@@ -2007,6 +2009,7 @@ class InputHandler(
     }
 
     companion object {
+        const val KANA_FIELD = "com.shunti.japaneseime.kana"   // 設定の画面の「読み」の欄に付ける印 (privateImeOptions)
         private const val PENDING_INFER_MS = 10_000L
         private const val UNDO_MERGE_MS = 1500L
         private const val LIVE_WAIT_MS = 200L     // ライブ変換の遅延: 打つ手がこれだけ止まったら変換する (PC 版と同じ)

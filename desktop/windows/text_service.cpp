@@ -14,6 +14,7 @@
 #include "display_attr.h"
 #include "globals.h"
 #include "input_log.h"
+#include "kana_field.h"
 #include "langbar.h"
 #include "shortcut_key.h"
 #include "strings.h"
@@ -2879,6 +2880,14 @@ STDMETHODIMP TextService::OnCompositionTerminated(TfEditCookie, ITfComposition* 
 void TextService::begin_input(TfEditCookie ec, ITfContext* ctx) {
     secure_ = is_secure_field(ec, ctx);
     composer_->options.secure_field = secure_;
+    {   // 読みの欄: ライブ変換も候補の窓も出さず、打ったかなのまま。読みの断片は学習しない
+        const Settings& s = user_settings().get();
+        const bool kana = is_kana_field(ec, ctx);
+        composer_->options.live = s.live && !kana;
+        composer_->options.live_display = s.live_display && !kana;
+        composer_->options.space_literal = s.space_literal && !kana;
+        composer_->options.private_mode = s.private_mode || kana;
+    }
     left_ctx_ = read_left_context(ec, ctx);
 }
 
@@ -2898,33 +2907,45 @@ bool TextService::keyboard_disabled(ITfContext* ctx) {
     return false;
 }
 
-bool TextService::is_secure_field(TfEditCookie ec, ITfContext* ctx) {
+// アプリが付けた、入力欄の種類の印
+std::vector<InputScope> TextService::field_scopes(TfEditCookie ec, ITfContext* ctx) {
+    std::vector<InputScope> out;
     ComPtr<ITfReadOnlyProperty> prop;
     TF_SELECTION sel = {};
     ULONG n = 0;
     // GUID_PROP_INPUTSCOPE (uuid.lib に入っていないので値を書く)
     static const GUID PROP_INPUTSCOPE = {0x1713dd5a, 0x68e7, 0x4a5b, {0x9a, 0xf6, 0x59, 0x2a, 0x59, 0x5c, 0x77, 0x8d}};
-    if (FAILED(ctx->GetAppProperty(PROP_INPUTSCOPE, &prop)) || !prop) return false;
-    if (FAILED(ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &n)) || !n || !sel.range) return false;
+    if (FAILED(ctx->GetAppProperty(PROP_INPUTSCOPE, &prop)) || !prop) return out;
+    if (FAILED(ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &n)) || !n || !sel.range) return out;
     ComPtr<ITfRange> r;
     r.Attach(sel.range);
     VARIANT v;
     VariantInit(&v);
-    bool secure = false;
     if (SUCCEEDED(prop->GetValue(ec, r.Get(), &v)) && v.vt == VT_UNKNOWN && v.punkVal) {
         ComPtr<ITfInputScope> is;
         InputScope* scopes = nullptr;
         UINT count = 0;
         if (SUCCEEDED(v.punkVal->QueryInterface(IID_PPV_ARGS(&is))) && SUCCEEDED(is->GetInputScopes(&scopes, &count))) {
-            for (UINT i = 0; i < count; i++)
-                if (scopes[i] == IS_PASSWORD || scopes[i] == IS_NUMERIC_PASSWORD || scopes[i] == IS_NUMERIC_PIN ||
-                    scopes[i] == IS_ALPHANUMERIC_PIN || scopes[i] == IS_ALPHANUMERIC_PIN_SET)
-                    secure = true;
+            out.assign(scopes, scopes + count);
             CoTaskMemFree(scopes);
         }
     }
     VariantClear(&v);
-    return secure;
+    return out;
+}
+
+bool TextService::is_secure_field(TfEditCookie ec, ITfContext* ctx) {
+    for (InputScope s : field_scopes(ec, ctx))
+        if (s == IS_PASSWORD || s == IS_NUMERIC_PASSWORD || s == IS_NUMERIC_PIN || s == IS_ALPHANUMERIC_PIN || s == IS_ALPHANUMERIC_PIN_SET) return true;
+    return false;
+}
+
+// この IME の設定の画面の「読み」の欄 (KANA_FIELD_PROP の印) か、アプリが「ひらがなを入れる欄」と指定した欄
+bool TextService::is_kana_field(TfEditCookie ec, ITfContext* ctx) {
+    HWND f = GetFocus();
+    if (f && GetPropW(f, KANA_FIELD_PROP)) return true;
+    const std::vector<InputScope> v = field_scopes(ec, ctx);
+    return std::find(v.begin(), v.end(), IS_HIRAGANA) != v.end();
 }
 
 // 打ちかけのまま「入力欄なし」になったとき: すぐには確定せず、同じ欄に戻るのを少し待つ。

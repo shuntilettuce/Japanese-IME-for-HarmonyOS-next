@@ -34,6 +34,7 @@
 #include "../core/unknown_words.h"
 #include "shortcut_key.h"
 #include "strings.h"
+#include "kana_field.h"
 #include "theme_ui.h"
 
 using namespace shunti;
@@ -894,6 +895,7 @@ int run_register_word(const std::wstring& reading, const std::wstring& word) {
     HWND ew = make(L"EDIT", word.c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 80, 14, 306, 23, RW_WORD);
     make(L"STATIC", T(118), 0, 14, 49, 60, 20, 0);
     HWND er = make(L"EDIT", reading.c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 80, 46, 306, 23, RW_READING);
+    SetPropW(er, KANA_FIELD_PROP, HANDLE(1));
     make(L"STATIC", T(120), 0, 14, 81, 60, 20, 0);
     HWND pos = make(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 80, 78, 306, 240, RW_POS);
     for (auto& p : pos_items()) SendMessageW(pos, CB_ADDSTRING, 0, LPARAM(p.label));
@@ -1318,7 +1320,7 @@ void open_dict_manager() {
     // 新規登録と編集 (仕切った欄。登録先のパックも選ぶ)
     make(L"BUTTON", T(276), BS_GROUPBOX, 222, 296, 568, 144, DM_FORM);
     make(L"STATIC", T(118), 0, 236, 321, 44, 20, 0);
-    make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 282, 318, 190, 23, DM_READING);
+    SetPropW(make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 282, 318, 190, 23, DM_READING), KANA_FIELD_PROP, HANDLE(1));
     make(L"STATIC", T(119), 0, 486, 321, 44, 20, 0);
     make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 532, 318, 244, 23, DM_WORD);
     make(L"STATIC", T(120), 0, 236, 352, 44, 20, 0);
@@ -2109,7 +2111,7 @@ void open_suppressed() {
     make(L"BUTTON", T(295), BS_PUSHBUTTON | WS_TABSTOP, 140, 308, 120, 25, SP_ALL);
     make(L"BUTTON", T(296), BS_GROUPBOX, 10, 344, 500, 116, 0);
     make(L"STATIC", T(118), 0, 24, 369, 44, 20, 0);
-    make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 70, 366, 170, 23, SP_READING);
+    SetPropW(make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 70, 366, 170, 23, SP_READING), KANA_FIELD_PROP, HANDLE(1));
     make(L"STATIC", T(119), 0, 254, 369, 44, 20, 0);
     make(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 300, 366, 196, 23, SP_WORD);
     make(L"STATIC", T(299), 0, 24, 398, 380, 40, 0);

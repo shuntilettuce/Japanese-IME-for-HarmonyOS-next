@@ -2,6 +2,7 @@
 // 候補の窓を出し、確定した文を入力欄に入れる。
 #pragma once
 #include <windows.h>
+#include <inputscope.h>
 #include <msctf.h>
 #include <wrl/client.h>
 
@@ -123,6 +124,8 @@ private:
     bool keyboard_disabled(ITfContext* ctx);
     bool undo_matches(ITfContext* ctx);
     void layout_stop();
+    bool is_kana_field(TfEditCookie ec, ITfContext* ctx);   // 読みの欄など、ひらがなだけを入れる欄か
+    std::vector<InputScope> field_scopes(TfEditCookie ec, ITfContext* ctx);
     bool is_secure_field(TfEditCookie ec, ITfContext* ctx);   // パスワードの欄か (打った文を残さない)
     Action classify(WPARAM vk, LPARAM lp, KeyEvent& ev, ITfContext* ctx);
     bool resolve_shortcut(const std::string& func, bool open, bool composing, ITfContext* ctx, KeyEvent& ev, Action& out);
