@@ -264,7 +264,7 @@ class MainActivity : Activity() {
         val addCard = card("単語を登録")
         dictTarget = text("", 12f, secondary = true)
         addCard.addView(dictTarget)
-        dictReading = EditText(this).apply { hint = "読み (ひらがな)"; setSingleLine() }
+        dictReading = EditText(this).apply { hint = "読み (ひらがな)"; setSingleLine(); privateImeOptions = InputHandler.KANA_FIELD }
         val dictWord = EditText(this).apply { hint = "単語"; setSingleLine() }
         addCard.addView(dictReading)
         addCard.addView(dictWord)
@@ -319,7 +319,7 @@ class MainActivity : Activity() {
         // 削除した候補 (2026-12-09、HarmonyOS 版と同じ): キーボードで候補を長押しして消したものを戻す
         section("削除した候補")
         col.addView(text("キーボードで候補を長押しして「候補から削除」したものです。戻すとまた出ます。ここで足すこともできます。読みを空けると、読みに関係なくその表記を含む候補を出しません。", 14f, secondary = true))
-        val supRead = EditText(this).apply { hint = "読み (空けるとすべての読み)"; setSingleLine() }
+        val supRead = EditText(this).apply { hint = "読み (空けるとすべての読み)"; setSingleLine(); privateImeOptions = InputHandler.KANA_FIELD }
         val supWord = EditText(this).apply { hint = "出さない表記"; setSingleLine() }
         val supErr = text("", 12f, secondary = true)
         col.addView(supRead, lp(top = 4))
