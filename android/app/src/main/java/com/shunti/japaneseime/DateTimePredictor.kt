@@ -159,8 +159,11 @@ object DateTimePredictor {
         val dow = DOW[d.weekday()]
         val out = mutableListOf(
             "${y}年${m}月${day}日", "${y}年${m}月${day}日($dow)", "${m}月${day}日", "${m}月${day}日($dow)", "${m}月${day}日(${dow}曜日)",
-            "$m/$day", "$m/$day($dow)", "$y/$m/$day", "$y-$m-$day",
+            "$m/$day", "$m/$day($dow)", "$y/$m/$day",
         )
+        // 月・日を 2 桁にそろえた形 (2027/01/02)。どちらも 2 桁なら上と同じ
+        if (m < 10 || day < 10) out.add("$y/" + "$m".padStart(2, '0') + "/" + "$day".padStart(2, '0'))
+        out.add("$y-$m-$day")
         wareki(y, m, day)?.let {
             out.add("$it${m}月${day}日")
             out.add("$it${m}月${day}日($dow)")

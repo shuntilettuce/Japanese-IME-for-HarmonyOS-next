@@ -191,7 +191,7 @@ u16 era_year(int y) {
 }
 
 // ---------------------------------------------------------------- 形を作る
-// 日の形 (11 通り。HarmonyOS 版 dateForms と同じ並び)
+// 日の形 (HarmonyOS 版 dateForms と同じ並びに、数字 6 桁を足したもの)
 std::vector<u16> date_forms(int64_t days) {
     int y, m, d;
     civil_from_days(days, y, m, d);
@@ -210,6 +210,7 @@ std::vector<u16> date_forms(int64_t days) {
         {5, M + u"/" + D},
         {6, M + u"/" + D + dow1},
         {7, Y + u"/" + M + u"/" + D},
+        {13, Y + u"/" + num2(m) + u"/" + num2(d)},            // 月・日を 2 桁にそろえた形 (2027/01/02)
         {8, Y + u"-" + M + u"-" + D},
     };
     const u16 w_ = wareki(y, m, d);
@@ -221,7 +222,7 @@ std::vector<u16> date_forms(int64_t days) {
     f.push_back({12, num2(y % 100) + num2(m) + num2(d)});     // 数字 6 桁 (261226。issue #92)
     std::vector<u16> out;
     for (auto& e : f) if (e.first == g_date_style.top) out.push_back(e.second);
-    for (auto& e : f) if (e.first != g_date_style.top) out.push_back(e.second);
+    for (auto& e : f) if (e.first != g_date_style.top && std::find(out.begin(), out.end(), e.second) == out.end()) out.push_back(e.second);   // 月・日が 2 桁の日は 7 と 13 が同じ
     return out;
 }
 

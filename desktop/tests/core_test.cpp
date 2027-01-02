@@ -650,6 +650,9 @@ int main(int argc, char** argv) {
         expect("datetime 10/20", at(pred("10/20"), 3), u"10月20日(火)");
         expect("datetime 2025/1/7", at(pred("2025/1/7"), 0), u"2025年1月7日");
         if (!pred("13/1").empty() || !pred("2/30").empty() || !pred("1/").empty()) { printf("FAIL datetime slash reject\n"); failures++; }
+        // 月・日を 2 桁にそろえた形。どちらも 2 桁の日 (2026/10/17) は 2026/10/17 と同じなので、きょう の数は変わらない
+        expect("datetime 1/7 2 桁", at(pred("1/7"), 7) + u" " + at(pred("1/7"), 8), u"2027/1/7 2027/01/07");
+        expect("datetime 20261107 2 桁", at(pred("20261107"), 8), u"2026/11/07");
         // 全角のカッコと先頭の形
         g_date_style.full_paren = true;
         g_date_style.top = 3;

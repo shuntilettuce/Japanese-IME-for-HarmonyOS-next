@@ -267,8 +267,11 @@ export class DateTimePredictor {
       `${m}/${day}`,
       `${m}/${day}(${dow})`,
       `${y}/${m}/${day}`,
-      `${y}-${m}-${day}`,
     ];
+    if (m < 10 || day < 10) {   // 月・日を 2 桁にそろえた形 (2027/01/02)。どちらも 2 桁なら上と同じ
+      out.push(`${y}/${m < 10 ? '0' : ''}${m}/${day < 10 ? '0' : ''}${day}`);
+    }
+    out.push(`${y}-${m}-${day}`);
     const w_ = DateTimePredictor.wareki(y, m, day);
     if (w_ !== null) {
       out.push(`${w_}${m}月${day}日`);

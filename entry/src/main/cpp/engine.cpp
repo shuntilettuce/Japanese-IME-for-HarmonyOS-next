@@ -3937,6 +3937,7 @@ std::vector<ustr> date_candidates(const ustr& r) {
         out.push_back(num(m) + U"月" + num(dd) + U"日(" + ustr(1, WD[tm.tm_wday]) + U")");
         out.push_back(num(y) + U"/" + num(m) + U"/" + num(dd));
         out.push_back(num(y) + U"年" + num(m) + U"月" + num(dd) + U"日");
+        if (m < 10 || dd < 10) out.push_back(num(y) + U"/" + two(m) + U"/" + two(dd));   // 2 桁にそろえた形 (きょう と同じく最後に)
     };
     // 曜日 (言い回しを広く。2026-10-09 ユーザー): 週で言う (さらいしゅう・らいしゅう・こんしゅう・せんしゅう・せんせんしゅう)、
     // 次・前で言う (つぎの・こんどの・こんどの・このつぎの / まえの・このまえの・さきの)、曜日だけ (きんようび = 今日か次の金曜)。
